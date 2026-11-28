@@ -18,6 +18,7 @@ Thumbs.db
 *.local
 config.json
 secrets.*
+!src/main/super/secrets.ts
 
 # 编辑器
 .vscode/
