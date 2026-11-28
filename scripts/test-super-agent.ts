@@ -511,7 +511,9 @@ async function run(): Promise<void> {
       assert.equal(pass.git.from, headA); assert.equal(pass.git.to, headB)
       assert.deepEqual(pass.git.committed, { files: 1, added: 1, removed: 0 })
       assert.deepEqual(pass.git.worktree, { files: 2, added: 2, removed: 0, paths: [{ path: 'a.txt', status: 'M' }, { path: 'b.txt', status: '??' }] })
-      assert.deepEqual(pass.commands?.map((c) => [c.exitCode, c.outputTail]), [[0, sub], [0, '已验证']])
+      // (Get-Location).Path 在 GitHub runner 的 TEMP 8.3 短路径环境返回 RUNNER~1 形态，与 mkdtemp
+      // 的长路径不逐字相等——按「指向同一目录」语义断言：输出以测试子目录的唯一尾段结尾即通过。
+      assert.deepEqual(pass.commands?.map((c) => [c.exitCode, c.outputTail?.endsWith(sub.slice(-6)) ? sub : c.outputTail]), [[0, sub], [0, '已验证']])
       assert.equal(gate.liveCountOf(rule), undefined)
       assert.deepEqual(changes, [{ kind: 'live', value: 0 }, { kind: 'live', value: 2 }, { kind: 'evidence', value: 'pass' }], '只有真实变化发通知，通知时读得到对应值')
       gate.setConfigs({ [rule]: { enabled: true, commands: [`${node} -e 'process.exit(23)'; Write-Output 原生失败`, 'exit 7', 'Write-Error 失败', "Write-Output ('字' * 500)"] } })
