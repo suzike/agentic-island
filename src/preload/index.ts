@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { ApprovalAuditEntry, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, SuperBudget, SuperFreeze, SuperRuleIslandSettings, SuperTrustEntry, SuperVerifyConfig, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, UpdateState } from '../shared/protocol'
+import type { AiPlanRequest, ApprovalAuditEntry, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, SuperBudget, SuperFreeze, SuperRuleIslandSettings, SuperTrustEntry, SuperVerifyConfig, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, UpdateState } from '../shared/protocol'
 
 const api: IslandBridgeApi = {
   getRuntimeInfo: () => ipcRenderer.invoke('runtime-info'),
@@ -111,6 +111,16 @@ const api: IslandBridgeApi = {
   uninstallHooks: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('uninstall-hooks'),
   llmComplete: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[]) =>
     ipcRenderer.invoke('llm-complete', cfg, system, user, deep, history),
+  // AI 编排：本地 Agent CLI 规划基座（工作区装配/无头运行/读回/修复回路全在主进程，渲染层只透传）
+  superAiPlan: (req: AiPlanRequest): Promise<import('../shared/protocol').AiPlanResult> => ipcRenderer.invoke('super-ai-plan', req),
+  // extraFiles 为可选第 6 参（附加文件白名单装配在主进程侧；protocol 契约未扩，多出的可选参数不影响接口兼容）
+  superAiRepair: (workspaceDir: string, feedbackMd: string, agent: 'claude' | 'codex', cliPath?: string, timeoutMs?: number, extraFiles?: Record<string, string>): Promise<import('../shared/protocol').AiPlanResult> =>
+    ipcRenderer.invoke('super-ai-repair', workspaceDir, feedbackMd, agent, cliPath, timeoutMs, extraFiles),
+  superAiPlanHistory: (op: 'list' | 'start' | 'update', payload?: { requirement?: string; agent?: 'claude' | 'codex'; id?: string; status?: import('../shared/protocol').AiPlanSessionStatus; ruleName?: string; rationale?: string; planText?: string }): Promise<import('../shared/protocol').AiPlanHistoryResult> =>
+    ipcRenderer.invoke('super-ai-plan-history', op, payload),
+  // 规划进度只报文件名列表（渲染层 1s 轮询推进阶段指示），绝不读文件内容（隐私+性能边界）
+  superAiPlanProgress: (workspaceDir?: string): Promise<{ ok: boolean; files?: string[]; error?: string }> =>
+    ipcRenderer.invoke('super-ai-plan-progress', workspaceDir),
   openExternal: (url: string): void => ipcRenderer.send('open-external', url),
   llmTest: (cfg: LlmRequestConfig) => ipcRenderer.invoke('llm-test', cfg),
   llmListModels: (cfg: LlmRequestConfig) => ipcRenderer.invoke('llm-list-models', cfg),

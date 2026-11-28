@@ -1411,6 +1411,60 @@ export interface SuperAgentSettings {
   providers?: Array<{ id: string; label: string; url: string; key: string; pollMs: number }>
 }
 
+// ===== AI 编排：本地 Agent CLI 规划基座（编排规划从裸 LLM 切到本机 Claude Code / Codex，第一批） =====
+
+/** 规划失败/进行到哪一步：assemble=工作区装配、spawn=CLI 拉起（含未安装）、run=Agent 运行（含超时）、read=plan.json 读回 */
+export type AiPlanPhase = 'assemble' | 'spawn' | 'run' | 'read'
+
+/** AI 编排规划请求：spec.md 契约文本由渲染层（aiOrchestrator.PLAN_SYSTEM+契约）生成，主进程只收字符串 */
+export interface AiPlanRequest {
+  requirement: string
+  /** 岛侧现状上下文（调用方序列化好的 JSON 文本） */
+  contextJson: string
+  /** 输出契约（schema 与硬规则说明，plan.json 必须严格按它产出） */
+  specMd: string
+  agent: 'claude' | 'codex'
+  /** CLI 可执行文件覆盖（缺省用 PATH 里的 claude / codex） */
+  cliPath?: string
+  /** Agent 回合超时（毫秒，缺省 600000，超时杀进程树） */
+  timeoutMs?: number
+}
+
+/** 规划结果：plan 是 Agent 写回的 plan.json 原始文本，schema 校验在渲染层 readChainJson */
+export interface AiPlanResult {
+  ok: boolean
+  plan?: string
+  /** 规划工作区（userData/super/ai-plan/<ts>/）；失败时也返回，便于人工排查与修复回路 */
+  workspaceDir?: string
+  error?: string
+  phase?: AiPlanPhase
+}
+
+// ===== AI 编排会话历史（userData/super/ai-plan-history.json；环形 50 条，存储层 src/main/super/ai-plan-history.ts）=====
+
+/** running=规划进行中（瞬态）；saved/discarded/failed 为终态。 */
+export type AiPlanSessionStatus = 'running' | 'saved' | 'discarded' | 'failed'
+
+/** 一条规划会话（requirement 为用户可读诉求原文，非装配后的任务书）。 */
+export interface AiPlanSession {
+  id: string
+  at: number
+  requirement: string
+  agent: 'claude' | 'codex'
+  status: AiPlanSessionStatus
+  ruleName?: string
+  rationale?: string
+  /** 候选态产生时随会话存的 plan.json 原文（≤64KB 截断保护）；「继续优化/重新打开」凭它恢复候选态 */
+  planText?: string
+}
+
+export interface AiPlanHistoryResult {
+  ok: boolean
+  sessions?: AiPlanSession[]
+  session?: AiPlanSession
+  error?: string
+}
+
 /** preload 通过 contextBridge 暴露给渲染进程的 API */
 export interface IslandBridgeApi {
   getRuntimeInfo: () => Promise<RuntimeInfo>
@@ -1777,6 +1831,18 @@ export interface IslandBridgeApi {
   /** WP-19 领域包注册表（内置 resources/domain-packs + userData/domains；disabled 由岛端持久化） */
   superDomainPacks: () => Promise<{ ok: boolean; packs?: SuperDomainPack[]; error?: string }>
   superDomainPackSet: (id: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>
+  // ===== AI 编排：本地 Agent CLI 规划基座（主进程运行器 + preload 透传 + 渲染层 SuperAiComposer 已全部接线） =====
+  /** 装配工作区并运行本机 Agent 产出 plan.json；同一时刻仅一个规划，进行中再调返回「已有规划进行中」 */
+  superAiPlan: (req: AiPlanRequest) => Promise<AiPlanResult>
+  /** 修复回路：向既有规划工作区写 feedback.md 后重跑 Agent 并读回 plan.json（轮次由调用方控制） */
+  superAiRepair: (workspaceDir: string, feedbackMd: string, agent: 'claude' | 'codex', cliPath?: string, timeoutMs?: number) => Promise<AiPlanResult>
+  /** 会话历史：list=全表（最新在前）；start=规划开始记一条（running）；update=推进终态（saved/discarded/failed + ruleName/rationale），或不带 status 把候选 plan.json 原文（planText，≤64KB 截断）挂到 running 会话 */
+  superAiPlanHistory: (
+    op: 'list' | 'start' | 'update',
+    payload?: { requirement?: string; agent?: 'claude' | 'codex'; id?: string; status?: AiPlanSessionStatus; ruleName?: string; rationale?: string; planText?: string }
+  ) => Promise<AiPlanHistoryResult>
+  /** 规划进度（轻量）：只列规划工作区里的文件名（渲染层 1s 轮询推进阶段指示），绝不读文件内容；workspaceDir 缺省=主进程正在跑的那个规划工作区 */
+  superAiPlanProgress: (workspaceDir?: string) => Promise<{ ok: boolean; files?: string[]; error?: string }>
   // ===== WP-11 预设管理器：用户验证门预设（userData/super/user-presets.json，上限 100 条，list 按 updatedAt 倒序）=====
   superUserPresets: () => Promise<{ ok: boolean; presets?: UserVerifyPreset[] }>
   superUserPresetAdd: (label: string, commands: string[]) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>

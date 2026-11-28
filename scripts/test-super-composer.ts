@@ -33,6 +33,51 @@ assert.match(chainActivationHint(doc.rules[0].when, true), /隔离演示.*不派
 assert.throws(() => buildChain(base, { ...doc, agents: { helper: { ...doc.agents.helper, worker: '' } } }), /worker/)
 console.log('通过：空白与单链增量；整条链一次构造，argv 不拆词，验证命令不进中台。')
 
+// AI 编排第二批：buildChain 可选 replaceRule（原位替换语义）
+const replaceBase: AutoloopRules = {
+  sources: { repo: { name: '仓库' } },
+  agents: { w1: { name: '一号', use: 'claude', worker: 'this-pc' }, w2: { name: '二号', use: 'claude', worker: 'this-pc' } },
+  rules: [
+    { name: '早检', to: 'w1', cwd: '~/p1', when: { cron: '0 8 * * *' }, prompt: '旧任务' },
+    { name: '晚检', to: 'w2', cwd: '~/p2', when: { cron: '0 22 * * *' }, prompt: '晚间任务' }
+  ]
+}
+const revised = readChainJson(JSON.stringify({
+  sources: {}, agents: {},
+  rules: [{ name: '早检', to: 'w1', cwd: '~/p1-new', when: { cron: '0 9 * * *' }, prompt: '修订任务' }],
+  verify: { enabled: true, commands: ['fixture-only-verify'] }
+}))
+const swapped = buildChain(replaceBase, revised, false, { replaceRule: '早检' })
+assert.equal(swapped.rules.rules.length, 2, '替换不追加')
+assert.equal(swapped.rules.rules[0].name, '早检')
+assert.equal(swapped.rules.rules[0].cwd, '~/p1-new')
+assert.equal(swapped.rules.rules[0].when.cron, '0 9 * * *')
+assert.equal(swapped.rules.rules[1].name, '晚检')
+assert.equal(swapped.rules.rules[1].cwd, '~/p2', '其余规则原样不动')
+assert.equal(swapped.rules.sources.repo.name, '仓库', '已有来源不受影响')
+assert.deepEqual(swapped.verify, revised.verify)
+assert.equal(swapped.alreadySaved, false, '替换后内容已变，必须写盘')
+assert.equal(replaceBase.rules[0].cwd, '~/p1', '调用方的原配置不被改动')
+// 引用已有 Agent：定义相同才放行，被改动过即拒绝（与新增链同一道闸）
+assert.throws(() => buildChain(replaceBase, readChainJson(JSON.stringify({
+  sources: {}, agents: { w1: { name: '一号', use: 'claude', worker: 'other-pc' } },
+  rules: [{ name: '早检', to: 'w1', cwd: '~/p3', when: { cron: '0 9 * * *' }, prompt: 'x' }]
+})), false, { replaceRule: '早检' }), /不再相同/)
+// 引用已有来源在替换流同样合法（不重复登记）
+const withSource = buildChain(replaceBase, readChainJson(JSON.stringify({
+  sources: {}, agents: {},
+  rules: [{ name: '早检', to: 'w1', cwd: '~/p5', when: { source: 'repo', types: ['push.*'] }, prompt: 'x' }]
+})), false, { replaceRule: '早检' })
+assert.equal(withSource.rules.rules[0].when.source, 'repo')
+assert.equal(withSource.rules.rules.length, 2)
+assert.throws(() => buildChain(replaceBase, revised, false, { replaceRule: '不存在' }), /不存在/, '目标不存在时报错，不静默变新增')
+assert.throws(() => buildChain(replaceBase, revised), /同名/, '不带选项时同名仍拒绝')
+assert.throws(() => buildChain(replaceBase, readChainJson(JSON.stringify({
+  sources: {}, agents: {},
+  rules: [{ name: '晚检', to: 'w1', cwd: '~/p4', when: { cron: '0 9 * * *' }, prompt: 'x' }]
+})), false, { replaceRule: '早检' }), /同名/, '新名字撞别的规则仍拒绝')
+console.log('通过：replaceRule 原位替换（不追加、其余不动、目标缺失报错、无选项仍拒同名、新名撞车仍拒）。')
+
 const root = mkdtempSync(join(tmpdir(), 'island-composer-'))
 try {
   const path = join(root, 'super', 'drafts.json')

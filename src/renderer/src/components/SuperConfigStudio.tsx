@@ -7,7 +7,7 @@
 // 2. rules.json 是严格 JSON（上游 JSON.parse）——这里不自作主张写注释，JSON 视图可复制可校对。
 // 3. 远程中台（地址不是本机）没有本地文件可编辑——入口由上层禁用并说明。
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, FolderGit2, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react'
 import type { AutoloopAgentDef, AutoloopChannelDef, AutoloopRuleDef, AutoloopRules, AutoloopSourceDef, SuperRuleIslandSettings, SuperVerifyConfig } from '../../../shared/protocol'
 import { island } from '../bridge'
@@ -21,12 +21,14 @@ import { SuperSourceRaw } from './SuperSourceRaw'
 import { SuperElsewhere } from './SuperElsewhere'
 import { SuperRuleTemplates } from './SuperRuleTemplates'
 import { SuperChainComposer } from './SuperChainComposer'
+import { SuperAiComposer, type AiReplaceResult } from './SuperAiComposer'
 import { SuperChainGraph } from './SuperChainGraph'
 import { SuperToolMatrix } from './SuperToolMatrix'
-import type { ChainSeed } from '../logic/chainComposer'
+import { buildChain, messageOf, prettyChain, type ChainDoc, type ChainSeed } from '../logic/chainComposer'
+import type { PackTemplateInfo } from '../logic/aiOrchestrator'
 import { SuperProfilePanel } from './SuperProfilePanel'
 import type { ProfileSide } from '../logic/reviewGate'
-import { packCompanions, useDomainPacks, type PackCompanion } from '../logic/domainPacks'
+import { packCompanions, packTemplates as flattenPackTemplates, useDomainPacks, type PackCompanion } from '../logic/domainPacks'
 import { FOLDER_POLLER, SOURCE_TEMPLATES, folderChainJson, matlabSerial, sourceFromTemplate } from '../logic/studioPresets'
 import { accentText, accent, fill, FS, gradient, hairline, ink, R, sem, semBg, surface, text } from '../ui/tokens'
 
@@ -38,11 +40,15 @@ interface SuperConfigStudioProps {
   onSaved?: () => void
   /** 打开时落在哪个分组（流水线节点跳转会用到） */
   initialNav?: StudioNav
+  /** 打开时直达 AI 编排面板（全岛入口：命令面板「AI 编排：说出需求…」） */
+  initialAiOpen?: boolean
   initialChain?: ChainSeed
   profileSide: ProfileSide
   onProfileSave: (side: ProfileSide) => void
   recentCwds: string[]
   demo: boolean
+  /** 问答模型是否就绪（AI 编排面板的入口闸；App 传入） */
+  llmReady: boolean
   liveSchedules: { name: string; every: string | null; next: number | null }[]
 }
 
@@ -127,7 +133,7 @@ function TagInput({ values, onChange, placeholder }: { values: string[]; onChang
   )
 }
 
-export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, profileSide, onProfileSave, recentCwds, demo, liveSchedules }: SuperConfigStudioProps): React.JSX.Element {
+export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen, initialChain, profileSide, onProfileSave, recentCwds, demo, llmReady, liveSchedules }: SuperConfigStudioProps): React.JSX.Element {
   const [nav, setNav] = useState<StudioNav>(initialNav || 'rules')
   const [draft, setDraft] = useState<AutoloopRules | null>(null)
   const [path, setPath] = useState('')
@@ -143,6 +149,15 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
   const [pendingSide, setPendingSide] = useState<ProfileSide | null>(null)
   const [sourcePreset, setSourcePreset] = useState('http')
   const [savedNames, setSavedNames] = useState<string[]>([])
+  // AI 编排面板（自然语言 → 候选链路）：与链路向导互斥；向导保存命中 AI 候选时经 aiNotify 回传面板
+  const [aiOpen, setAiOpen] = useState(initialAiOpen === true)
+  const aiPendingRule = useRef<string | null>(null)
+  const aiNotify = useRef<((rules: AutoloopRules, ruleName: string) => void) | null>(null)
+  const { packs } = useDomainPacks()
+  const packInfos = useMemo<PackTemplateInfo[]>(
+    () => flattenPackTemplates(packs).map(t => ({ id: t.id, label: t.label, ...(t.desc ? { desc: t.desc } : {}) })),
+    [packs]
+  )
   useEffect(() => {
     if (chain) return
     let active = true
@@ -155,8 +170,58 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
 
   const openChain = (seed?: ChainSeed): void => {
     if (busy) return
+    if (aiOpen) { setToast({ ok: false, text: 'AI 编排面板打开中——先关闭它，再用链路向导。' }); return }
     if (dirty) { setToast({ ok: false, text: '请先保存当前表单，或用「重载」放弃改动，再打开链路向导。' }); return }
     setChain({ seed })
+  }
+
+  /** AI 面板交候选给向导前的闸：表单脏/忙时给理由（面板会显示，toast 被浮层盖住看不见） */
+  const aiChainGate = (): string | null => {
+    if (busy) return '正在读写 rules.json，请稍候再试。'
+    if (dirty) return '编排表单有未保存改动——先「保存并生效」或「重载」，再把候选交给向导。'
+    return null
+  }
+
+  /** AI 流保存成功（面板回调）：刷新草稿与外层快照。不动 pendingSide（修订流的验证门迁移已入队）。 */
+  const handleAiSaved = (rules: AutoloopRules): void => {
+    setDraft(clone(rules)); setSavedNames(rules.rules.map(r => r.name)); setDirty(false); setCheck({ ok: true })
+    onSaved?.()
+  }
+
+  /**
+   * 修订态保存（AI 面板）：读最新盘上规则 → buildChain replaceRule 原位替换 → 官方 check 保存。
+   * 替换目标的旧验证配置照 stageVerify 模式由这里处理：跟随新名迁移进 pendingSide；
+   * AI 给了 verify 则即时写岛侧验证门（与 saveReviewedChain 同口径）。规则已保存但验证门失败时带 warn 返回。
+   */
+  const saveAiReplace = async (doc: ChainDoc, replaceRule: string): Promise<AiReplaceResult> => {
+    const gate = aiChainGate()
+    if (gate) return { ok: false, error: gate }
+    let result: ReturnType<typeof buildChain>
+    try {
+      const fresh = await island.superRulesRead()
+      if (!fresh.ok || !fresh.rules) return { ok: false, error: fresh.error || '未读到最新 rules.json，未写入' }
+      result = buildChain(fresh.rules, doc, false, { replaceRule })
+    } catch (e) { return { ok: false, error: messageOf(e) } }
+    const saved = await island.superRulesSave(prettyChain(result.rules))
+    if (!saved.ok) return { ok: false, error: saved.error || '保存被官方 check 拒绝——原文件未改动' }
+    const rules = saved.rules || result.rules
+    const newName = result.rule.name
+    let warn = ''
+    if (result.verify) {
+      try {
+        const v = await island.superVerifySet(newName, result.verify)
+        if (!v.ok) warn = `规则已保存，但验证门未写入：${v.error || '未知原因'}`
+      } catch (e) { warn = `规则已保存，但验证门未写入：${messageOf(e)}` }
+    } else if (newName !== replaceRule && side.verifyConfigs?.[replaceRule]) {
+      // 只改名：旧验证配置跟随新名字即时迁移，行为不断档
+      try { await island.superVerifySet(newName, side.verifyConfigs[replaceRule]) } catch { warn = '规则已保存，但旧验证配置未能跟随新名字' }
+    }
+    if (side.verifyConfigs && Object.hasOwn(side.verifyConfigs, replaceRule)) {
+      const { [replaceRule]: cfg, ...rest } = side.verifyConfigs
+      setPendingSide({ ...side, verifyConfigs: { ...rest, [newName]: result.verify ?? cfg } })
+      setDirty(true)
+    }
+    return { ok: true, rules, ruleName: newName, ...(warn ? { warn } : {}) }
   }
 
   const load = useCallback(async (): Promise<void> => {
@@ -271,22 +336,56 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
   // 首建以实际读取的本地文件为准：离线快照、缺文件以及删空但未保存的表单都不是首建。
   const firstChain = !!draft && !dirty && !savedNames.length && !draft.rules.length
 
-  if (chain && draft) return <div data-config-studio style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'oklch(var(--panel-l) var(--surface-c) var(--ths))', color: ink(1) }}>
-    <SuperChainComposer base={draft} seed={chain.seed} recentCwds={recentCwds} demo={demo}
-      skills={[...new Set(draft.rules.map(r => r.skill).filter((s): s is string => !!s))]}
-      onSaved={saved => { setDraft(clone(saved)); setSavedNames(saved.rules.map(r => r.name)); setDirty(false); setPendingSide(null); setCheck({ ok: true }); onSaved?.() }}
-      onClose={() => { setChain(null); setNav('rules') }} />
-  </div>
+  // AI 编排面板：常驻挂载（向导打开时被盖在下面），保存命中 AI 候选时面板要还活着才能接手试跑/结论卡。
+  // key 稳定持有：两个 return 分支里 aiPanel 的兄弟位置不同（链路分支在前、主分支在后），
+  // 无 key 时关闭向导（chain→null 切分支）会把它当成不同位置的节点卸载重建——结论卡/会话状态全部丢失。
+  const aiPanel = aiOpen && draft ? (
+    <div key="ai-composer-holder" data-ai-composer-holder="" style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'oklch(var(--panel-l) var(--surface-c) var(--ths))', color: ink(1) }}>
+      <SuperAiComposer
+        base={draft}
+        packTemplates={packInfos}
+        llmReady={llmReady}
+        demo={demo}
+        onClose={() => { setAiOpen(false); aiPendingRule.current = null; aiNotify.current = null }}
+        onSaved={handleAiSaved}
+        openChain={(seed, aiRuleName) => { aiPendingRule.current = aiRuleName || null; setChain({ seed }) }}
+        chainGate={aiChainGate}
+        saveReplace={saveAiReplace}
+        bindNotify={cb => { aiNotify.current = cb }}
+      />
+    </div>
+  ) : null
+
+  if (chain && draft) return (
+    <>
+      {aiPanel}
+      <div data-config-studio style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'oklch(var(--panel-l) var(--surface-c) var(--ths))', color: ink(1) }}>
+        <SuperChainComposer base={draft} seed={chain.seed} recentCwds={recentCwds} demo={demo}
+          skills={[...new Set(draft.rules.map(r => r.skill).filter((s): s is string => !!s))]}
+          onSaved={saved => {
+            setDraft(clone(saved)); setSavedNames(saved.rules.map(r => r.name)); setDirty(false); setPendingSide(null); setCheck({ ok: true }); onSaved?.()
+            // 「来自 AI 流」的判定：交给向导的候选规则名出现在保存结果里 → 通知面板接手（自动试跑/结论卡）
+            const aiName = aiPendingRule.current
+            if (aiName && saved.rules.some(r => r.name === aiName)) {
+              aiPendingRule.current = null
+              aiNotify.current?.(saved, aiName)
+            }
+          }}
+          onClose={() => { setChain(null); setNav('rules') }} />
+      </div>
+    </>
+  )
 
   return (
-    <div
-      data-config-studio
-      style={{
-        position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column',
-        background: 'oklch(var(--panel-l, 0.15) var(--surface-c, 0.02) var(--ths) / 1)', backdropFilter: 'none', color: ink(1),
-        ['--sp-entry-hover' as string]: fill(3)
-      } as React.CSSProperties}
-    >
+    <>
+      <div
+        data-config-studio
+        style={{
+          position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column',
+          background: 'oklch(var(--panel-l, 0.15) var(--surface-c, 0.02) var(--ths) / 1)', backdropFilter: 'none', color: ink(1),
+          ['--sp-entry-hover' as string]: fill(3)
+        } as React.CSSProperties}
+      >
       {/* 顶栏 */}
       <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '10px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
         <span style={{ width: 22, height: 22, borderRadius: 7, background: gradient.primary(), display: 'grid', placeItems: 'center', flex: 'none', color: gradient.onPrimary() }}>
@@ -300,8 +399,9 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
         </div>
         <span style={{ flex: 1 }} />
         {draft && <>
-          {resumeStep && <span data-chain-start="resume"><Button sm variant="tinted" disabled={busy !== null} onClick={() => openChain()}>继续上次链路（第 {resumeStep} 步）</Button></span>}
-          <span data-chain-start={firstChain ? 'first-manual' : 'new'}><Button sm icon={Plus} variant="primary" disabled={busy !== null} onClick={() => openChain({})}>{firstChain ? '新建第一条链路 · 仅手动' : '新建链路'}</Button></span>
+          <span data-ai-composer-start=""><Button sm icon={Ico.ai} variant="tinted" disabled={busy !== null} onClick={() => { aiPendingRule.current = null; setAiOpen(true) }}>AI 编排</Button></span>
+          {resumeStep && <span data-chain-start="resume"><Button sm variant="tinted" disabled={busy !== null || aiOpen} onClick={() => openChain()}>继续上次链路（第 {resumeStep} 步）</Button></span>}
+          <span data-chain-start={firstChain ? 'first-manual' : 'new'}><Button sm icon={Plus} variant="primary" disabled={busy !== null || aiOpen} onClick={() => openChain({})}>{firstChain ? '新建第一条链路 · 仅手动' : '新建链路'}</Button></span>
         </>}
         {path && (
           <Button sm variant="ghost" icon={FolderGit2} title={`rules.json 可纳入版本管理。打开所在目录：${path}`} onClick={() => {
@@ -508,7 +608,24 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
           {draft && nav === 'rules' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <SuperChainGraph draft={draft} />
-              {firstChain && <div style={{ ...surface.section(), padding: 10 }}><strong style={text.subtitle()}>先建一条手动链路</strong><p style={{ ...text.body(), margin: '4px 0 0' }}>点击上方「新建第一条链路」，选执行方和项目，再写一句任务。仅手动不需要密钥，也不会在保存时试跑。</p><span style={text.dim()}>已有明确的定时或事件目标？下面的模板只预填草稿，保存后才生效。</span></div>}
+              {firstChain && (
+                <div style={{ ...surface.section(), padding: 10 }}>
+                  <strong style={text.subtitle()}>先建一条链路</strong>
+                  <p style={{ ...text.body(), margin: '4px 0 8px' }}>说出需求，AI 帮你编排：本机 Agent 直接把自然语言编译成候选链路，经向导审查后保存。也可以手动新建（仅手动不需要密钥，也不会在保存时试跑）。</p>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                    <span data-ai-composer-first="">
+                      <Button
+                        icon={Ico.ai}
+                        variant="primary"
+                        disabled={busy !== null || aiOpen}
+                        onClick={() => { aiPendingRule.current = null; setAiOpen(true) }}
+                      >说出需求，AI 帮你编排</Button>
+                    </span>
+                    <Button sm icon={Plus} disabled={busy !== null || aiOpen} onClick={() => openChain({})}>手动新建 · 仅手动</Button>
+                  </div>
+                  <span style={text.dim()}>已有明确的定时或事件目标？下面的模板只预填草稿，保存后才生效。</span>
+                </div>
+              )}
               <SuperRuleTemplates base={draft} onPick={openChain} />
               <MatlabGroupPreset rules={draft.rules} onApply={names => patch(d => ({ ...d, rules: matlabSerial(d.rules, names) }))} />
             </div>
@@ -594,7 +711,9 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, 
         <Button sm icon={Check} disabled={!dirty || busy !== null} onClick={() => void doCheck()}>{busy === 'check' ? '校验中…' : '校验草稿'}</Button>
         <Button sm variant={dirty ? 'primary' : 'ghost'} icon={Save} disabled={!dirty || busy !== null} onClick={() => void doSave()}>{busy === 'save' ? '保存中…' : '保存并生效'}</Button>
       </div>
-    </div>
+      </div>
+      {aiPanel}
+    </>
   )
 }
 

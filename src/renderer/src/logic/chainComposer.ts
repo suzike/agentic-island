@@ -111,12 +111,22 @@ function same(a: unknown, b: unknown): boolean {
 
 export const canReconcile = (draft: ChainDraft, doc: ChainDoc): boolean => draft.phase === 'pending' && (!draft.pendingRule || draft.pendingRule === doc.rules[0].name)
 export interface BuiltChain { rules: AutoloopRules; rule: AutoloopRuleDef; verify?: SuperVerifyConfig; alreadySaved: boolean }
-export function buildChain(base: AutoloopRules, doc: ChainDoc, reconcile = false): BuiltChain {
+/** opts.replaceRule（AI 修订流）：把同名旧规则**原位替换**（base.rules.map，位置不变、不追加）。
+ *  同名豁免只限被替换那一条——新名字撞上其它规则/别处任务仍拒绝；目标不存在时报错，绝不静默变新增。
+ *  其余校验（引用/worker/cwd/verify 形状）与追加流完全一致；替换后内容已变，alreadySaved 恒为 false（必须写盘）。 */
+export function buildChain(base: AutoloopRules, doc: ChainDoc, reconcile = false, opts?: { replaceRule?: string }): BuiltChain {
   if (!obj(base.sources) || !obj(base.agents) || !Array.isArray(base.rules)) return fail('原配置不完整，不能安全追加；请回 Studio 检查 rules.json')
   const rule = doc.rules[0]
   if (!rule.name?.trim() || rule.name !== rule.name.trim() || Object.hasOwn(Object.prototype, rule.name)) fail('rules[0].name：请填写不含首尾空格且非保留字的规则名')
-  const existing = base.rules.find(r => r.name === rule.name)
-  if ((existing && !(reconcile && same(existing, rule))) || base.elsewhere?.some(t => t.name === rule.name)) fail('rules[0].name：同名规则或别处任务已存在，请另起名字（不会覆盖）')
+  const target = opts?.replaceRule === undefined ? -1 : base.rules.findIndex(r => r.name === opts.replaceRule)
+  if (opts?.replaceRule !== undefined && target < 0) fail(`rules[0].name：要原位替换的规则「${opts.replaceRule}」不存在（可能已删除或改名），未改动`)
+  const existing = target >= 0 ? base.rules[target] : base.rules.find(r => r.name === rule.name)
+  if (target >= 0) {
+    const clash = base.rules.some((r, i) => i !== target && r.name === rule.name) || base.elsewhere?.some(t => t.name === rule.name)
+    if (clash) fail('rules[0].name：同名规则或别处任务已存在，请另起名字（不会覆盖）')
+  } else if ((existing && !(reconcile && same(existing, rule))) || base.elsewhere?.some(t => t.name === rule.name)) {
+    fail('rules[0].name：同名规则或别处任务已存在，请另起名字（不会覆盖）')
+  }
   for (const key of ['sources', 'agents'] as const) for (const [id, def] of Object.entries(doc[key])) {
     if (!idOK(id) || (key === 'sources' && id === 'schedule')) fail(`${key}.${id}.id：编号须以小写字母开头，仅用小写字母、数字、连字符，不能用保留编号`)
     if (existing && !same(base[key][id], def)) fail(`${key}.${id}.id：已提交的定义不再相同，请核对现有配置`)
@@ -147,8 +157,11 @@ export function buildChain(base: AutoloopRules, doc: ChainDoc, reconcile = false
   if (rule.emits && !typesOK(rule.emits.types)) fail('rules[0].emits.types：请填写允许发出的类型')
   if (doc.verify?.timeoutMs !== undefined && (!Number.isSafeInteger(doc.verify.timeoutMs) || doc.verify.timeoutMs <= 0)) fail('verify.timeoutMs：单条超时须为正整数毫秒')
   if (doc.verify?.commands.some(s => !s.trim())) fail('verify.commands：请移除空白命令；只取 git 证据用空数组')
-  const rules = existing ? base : { ...base, sources: { ...base.sources, ...doc.sources }, agents: { ...base.agents, ...doc.agents }, rules: [...base.rules, rule] }
-  return { rules, rule, verify: doc.verify, alreadySaved: !!existing }
+  const merged = { ...base, sources: { ...base.sources, ...doc.sources }, agents: { ...base.agents, ...doc.agents } }
+  const rules = target >= 0
+    ? { ...merged, rules: base.rules.map((r, i) => (i === target ? rule : r)) }
+    : existing ? base : { ...merged, rules: [...base.rules, rule] }
+  return { rules, rule, verify: doc.verify, alreadySaved: target >= 0 ? false : !!existing }
 }
 
 export function decodeDraft(raw: Record<string, unknown> | null): ChainDraft | null {

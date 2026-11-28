@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.3.0](https://img.shields.io/badge/release-v1.3.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.3.0)
+[![Release v1.3.1](https://img.shields.io/badge/release-v1.3.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.3.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/loop-v130.png" alt="Agentic-Island v1.3.0 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
+<img src="screenshots/loop-v131.png" alt="Agentic-Island v1.3.1 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
 
 </div>
 
@@ -37,21 +37,24 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 ## v1.3.0 新能力（循环进化线与开放面）
 
-本节能力已包含在 v1.3.0 安装包中。
+## v1.3.1 新能力：AI 编排（Agent 基座）
+
+以下 M3–M6 能力已包含在 v1.3.0 安装包中。
 
 <p>
-<img src="screenshots/loop-trust-v130.png" alt="信任面板：L0–L3 档位、边界说明与 autoPromote 开关" width="420"/>
-<img src="screenshots/loop-matrix-v130.png" alt="工具能力矩阵：只读扫描结果，Claude Code 的 CANoe 已探明" width="420"/>
+<img src="screenshots/loop-trust-v131.png" alt="信任面板：L0–L3 档位、边界说明与 autoPromote 开关" width="420"/>
+<img src="screenshots/loop-matrix-v131.png" alt="工具能力矩阵：只读扫描结果，Claude Code 的 CANoe 已探明" width="420"/>
 </p>
 
-- **循环进化线（M3）**：裁决日志与「提炼操作偏好」（逐条勾选写入记忆文件）、信任阶梯（L0 影子走 rules.json 只读改写，面板明示「中台无分级执行原语」边界）、规则健康分（A–D 组合条）、事实黑匣子（近况「日志」子分段）、Studio 链路图与断链提示、长任务陪伴心跳、[工具能力矩阵](screenshots/loop-matrix-v130.png)（只读扫描+人工标注）、**领域包**（`mbd`/`web-ts`/`common` 三包数据化 10 链路模板与 6 验证预设，`userData/domains` 可自建，装卸持久）。
+- **循环进化线（M3）**：裁决日志与「提炼操作偏好」（逐条勾选写入记忆文件）、信任阶梯（L0 影子走 rules.json 只读改写，面板明示「中台无分级执行原语」边界）、规则健康分（A–D 组合条）、事实黑匣子（近况「日志」子分段）、Studio 链路图与断链提示、长任务陪伴心跳、[工具能力矩阵](screenshots/loop-matrix-v131.png)（只读扫描+人工标注）、**领域包**（`mbd`/`web-ts`/`common` 三包数据化 10 链路模板与 6 验证预设，`userData/domains` 可自建，装卸持久）。
 - **需求闭环（M4）**：Polarion 需求雷达与「实现→回写→读回验证」链路模板入 mbd 包；需求 ID 在验证证据与轮次行全链路打标。回写由 Agent 经 MCP 执行，岛侧用读回命令核验（命令只来自用户配置），岛不直接写 Polarion。
 - **拍板 MCP（M5）**：岛可以 `--super-mcp` 作为 stdio MCP 服务器被任意 Agent 调用——查卡、读全文、拍板（协议层二次确认 + 可选共享密钥鉴权）。拍板与界面同权重，进裁决日志与健康分，可与常驻岛并存。
 - **Agent Feed 规范（M6）**：[docs/agent-feed-spec.md](docs/agent-feed-spec.md) 定义第二循环运行时的上岛契约（归一化硬规则、生命周期、规模红线、上岛清单）；autoloop 适配器与演示提供方为参考实现。
 - **[提示词工作台](screenshots/prompts-v21-wide-880.png)**：提示词资产层——分组树/加权搜索/AI 润色与体检/版本 diff/循环引用/批量操作；窄面板单列主从、宽面板三栏，色彩身份一眼可辨；问答方法选择器直接读库（自建条目归 library 组）。[窄面板单列](screenshots/prompts-v21-narrow-468.png) · [浅色主题](screenshots/prompts-v21-light-880.png)
 - **问答**：新回答和旧会话里的结构化回复都显示为标题、正文、列表、提示和可复制的代码块。普通 Markdown 和 JSON 代码示例保留原意；窄屏长代码只在代码块内横向滚动。[浅色窄屏](screenshots/ask-rich-m2-control-center.png) · [深色宽屏](screenshots/ask-rich-m2-aurora.png)
-- **[创建链路](screenshots/loop-composer-v130.png)**：第一次使用，进入「循环 → 可视化编排」。本机规则文件为空时选「新建第一条链路 · 仅手动」，不需要事件密钥。登记执行方、选项目目录、写一句任务即可；后续设置可留默认。中途关闭能从原步骤续写。窄屏审查每页 5 项，返回和保存始终在底栏。保存不会替你试跑；若选了定时或事件，规则生效后会自动响应。
-- **验证与护栏**：本机授权规则可独立执行验证命令。近况区[查看验证证据](screenshots/loop-evidence-v130.png)、两端 Git 差异和实际退出码；预算耗尽可冻结规则，恢复需人工操作。
+- **[创建链路](screenshots/loop-composer-v131.png)**：第一次使用，进入「循环 → 可视化编排」。本机规则文件为空时选「新建第一条链路 · 仅手动」，不需要事件密钥。登记执行方、选项目目录、写一句任务即可；后续设置可留默认。中途关闭能从原步骤续写。窄屏审查每页 5 项，返回和保存始终在底栏。保存不会替你试跑；若选了定时或事件，规则生效后会自动响应。
+- **AI 编排（v1.3.1）**：循环链路的自然语言入口——「循环 → 可视化编排」顶栏「AI 编排」钮，一句话描述想要的链路，由**本机已部署的 Claude Code / Codex 无头模式**结合现有编排上下文给出候选（Agent 未安装时给安装指引卡，可一键切换另一个重试），经既有五步向导审查后保存；保存后可自动试跑一轮给出结论卡（真实执行一轮，消耗资源），可继续描述问题持续优化（对已存规则原位替换）。上下文白名单不含任何密钥。
+- **验证与护栏**：本机授权规则可独立执行验证命令。近况区[查看验证证据](screenshots/loop-evidence-v131.png)、两端 Git 差异和实际退出码；预算耗尽可冻结规则，恢复需人工操作。
 
 ## v0.8.5 更新概览
 
@@ -77,7 +80,7 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 - **安全边界**：卡片文本按纯文本渲染（外部事件是不可信输入）、自由回答只经 HTTP JSON 体回传绝不拼命令行、密钥 DPAPI 加密、板块未启用时零轮询。
 - **协议经真机验证**：归一化字段对齐 agent-autoloop 实现（runs 编号、驼峰时间戳、usage 用量结构），离线测试与隔离真中台端到端双覆盖。
 
-完整验证：类型检查、83 个离线测试、生产构建、12 分区扫页、对比度（硬失败 0）、问答、终端（含历史分组管理端到端）、验收台、循环流水线跳转、截图工坊、真实录屏导出与安装版审批闭环全部通过。
+完整验证：类型检查、86 个离线测试、生产构建、12 分区扫页、对比度（硬失败 0）、问答、终端（含历史分组管理端到端）、验收台、循环流水线跳转、截图工坊、真实录屏导出与安装版审批闭环全部通过。
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
 
@@ -110,27 +113,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v130.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v130.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v131.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v131.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v130.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v130.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v131.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v131.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v130.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v130.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v131.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v131.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v130.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>待拍板卡片 · SSE 实时 · 规则与用量 · why 时间线</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v130.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v131.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>待拍板卡片 · SSE 实时 · 规则与用量 · why 时间线</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v131.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v130.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v131.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v130.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v131.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -232,7 +235,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.3.0.exe
+Agentic-Island-Setup-1.3.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

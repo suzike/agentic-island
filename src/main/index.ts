@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, join, normalize, sep } from 'path'
+import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'path'
 import { pathToFileURL } from 'url'
 import ffmpegStatic from 'ffmpeg-static'
 import { AgentsStore } from './agents-store'
@@ -76,8 +76,10 @@ import { DomainPackRegistry } from './super/domain-packs'
 import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
 import { WatchEngine, watchLine } from './super/watch'
 import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
+import { assembleWorkspace, readPlanResult, runPlannerAgent, runRepair, superAiPlanBusy, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
+import { AiPlanHistoryStore } from './super/ai-plan-history'
 import { homedir } from 'os'
-import type { AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { AiPlanHistoryResult, AiPlanPhase, AiPlanRequest, AiPlanResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
 import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
 import { loopApprovalSilent } from '../shared/super-loop-approval'
 import { isVerificationCommand, type VerificationRules } from '../shared/verification'
@@ -301,6 +303,15 @@ const getUserPresets = (): UserPresetsStore => {
     userPresetsStore.load()
   }
   return userPresetsStore
+}
+// AI 编排会话历史：userData/super/ai-plan-history.json——同款懒初始化；首次访问即 load()（幂等）。
+let aiPlanHistoryStore: AiPlanHistoryStore | null = null
+const getAiPlanHistory = (): AiPlanHistoryStore => {
+  if (!aiPlanHistoryStore) {
+    aiPlanHistoryStore = new AiPlanHistoryStore(join(app.getPath('userData'), 'super', 'ai-plan-history.json'))
+    aiPlanHistoryStore.load()
+  }
+  return aiPlanHistoryStore
 }
 const superMain: { verifyConfigs?: Record<string, SuperVerifyConfig>; budget?: SuperBudget; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; trustLevels?: Record<string, TrustLevel>; autoPromote?: boolean; nightQuiet?: SuperNightQuiet; loopApproval?: LoopApprovalMode } = {}
 // ===== M3：裁决日志 / 事实黑匣子 / 健康分 / 领域包（userData 路径懒初始化，同 drafts 模式）=====
@@ -3061,6 +3072,103 @@ function wireSuperGuardIpc(): void {
   ipcMain.handle('super-user-preset-remove', (e, id: string): UserPresetWriteResult => {
     if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以删除验证预设' }
     return getUserPresets().remove(id)
+  })
+  // ===== AI 编排：本地 Agent CLI 规划基座（planChain 的规划器从裸 LLM 切到本机 Claude Code / Codex）=====
+  // 工作区在 userData/super/ai-plan/<ts>/，spec 契约由渲染层生成；plan.json 的 schema 校验在渲染层（readChainJson）。
+  const aiPlanRoot = () => join(app.getPath('userData'), 'super', 'ai-plan')
+  const aiAgentOk = (agent: unknown): agent is 'claude' | 'codex' => agent === 'claude' || agent === 'codex'
+  const aiPlanFail = (error: string, phase: AiPlanPhase, workspaceDir?: string): AiPlanResult => ({ ok: false, error, phase, workspaceDir })
+  // 规划槽位当前占用的工作区（plan/repair 共用）：super-ai-plan-progress 靠它报进度——
+  // 渲染层在 await 规划期间拿不到 workspaceDir（随结果才返回），由主进程自己记住在跑哪个
+  let aiPlanActiveDir = ''
+  ipcMain.handle('super-ai-plan', async (e, req: AiPlanRequest): Promise<AiPlanResult> => {
+    if (!guardOwner(e)) return aiPlanFail('仅主窗口可以发起 AI 规划', 'spawn')
+    if (!aiAgentOk(req?.agent)) return aiPlanFail('agent 必须是 claude 或 codex', 'spawn')
+    if (typeof req?.requirement !== 'string' || !req.requirement.trim()) return aiPlanFail('需求描述为空', 'assemble')
+    if (typeof req?.contextJson !== 'string' || !req.contextJson.trim()) return aiPlanFail('上下文为空', 'assemble')
+    if (typeof req?.specMd !== 'string' || !req.specMd.trim()) return aiPlanFail('缺少 spec 契约文本', 'assemble')
+    if (superAiPlanBusy()) return aiPlanFail('已有规划进行中', 'spawn')
+    return withSuperAiPlanSlot(async () => {
+      const dir = join(aiPlanRoot(), String(Date.now()))
+      aiPlanActiveDir = dir
+      try {
+        try {
+          await assembleWorkspace(dir, { requirement: req.requirement, context: req.contextJson, specMd: req.specMd })
+        } catch (err) {
+          return aiPlanFail(`工作区装配失败：${err instanceof Error ? err.message : String(err)}`, 'assemble', dir)
+        }
+        const run = await runPlannerAgent({ workspaceDir: dir, agent: req.agent, cliPath: typeof req.cliPath === 'string' && req.cliPath.trim() ? req.cliPath : undefined, timeoutMs: req.timeoutMs })
+        if (!run.ok) return aiPlanFail(run.error ?? 'Agent 运行失败', run.phase ?? 'run', dir)
+        const read = await readPlanResult(dir)
+        return read.ok ? { ok: true, plan: read.raw, workspaceDir: dir } : aiPlanFail(read.error ?? 'plan.json 读取失败', 'read', dir)
+      } finally {
+        if (aiPlanActiveDir === dir) aiPlanActiveDir = ''
+      }
+    })
+  })
+  ipcMain.handle('super-ai-repair', async (e, workspaceDir: string, feedbackMd: string, agent: 'claude' | 'codex', cliPath?: string, timeoutMs?: number, extraFiles?: Record<string, string>): Promise<AiPlanResult> => {
+    if (!guardOwner(e)) return aiPlanFail('仅主窗口可以发起修复回路', 'spawn')
+    if (!aiAgentOk(agent)) return aiPlanFail('agent 必须是 claude 或 codex', 'spawn')
+    if (typeof feedbackMd !== 'string' || !feedbackMd.trim()) return aiPlanFail('修复意见为空', 'assemble')
+    // 附加文件白名单（可选）：键名限 [a-z0-9.-] 且必须 .md/.json 后缀（无路径分隔符，绝不越出工作区）；逐文件 64KB、最多 8 个
+    if (extraFiles !== undefined) {
+      if (!extraFiles || typeof extraFiles !== 'object' || Array.isArray(extraFiles)) return aiPlanFail('extraFiles 必须是字符串键值对象', 'assemble')
+      const keys = Object.keys(extraFiles)
+      if (keys.length > 8) return aiPlanFail('extraFiles 最多 8 个文件', 'assemble')
+      for (const k of keys) {
+        if (!/^[a-z0-9][a-z0-9.-]*\.(md|json)$/.test(k)) return aiPlanFail(`extraFiles 文件名不合规：${k}（限 [a-z0-9.-]，.md/.json 后缀）`, 'assemble')
+        if (typeof extraFiles[k] !== 'string') return aiPlanFail(`extraFiles.${k} 内容必须是字符串`, 'assemble')
+        if (extraFiles[k].length > 64 * 1024) return aiPlanFail(`extraFiles.${k} 内容超过 64KB`, 'assemble')
+      }
+    }
+    // 修复只允许指向本岛自己的规划工作区（防把任意目录交给 Agent 写文件）；super-ai-plan 返回的 workspaceDir 都在这里面
+    const dir = String(workspaceDir || '')
+    const rel = relative(aiPlanRoot(), dir)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return aiPlanFail('workspaceDir 不是本岛的规划工作区', 'assemble')
+    if (superAiPlanBusy()) return aiPlanFail('已有规划进行中', 'spawn')
+    return withSuperAiPlanSlot(async () => {
+      aiPlanActiveDir = dir
+      try {
+        if (extraFiles) {
+          try {
+            for (const [name, content] of Object.entries(extraFiles)) writeFileSync(join(dir, name), content, 'utf8')
+          } catch (err) {
+            return aiPlanFail(`附加文件写入失败：${err instanceof Error ? err.message : String(err)}`, 'assemble', dir)
+          }
+        }
+        const r = await runRepair(dir, feedbackMd, { agent, cliPath: typeof cliPath === 'string' && cliPath.trim() ? cliPath : undefined, timeoutMs })
+        return r.ok ? { ok: true, plan: r.raw, workspaceDir: dir } : aiPlanFail(r.error ?? '修复回路失败', r.phase ?? 'run', dir)
+      } finally {
+        if (aiPlanActiveDir === dir) aiPlanActiveDir = ''
+      }
+    })
+  })
+  // ===== 规划进度（轻量）：只列规划工作区里的文件名（渲染层 1s 轮询推进阶段指示），绝不读文件内容
+  // （隐私+性能边界）。workspaceDir 可省略=查当前在跑的规划工作区；显式给时经 relative 校验只认本岛工作区。
+  ipcMain.handle('super-ai-plan-progress', (e, workspaceDir?: string): { ok: boolean; files?: string[]; error?: string } => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取规划进度' }
+    let dir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir : aiPlanActiveDir
+    if (dir) {
+      const rel = relative(aiPlanRoot(), dir)
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return { ok: false, error: 'workspaceDir 不是本岛的规划工作区' }
+    }
+    if (!dir) return { ok: false, error: '当前没有进行中的规划' }
+    try {
+      return { ok: true, files: readdirSync(dir).sort() }
+    } catch {
+      return { ok: true, files: [] } // 工作区还没建好/刚被清：按空列表处理，不算错误
+    }
+  })
+  // ===== AI 编排会话历史：list / start / update 三操作一个 handler（存储层永不抛错，失败走 {ok:false,error}）=====
+  ipcMain.handle('super-ai-plan-history', (e, op: string, payload?: { requirement?: string; agent?: string; id?: string; status?: string; ruleName?: string; rationale?: string; planText?: string }): AiPlanHistoryResult => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读写 AI 编排会话历史' }
+    if (op === 'list') return { ok: true, sessions: getAiPlanHistory().list() }
+    if (op === 'start') return getAiPlanHistory().start({ requirement: payload?.requirement, agent: payload?.agent })
+    if (op === 'update') {
+      const status = payload?.status === 'saved' || payload?.status === 'discarded' || payload?.status === 'failed' ? payload.status : undefined
+      return getAiPlanHistory().update(payload?.id, { status, ruleName: payload?.ruleName, rationale: payload?.rationale, planText: payload?.planText })
+    }
+    return { ok: false, error: `未知操作：${String(op)}` }
   })
   // ===== WP-6 信任阶梯：查档 / 设档（降影子两段确认；晋升逐级；普通降级走速率闸）=====
   const TRUST_LEVELS: TrustLevel[] = ['shadow', 'suggest', 'bounded', 'auto']

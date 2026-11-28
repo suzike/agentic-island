@@ -1,7 +1,8 @@
 // 发版前新功能抽查探针（一次性）：在隔离 Electron 实例里逐项 UI 实测既有审计未覆盖的最新功能。
 // 隔离护栏与 audit-contrast-ui.mjs 完全一致（临时 profile/home/bridge + AIISLAND_SKIP_HOOKS +
 // AIISLAND_ALLOW_AUDIT_INSTANCE + AIISLAND_AUDIT_USER_DATA + AIISLAND_DEMO_SUPER）。
-// 用法：node scripts/probe-feature-scan.mjs
+// 用法：node scripts/probe-feature-scan.mjs [--theme=aurora|control-center|sand|graphite|midnight|violet|rose]
+// 主题参数（默认 aurora）：AI 编排面板的对比度目检依赖两主题各跑一张截图（aurora 深色 / control-center 深灰）。
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -10,6 +11,7 @@ import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
+const theme = process.argv.find((a) => a.startsWith('--theme='))?.split('=')[1] || 'aurora'
 const sandbox = await mkdtemp(join(tmpdir(), 'aiisland-feature-probe-'))
 const profile = join(sandbox, 'profile'), home = join(sandbox, 'home')
 const autoloopHome = join(profile, 'demo-autoloop')
@@ -54,19 +56,27 @@ async function waitForTarget() {
   throw new Error('等待 Electron renderer 超时')
 }
 
+// PATH 清洗：去掉 npm/nodejs 段（npm 全局垫片 claude/codex 在 Roaming\npm；原生安装位在重定向的临时 home 下）。
+// 目的：让 ⑦ 段「开始规划」确定性走到「未找到 Agent」错误路径（cmd 毫秒级失败、零真实 Agent 调用）。
+const sanitizedPath = String(process.env.PATH || process.env.Path || '')
+  .split(';')
+  .filter((seg) => seg && !/npm|nodejs/i.test(seg))
+  .join(';')
+const childEnv = {
+  ...process.env,
+  PATH: sanitizedPath, Path: sanitizedPath,
+  HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+  AGENT_AUTOLOOP_HOME: autoloopHome, ELECTRON_RENDERER_URL: '',
+  AIISLAND_SKIP_HOOKS: '1',
+  AIISLAND_ALLOW_AUDIT_INSTANCE: '1',
+  AIISLAND_AUDIT_USER_DATA: profile,
+  AIISLAND_AUDIT_EXPORT_DIR: exportsDir,
+  AIISLAND_DEMO_SUPER: '1',
+  AIISLAND_BRIDGE_FILE: bridgeFile
+}
 const child = spawn(electron, [root, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`], {
   cwd: root,
-  env: {
-    ...process.env,
-    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
-    AGENT_AUTOLOOP_HOME: autoloopHome, ELECTRON_RENDERER_URL: '',
-    AIISLAND_SKIP_HOOKS: '1',
-    AIISLAND_ALLOW_AUDIT_INSTANCE: '1',
-    AIISLAND_AUDIT_USER_DATA: profile,
-    AIISLAND_AUDIT_EXPORT_DIR: exportsDir,
-    AIISLAND_DEMO_SUPER: '1',
-    AIISLAND_BRIDGE_FILE: bridgeFile
-  },
+  env: childEnv,
   stdio: ['ignore', 'ignore', 'pipe'],
   windowsHide: true
 })
@@ -91,6 +101,9 @@ try {
   async function until(label, condition, attempts = 60) {
     for (let i = 0; i < attempts; i++) { if (await evaluate(`Boolean(${condition})`)) return; await sleep(100) }
     const diag = await evaluate(`(() => ({ q: document.querySelector('input[placeholder^="搜索标题"]')?.value,
+      ai: (() => { const p = document.querySelector('[data-ai-composer]')
+        return p ? { state: p.getAttribute('data-ai-state'), agent: p.getAttribute('data-plan-agent'), status: (p.textContent || '').slice(0, 200) } : null })(),
+      errs: (window.__probeErrors || []).slice(0, 4),
       rows: [...document.querySelectorAll('#main-tab-panel [data-prompt-row]')].map(r => r.querySelector('span')?.textContent.trim()).slice(0, 10),
       head: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 260) }))()`).catch(() => null)
     throw new Error(`${label}：未达到预期 UI 状态 — 现场=${JSON.stringify(diag)}`)
@@ -172,7 +185,7 @@ try {
     return { rules: r.ok ? r.path : '', demo: s.providers.some(p => p.url === 'demo://agent-autoloop') } })()`)
   assert.ok(isolated.demo && resolve(isolated.rules) === join(autoloopHome, 'rules.json'), '不是临时 demo-autoloop 实例，拒绝继续')
   const now = Date.now()
-  await evaluate(`window.island.saveState(${JSON.stringify({ settings: { largeSize: true }, islandWidth: 880, theme: 'aurora' })}); true`)
+  await evaluate(`window.island.saveState(${JSON.stringify({ settings: { largeSize: true }, islandWidth: 880, theme })}); true`)
   await evaluate(`window.island.promptsSave(${JSON.stringify({
     version: 1,
     groups: [{ id: 'g1', name: '工作流', parentId: null, order: 0 }],
@@ -371,6 +384,102 @@ try {
     `管理钮=${verifyOk.manage} 管理区=${manageArea} 空态项=${verifyOk.emptyOption}`)
   await click('关闭编排', `[...document.querySelector('[data-config-studio]').querySelectorAll('button')].find(b => ['关闭', '放弃改动'].includes(b.textContent.trim()))`)
   await until('编排已关闭', `!document.querySelector('[data-config-studio]')`)
+
+  // ── ⑦ AI 编排（本地 Agent 规划基座）：Studio 顶栏入口 → Agent 选择态 → 错误指引卡 → 修订态入口 → 零规则空态主推 ──
+  // 实例 PATH 已清洗（启动 env 去掉 npm/nodejs 段 + 家目录重定向），claude/codex 确定性缺失：
+  // 「开始规划」会真走 super-ai-plan → cmd 拉起失败（毫秒级、零消耗），正好实测「未找到 Agent」指引卡。
+  // 先用同样的清洗后 PATH 复核 claude 确实解析不到——若仍命中会真调规划 Agent，直接拒绝继续。
+  const claudeGone = spawnSync('cmd.exe', ['/d', '/s', '/c', 'where claude'], { env: childEnv, windowsHide: true }).status !== 0
+  assert.ok(claudeGone, 'PATH 清洗后 where claude 仍命中——指引卡测试会真调规划 Agent，拒绝继续')
+  // ⑥ 关闭 Studio 后连接面板仍处展开态，再点「连接配置」会把它收起——这里直接走循环头部的「可视化编排」钮。
+  await click('可视化编排入口(AI 编排)', `document.querySelector('#main-tab-panel button[title^="可视化编辑事件来源"]')`)
+  await until('编排工作台挂载(AI 编排)', `document.querySelector('[data-config-studio]')`)
+  await click('规则/回路 nav(AI 编排)', findText(`document.querySelector('[data-config-studio] nav')`, 'button', '规则 / 回路'))
+  await until('顶栏「AI 编排」钮可用', `document.querySelector('[data-config-studio] [data-ai-composer-start] button')?.disabled === false`)
+  await click('顶栏「AI 编排」钮', `document.querySelector('[data-config-studio] [data-ai-composer-start] button')`)
+  await until('AI 编排面板挂载（输入态）', `document.querySelector('[data-ai-composer]')?.getAttribute('data-ai-state') === 'input'`)
+  const composer = `document.querySelector('[data-ai-composer]')`
+  const inputOk = await evaluate(`(() => { const p = ${composer}
+    const nl = p.querySelector('textarea')
+    const chips = [...p.querySelectorAll('button')].filter(b => /^示例 [12]$/.test(b.textContent.trim()))
+    const agentChips = [...p.querySelectorAll('[data-agent-chips] button')].map(b => b.textContent.trim())
+    const plan = [...p.querySelectorAll('button')].find(b => b.textContent.trim() === '开始规划')
+    const llmGate = [...p.querySelectorAll('span')].some(s => s.textContent.includes('先在设置里配置 LLM'))
+    return { nl: Boolean(nl), chips: chips.length, agentChips, agent: p.getAttribute('data-plan-agent'),
+      planDisabledWhenEmpty: plan?.disabled === true, llmGate } })()`)
+  await shot(`ai-composer-input-${theme}`)
+  record('⑦a 输入态：NL 框 + 示例 chips + Agent 选择 chips（默认 Claude Code）+ 空文本置灰 + 无 LLM 闸',
+    inputOk.nl && inputOk.chips === 2 && inputOk.agentChips.join('/') === 'Claude Code/Codex'
+      && inputOk.agent === 'claude' && inputOk.planDisabledWhenEmpty && !inputOk.llmGate, JSON.stringify(inputOk))
+  await fill('NL 输入需求', `document.querySelector('[data-ai-composer] textarea')`, '每晚十点把这个仓库当天的提交整理成三句话摘要发给我')
+  const planReady = await evaluate(`(() => { const p = ${composer}
+    const plan = [...p.querySelectorAll('button')].find(b => b.textContent.trim() === '开始规划')
+    return { filled: (p.querySelector('textarea')?.value || '').length > 10, planEnabled: plan?.disabled === false } })()`)
+  record('⑦b 填入需求后「开始规划」解禁（文本闸即可，规划不再依赖 LLM 配置）',
+    planReady.filled && planReady.planEnabled, JSON.stringify(planReady))
+  // Agent 选择态：Codex ↔ Claude Code 双向切换（组件态，根属性 data-plan-agent 跟随）
+  await click('选择 Codex chip', findText(`document.querySelector('[data-ai-composer] [data-agent-chips]')`, 'button', 'Codex'))
+  await until('规划 Agent 已切到 codex', `${composer}?.getAttribute('data-plan-agent') === 'codex'`)
+  await click('切回 Claude Code chip', findText(`document.querySelector('[data-ai-composer] [data-agent-chips]')`, 'button', 'Claude Code'))
+  await until('规划 Agent 已切回 claude', `${composer}?.getAttribute('data-plan-agent') === 'claude'`)
+  record('⑦c Agent 选择 chips 可切换（claude ↔ codex）', true)
+  // 错误指引卡：claude 缺失 → 开始规划毫秒级失败 → 指引卡（安装提示 + 一键切换按钮）
+  await click('开始规划', findText(composer, 'button', '开始规划'))
+  await until('进入规划态', `${composer}?.getAttribute('data-ai-state') === 'planning'`)
+  await until('失败回到输入态并出现指引卡', `${composer}?.getAttribute('data-ai-state') === 'input' && Boolean(document.querySelector('[data-ai-plan-guidance]'))`, 120)
+  const guidance = await evaluate(`(() => { const g = document.querySelector('[data-ai-plan-guidance]')
+    const btn = [...g.querySelectorAll('button')].find(b => b.textContent.includes('切换到'))
+    return { title: [...g.querySelectorAll('strong')].some(s => s.textContent.includes('未找到 claude')),
+      hint: g.textContent.includes('npm i -g'), btn: btn?.textContent.trim() || '' } })()`)
+  await shot(`ai-composer-guidance-${theme}`)
+  record('⑦d claude 缺失 → 指引卡：安装提示 + 「切换到 Codex 并重试」',
+    guidance.title && guidance.hint && guidance.btn.includes('切换到 Codex'), JSON.stringify(guidance))
+  // 切换按钮：Agent 翻转为 codex 并自动重试 → codex 同样缺失 → 指引卡跟随（命令名与切换目标对调）
+  await click('切换到 Codex 并重试', findText(`document.querySelector('[data-ai-plan-guidance]')`, 'button', '切换到 Codex 并重试'))
+  await until('已切到 codex 且指引卡仍在', `${composer}?.getAttribute('data-plan-agent') === 'codex' && Boolean(document.querySelector('[data-ai-plan-guidance]'))`, 120)
+  const guidance2 = await evaluate(`(() => { const g = document.querySelector('[data-ai-plan-guidance]')
+    return { title: [...g.querySelectorAll('strong')].some(s => s.textContent.includes('未找到 codex')),
+      btn: ([...g.querySelectorAll('button')].find(b => b.textContent.includes('切换到')))?.textContent.trim() || '' } })()`)
+  record('⑦e 切换按钮生效：Agent 翻转为 codex + 重试后指引卡跟随（未找到 codex / 切回 Claude Code）',
+    guidance2.title && guidance2.btn.includes('切换到 Claude Code'), JSON.stringify(guidance2))
+  await click('关闭 AI 面板', findText(composer, 'button', '关闭'))
+  await until('AI 面板已收起', `!document.querySelector('[data-ai-composer]')`)
+  // 修订态入口（demo 规则还在）：下拉含 demo 规则 + 已存 JSON 上下文 + 「生成修订」空问题置灰
+  await click('顶栏「AI 编排」钮(修订)', `document.querySelector('[data-config-studio] [data-ai-composer-start] button')`)
+  await until('AI 编排面板挂载（修订前置）', `${composer}?.getAttribute('data-ai-state') === 'input'`)
+  await click('切到修订已有规则', findText(composer, 'button', '修订已有规则'))
+  await until('修订态表单出现', `(() => { const p = ${composer}
+    return [...p.querySelectorAll('span')].some(s => s.textContent.trim() === '要修订的规则')
+      && Boolean(p.querySelector('select'))
+      && [...p.querySelectorAll('button')].some(b => b.textContent.trim() === '生成修订') })()`)
+  const reviseOk = await evaluate(`(() => { const p = ${composer}
+    const rules = [...p.querySelectorAll('select option')].map(o => o.textContent)
+    const gen = [...p.querySelectorAll('button')].find(b => b.textContent.trim() === '生成修订')
+    const ctx = [...p.querySelectorAll('summary')].some(s => s.textContent.includes('当前已存规则 JSON'))
+    return { rules, genDisabled: gen?.disabled === true, ctx } })()`)
+  await shot(`ai-composer-revise-${theme}`)
+  record('⑦f 修订态入口可达：规则下拉含 demo 规则 + 已存 JSON 上下文 + 「生成修订」空问题置灰',
+    reviseOk.rules.length >= 1 && reviseOk.genDisabled && reviseOk.ctx,
+    `规则=${reviseOk.rules.join('/')} genDisabled=${reviseOk.genDisabled} ctx=${reviseOk.ctx}`)
+  await click('关闭 AI 面板(修订)', findText(composer, 'button', '关闭'))
+  await until('AI 面板已收起(修订)', `!document.querySelector('[data-ai-composer]')`)
+  // 零规则空态（入口矩阵）：rules.json 清空 + 重载 → firstChain 主推卡出现（primary「说出需求，AI 帮你编排」）
+  const rulesPath = isolated.rules
+  const rulesDoc = JSON.parse(await readFile(rulesPath, 'utf8'))
+  await writeFile(rulesPath, JSON.stringify({ ...rulesDoc, rules: [] }, null, 2), 'utf8')
+  await click('重载编排(清空规则)', `[...document.querySelector('[data-config-studio]').querySelectorAll('button')].find(b => b.textContent.trim() === '重载')`)
+  await until('firstChain 主推卡出现', `Boolean(document.querySelector('[data-config-studio] [data-ai-composer-first] button'))`)
+  const firstOk = await evaluate(`(() => { const b = document.querySelector('[data-config-studio] [data-ai-composer-first] button')
+    return { label: b?.textContent.trim(), enabled: b?.disabled === false } })()`)
+  await shot(`ai-composer-first-chain-${theme}`)
+  record('⑦g 零规则空态主推：primary「说出需求，AI 帮你编排」可点',
+    firstOk.enabled && firstOk.label === '说出需求，AI 帮你编排', JSON.stringify(firstOk))
+  await click('firstChain 主推钮', `document.querySelector('[data-config-studio] [data-ai-composer-first] button')`)
+  await until('主推钮打开 AI 面板', `${composer}?.getAttribute('data-ai-state') === 'input'`)
+  await click('关闭 AI 面板(主推)', findText(composer, 'button', '关闭'))
+  await until('AI 面板已收起(主推)', `!document.querySelector('[data-ai-composer]')`)
+  await click('关闭编排(AI)', `[...document.querySelector('[data-config-studio]').querySelectorAll('button')].find(b => ['关闭', '放弃改动'].includes(b.textContent.trim()))`)
+  await until('编排已关闭(AI)', `!document.querySelector('[data-config-studio]')`)
 
   // ── 渲染层零异常 ──
   const errs = await evaluate(`window.__probeErrors || []`)

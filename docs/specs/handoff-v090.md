@@ -92,3 +92,51 @@
 ## 明确不做（本批 scope 外）
 
 WP-11/12/16（v0.9.5 自由度线）、WP-5~9/13/14/15/18/19（v1.0）、领域包（WP-19）、dsh provider、swarm/云/A2A——见 spec §0 非目标与 §F.6 路线。
+
+## AI 编排（进行中→已实现，2026-11-28 第三批收尾）
+
+循环链路的自然语言入口（spec 外追加项，用户指示）。三批交付：纯逻辑层 → 渲染面板 → 探针/文档收尾，本节记录最终形态。
+
+### 架构
+
+- **纯逻辑层** `src/renderer/src/logic/aiOrchestrator.ts`（raw-node 可直载，除 chainComposer 外零运行时 import，LLM 调用与文件访问全部依赖注入）：`orchestrationContext` **上下文白名单**（来源/Agent/规则/领域包模板逐字段挑选成紧凑 JSON——ownerKey/密钥/记忆内容天然不进 prompt）→ `PLAN_SYSTEM`（manualWhen 精确形状动态嵌入，改 chainComposer 不失同步）→ `buildPlanUser`（mbd 领域包三模板提炼的 few-shot）→ `extractPlanReply`（rationale 元字段剥离 + 围栏/前后缀容错 + 字符串感知的平衡大括号扫描 → 每块过 `readChainJson` 链路校验）→ `buildRepairUser` **修复回路**（`planChain` 首次生成 → 解析失败带校验错误原文重试，最多 2 轮）；修订消息 `buildReviseUser` 复用同一解析与修复回路（面板内 `reviseLoop` 镜像）。
+- **渲染层** `src/renderer/src/components/SuperAiComposer.tsx` 挂在 `SuperConfigStudio`（顶栏「AI 编排」钮，`data-ai-composer-start`；面板**常驻挂载**——链路向导打开时被盖住但保持活着，向导保存命中 AI 候选经 `bindNotify` 回传面板接手自动试跑/结论卡）。LLM 配置懒读持久化状态（App 不另传 props，同 SuperMemoryPanel 范式）；`llmReady=false` 时规划/修订按钮置灰，**填入文本也不解禁**（闸在 llmReady 不在文本——探针 ⑦b 钉住该语义）。
+- **四态**：`input`（输入态：NL 框 + 示例 chips；修订与新建共用，修订多规则下拉与已存 JSON 上下文）→ `planning`（规划中：状态行「正在规划…/第 N 轮修复中…」）→ `candidate`（候选态：rationale + 逐行人可读摘要 + 自动试跑勾选）→ 修订态=输入态带 `reviseRule`。另有三个派生子态：`await`（候选已交给向导）、`watch`（试跑轮询）、`done`（结论卡，可「描述问题继续优化」回到修订态）。
+
+### replaceRule 原位替换语义
+
+修订保存**不走向导**（向导保存流不含替换语义），由 Studio `saveAiReplace` 直写：重读盘上最新 rules → `buildChain(fresh, doc, false, { replaceRule })`——同名规则**原位替换**（位置不变、不追加、其余规则不动；目标不存在时报错、绝不静默变新增；不带选项时同名仍拒绝）→ 官方 check 保存（拒绝则原文件未动）→ 旧验证门配置跟随迁移（只改名也跟随）/ AI 给了 verify 则即时写岛侧验证门；规则已保存但验证门写入失败带 warn 返回。候选态的修订保存按钮两步 armed 确认（渲染层没有 confirm）。
+
+### 自动试跑安全告知
+
+试跑是**真实执行**（消耗 token 与时间）：候选态/await/修订文案三处显著告知「⚠️ 自动试跑会真实执行一轮，消耗资源」；默认开、保存前可勾掉（隔离演示 demo 默认关、保存不派发真实任务）。保存成功后面板轮询快照（5s × 72 次，超时 360s）等该规则最新轮终态 → 结论卡（outcome/tokens/cost + 可展开验证证据）；提交失败或超时如实呈现并给循环分区路径，不静默。
+
+### 验证与审计采样待补
+
+- 离线测试：`test-ai-orchestrator.ts`（上下文白名单防泄漏/解析容错/假 complete 修复回路/修订消息）+ `test-super-composer.ts`（buildChain replaceRule 原位替换、目标不存在报错、同名拒绝、草稿 store 凭据护栏）。
+- 探针：`scripts/probe-feature-scan.mjs` 新增 ⑦a–c 段与 `--theme=` 参数——顶栏入口 → 输入态置灰 → 填文本仍置灰 → 修订态可达（demo 规则下拉 + 已存 JSON 上下文）；aurora / control-center 各 19/19 通过，截图存临时目录供目检。
+- **审计采样待补**：AI 编排面板尚未进 `audit-contrast-ui.mjs` 正式采样清单（该文件本批由稳定性代理占用，勿并行改动）——待其完成后把 `[data-ai-composer]` 输入态/候选态/修订态三视图加入两主题清单补采样。当前以探针截图目检替代（aurora 深色 / control-center 浅灰）：正文、琥珀警示、分段控件、select、已存 JSON 折叠条均清晰可读；置灰按钮为刻意禁用态（WCAG 1.4.3 豁免）。
+
+## AI 编排第四轮（体验头部化 + 收口，2026-11-28）
+
+> 本节接续上一节；上一节末尾「审计采样待补」与旧「前置条件（LLM 配置）」自此节起作废——规划基座已切本机 Agent CLI（不再要求配置问答 LLM），审计采样已入清单。
+
+### 会话历史库（新增 `src/main/super/ai-plan-history.ts`）
+
+- 存储 `userData/super/ai-plan-history.json`：`{version:1, sessions:[{id, at, requirement, agent, status, ruleName?, rationale?}]}`，环形上限 50（超出丢最旧不拒绝）。status：`running`（规划进行中，只存在于内存态）→ 终态 `saved`/`discarded`/`failed`；载入容错把未知/残留 running 归为 `failed`（进程中途消失=没走到终态，按「没成」展示最诚实）。requirement 是用户可读诉求原文（非装配后的长任务书），上限 2000 字。
+- store 纯逻辑 raw-node 可直载（`scripts/test-ai-plan-history.ts`：全路径/环形/校验/终态幂等/坏 JSON 容错/tmp+rename 落盘），UserPresetsStore 同款 commit 骨架，写失败回滚内存永不抛错。
+- IPC 单 handler `super-ai-plan-history(op, payload)`：`list`（全表最新在前）/`start`（规划开始记 running）/`update`（只收终态；已终态幂等不覆盖）；guardOwner 只放主窗口。protocol 增 `AiPlanSession`/`AiPlanSessionStatus`/`AiPlanHistoryResult` 最小契约（preload 一并透传）。
+- 渲染层接线（SuperAiComposer）：`runAgentPlan` 非重试入口记 `start`（崩溃重试沿用同一记录）；保存成功（bindNotify 汇合点）结算 `saved`+ruleName+rationale；无工作区/预算耗尽的失败结算 `failed`（可重试的 run 相崩溃保持 running，重试不算新会话）；「重新规划」/面板关闭/卸载结算 `discarded`。全程 fire-and-forget，历史写不进去绝不阻塞规划。
+- 输入态顶部「最近 AI 编排」`<details>` 折叠区（`data-ai-recent`）：最近 5 条（需求摘要 46 字截断 + 状态小胶囊 + tabular-nums 时间），「继续优化」——有 ruleName 且规则还在 → 直达该规则修订态（原诉求预填问题框）；否则回新建输入态把诉求填回。进入输入态自动刷新。
+
+### 全岛入口
+
+- 命令面板（Cmd+K/Ctrl+K）新增 `act:super-ai`「AI 编排：说出需求…」：切循环分区 → 打开可视化编排 → 经新增的 `initialAiOpen` prop 直达 AI 编排面板（Studio 关闭时 App 侧标志复位）。
+- 闪念胶囊评估结论：胶囊是「AI 自动归类到待办/便签/问答」的单一提交流，没有已存在的「转待办」类显式动作按钮可对位；加按钮需改 `Capsule.tsx`（本轮允许清单之外），按约定跳过并如实报告。
+
+### 视觉收口与采样
+
+- 「最近 AI 编排」折叠区按 v21 语言实现（surface.section 底、0.5px 发型线分隔行、overline 标题、状态小胶囊 `semBg`）；既有 hero 带/inset 井/聚焦描边/左缘色条不变。
+- **顺带修了一个结论卡存活 bug**（探针 --full 全链实测暴露）：SuperConfigStudio 两个 return 分支（链路向导分支/主分支）里 `aiPanel` 的兄弟位置不同，无 key 时关闭向导（chain→null 切分支）会把 AI 面板当成不同位置的节点**卸载重建**——刚拿到的结论卡与候选态全部丢失。修复＝给 holder 加稳定 `key="ai-composer-holder"`（React 按 key 保留组件实例；向导在前/面板在后的叠层顺序不变）。
+- 截图自验：新探针 `scripts/probe-ai-composer-shot.mjs`（不进 package.json，probe-prompts-shot 同类）——默认零模型截输入态（含折叠区）+澄清态；`--full` 走真实全链（本机 claude 无头规划→候选→向导逐页核对保存→关向导→结论卡→修订入口），沙箱 userData + 沙箱 demo-autoloop，规划工作区在沙箱内；`CLAUDE_CONFIG_DIR` 指真实登录态（否则沙箱 HOME 下 claude 无凭据）。
+- 对比度正式采样：`audit-contrast-ui.mjs` 的 `auditLoop` 在 `loop:studio` 后新增 `loop:ai-composer` 视图——真实点击 `[data-ai-composer-start]` 进入输入态（`data-ai-state="input"`），见证=模式切换「规划新链路」/示例 chips「示例 1」/NL 框占位（「每晚 22 点检查这个仓库」只存在于占位文本）/规划 Agent chips「Claude Code」；只看不规划（绝不点「开始规划」，不拉起本机 Agent）。

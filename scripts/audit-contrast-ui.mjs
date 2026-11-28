@@ -513,6 +513,15 @@ try {
     await press('打开编排', btn(main, '可视化编排'))
     await shot('loop:studio', studio, btn(studio, '新建链路'), ['可视化编排 · Agent Autoloop', '新建链路'])
 
+    // AI 编排面板（输入态）：真实点击顶栏入口进入——NL 框占位（含示例原文）、示例 chips 与
+    // 规划 Agent chips 的像素必须可读。只看不规划：不点「开始规划」，避免拉起本机 Agent。
+    await press('打开 AI 编排', $(`[data-ai-composer-start] button`))
+    await until(`${theme}/AI 编排输入态挂载`, `(${$('[data-ai-composer]')})?.getAttribute('data-ai-state') === 'input'`)
+    await shot('loop:ai-composer', $('[data-ai-composer]'), $('[data-ai-composer]'),
+      ['规划新链路', '示例 1', '每晚 22 点检查这个仓库', 'Claude Code'])
+    await press('关闭 AI 编排', findText($('[data-ai-composer]'), 'button', '关闭'))
+    await until(`${theme}/AI 编排已收起`, `!${$('[data-ai-composer]')}`)
+
     // M3 链路图（规则分组默认页）：折叠区真点击展开——三列 SVG 拓扑的文字与断链文案同属真实像素。
     // 演示 rules.json 里只有 shop/github 来源被规则引用（「本机」不在图里），来源列见证取「GitHub」。
     await press('展开链路图', `[...(${studio})?.querySelectorAll('button') || []].find(b => (b.textContent || '').includes('链路图（'))`)

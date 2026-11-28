@@ -307,6 +307,8 @@ export function App(): React.JSX.Element {
   // 循环分区：可视化编排工作台（读写 rules.json）；nav 指定打开时落在哪个分组
   const [superStudioOpen, setSuperStudioOpen] = useState(false)
   const [superStudioNav, setSuperStudioNav] = useState<StudioNav>('rules')
+  // 全岛入口（命令面板「AI 编排：说出需求…」）：打开 Studio 时直达 AI 编排面板；关闭即复位
+  const [superStudioAi, setSuperStudioAi] = useState(false)
   const [studioSeed, setStudioSeed] = useState<ChainSeed>()
   /** WP-17：从队列条跳转到循环分区时聚焦的 ask 卡（短暂高亮） */
   const [focusCardId, setFocusCardId] = useState<string | null>(null)
@@ -2862,6 +2864,7 @@ export function App(): React.JSX.Element {
     { id: 'act:pomo', title: (pomo.phase === 'idle' ? '开始' : '停止') + '番茄钟', hint: '专注 25 / 小憩 5,自动循环', icon: '🍅', group: '动作', keywords: 'pomodoro fanqiezhong', run: () => setPomo((s) => (s.phase === 'idle' ? startWork(pomoCfg, Date.now()) : POMO_IDLE)) },
     { id: 'act:bar', title: (settings.ambientBar ? '关闭' : '开启') + '常驻迷你条', hint: '底部迷你状态条', icon: '〰', group: '动作', keywords: 'bar miniao', run: () => toggleSetting('ambientBar') },
     { id: 'act:super-studio', title: '可视化编排后台循环', hint: '事件来源 / 规则回路 / Agent / 通道', icon: '⌘', group: '动作', keywords: 'loop autoloop rules 编排 规则 回路 agent', run: () => { setTab('loop'); setRevealed(true); setSuperStudioNav('rules'); setSuperStudioOpen(true) } },
+    { id: 'act:super-ai', title: 'AI 编排：说出需求…', hint: '自然语言 → 候选链路 → 向导审查保存（直达 AI 编排面板）', icon: '🪄', group: '动作', keywords: 'ai compose bianpai 编排 需求 循环 natural language', run: () => { setTab('loop'); setRevealed(true); setSuperStudioNav('rules'); setSuperStudioAi(true); setSuperStudioOpen(true) } },
     { id: 'act:size', title: (settings.largeSize ? '切回标准尺寸' : '切到大尺寸工作台'), hint: '面板大小', icon: '⤢', group: '动作', keywords: 'size chicun', run: () => toggleSetting('largeSize') },
     { id: 'act:full', title: (fullscreen ? '退出全屏' : '全屏模式'), hint: '铺满当前显示器', icon: '⛶', group: '动作', keywords: 'fullscreen quanping', run: () => setFullscreen((v) => !v) },
     { id: 'act:shot', title: '截图工坊', hint: '无损截图 + 高级边框美化', icon: '📸', group: '动作', keywords: 'screenshot jietu gongfang', run: () => island.triggerScreenshot('studio') },
@@ -3449,15 +3452,17 @@ export function App(): React.JSX.Element {
       {superStudioOpen && (
         <SuperConfigStudio
           initialNav={superStudioNav}
+          initialAiOpen={superStudioAi}
           initialChain={studioSeed}
           demo={!!superSnap?.providers.some(p => p.url === 'demo://agent-autoloop')}
+          llmReady={llmReady}
           liveSchedules={superSnap?.rules || []}
           recentCwds={[...new Set([...repos.map(r => r.path), ...workbenchProjects.map(p => p.repoPath || '')].filter(Boolean))]}
           profileSide={{ verifyConfigs: superCfg.verifyConfigs, budget: superCfg.budget, trust: superCfg.trust, ruleSettings: superCfg.ruleSettings }}
           onProfileSave={side => setSuperCfg(v => ({ ...v, verifyConfigs: side.verifyConfigs ?? {}, ruleSettings: side.ruleSettings ?? {},
             trust: Object.fromEntries(Object.keys(side.trust || {}).map(name => [name, 'suggest' as const])),
             budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped } }))}
-          onClose={() => { setStudioSeed(undefined); setSuperStudioOpen(false) }}
+          onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioOpen(false) }}
           onSaved={() => { island.superSnapshot().then(setSuperSnap).catch(() => {}) }}
         />
       )}
