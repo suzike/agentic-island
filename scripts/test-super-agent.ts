@@ -6,13 +6,18 @@
 //    http 直连拉取 → 拍板/停止/规则动作/why 全链路；离线不崩；CLI 只读兜底。
 // 测试不碰真实 ~/.agent-autoloop（homeDir 指向临时目录）。
 
+import { execFile } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { normalizeAutoloopState, normalizeAutoloopWhy, AutoloopProvider } from '../src/main/autoloop-provider.ts'
 import { AutoloopRulesStore, parseRulesText } from '../src/main/autoloop-config.ts'
 import { SuperAgentStore } from '../src/main/super-agent.ts'
+import { SuperVerifyGate } from '../src/main/super/verify-gate.ts'
+import { captureBaseline, diffSinceBaseline } from '../src/main/git-baseline.ts'
+import { SuperFreezeEngine } from '../src/main/super/freeze.ts'
+import { buildDecisionQueue, queueBacklogHint } from '../src/renderer/src/logic/decisionQueue.ts'
 
 let failed = 0
 const ok = (cond: boolean, label: string): void => {
@@ -324,30 +329,42 @@ async function run(): Promise<void> {
   // ===== 7. SSE 增量流：实时推送 → 断线退避重连 → after=seq 续读 =====
   console.log('[7] SSE 增量流')
   {
+    // 等待式断言（有截止时间），不用固定 sleep 猜 provider 的定时器：负载抖动只会推迟条件成立，
+    // 不会把"慢"误判成"失败"；截止时间内不成立照样如实失败，语义与原固定睡眠版完全一致。
+    const waitFor = async (label: string, check: () => boolean, deadlineMs = 8000): Promise<boolean> => {
+      const deadline = Date.now() + deadlineMs
+      while (!check()) {
+        if (Date.now() > deadline) { console.error(`  ⏳ ${label}：${deadlineMs}ms 内未成立`); return false }
+        await sleep(50)
+      }
+      return true
+    }
     const p = new AutoloopProvider({ fetchImpl: (url, init) => globalThis.fetch(url, init), spawnImpl: deadSpawn, homeDir: tmpHome })
     p.configure({ enabled: true, url: `http://127.0.0.1:${hub.port}`, ownerKey: 'k-test-owner', pollMs: 60 })
+    // 这里的固定睡眠是窗口数学的一部分：追赶窗口从 configure→建流那刻按真实时钟计 2s，
+    // 500 + ≤waitFor + 1800 ≥ 2.3s 保证后面那帧"实时"事实发出时窗口必然已过
+    // （睡眠只会因负载更晚返回、绝不提前）。
     await sleep(500)
-    ok(p.status().live === true, 'SSE 流连上 → live=true')
+    ok(await waitFor('SSE 建流', () => p.status().live), 'SSE 流连上 → live=true')
     const hits0 = sse.stateHits
     // 追赶窗口（2s）内 after=0 的历史重放只推进水位、不触发刷新：等窗口过掉再推"实时"帧
     await sleep(1800)
     const sock = sse.sockets[sse.sockets.length - 1]
     // 真实事实形状：{version,seq,at,type,changes}——type 驱动流水线动画
     sock?.write(`id: 2\nevent: fact\ndata: ${JSON.stringify({ version: 1, seq: 2, at: Date.now(), type: 'started', changes: [] })}\n\n`)
-    await sleep(700)
-    ok(sse.stateHits > hits0, '实时 fact 到达 → 去抖后触发全量刷新')
+    ok(await waitFor('事实触发去抖刷新', () => sse.stateHits > hits0), '实时 fact 到达 → 去抖后触发全量刷新')
     ok((p.status().detail || '').includes('实时流'), 'detail 标注实时流')
     const gotFacts = p.collect().facts
     ok(gotFacts.some((f) => f.type === 'started' && f.seq === 2), 'SSE fact 的 type/seq 被采集（驱动动画的真实事实）')
-    // 非 JSON / 无 type 的事实只当变更信号，不产生动画脉冲
+    // 非 JSON / 无 type 的事实只当变更信号，不产生动画脉冲（等水位推进证明块已被处理，再断言缺席）
+    const hitsMalformed = sse.stateHits
     sock?.write('id: 3\nevent: fact\ndata: not-json\n\n')
-    await sleep(500)
+    ok(await waitFor('畸形事实水位推进', () => sse.stateHits > hitsMalformed), '畸形事实到达 → 只当变更信号触发刷新')
     ok(!p.collect().facts.some((f) => f.seq === 3), '畸形事实不进入动画队列（只推进水位）')
     // 服务端掐断 → 1s 退避重连 → 带最新 seq 续读（不整段重放）
     const hits1 = sse.streamHits
     sock?.destroy()
-    await sleep(2000)
-    ok(sse.streamHits === hits1 + 1, '断流后按退避重连成功')
+    ok(await waitFor('退避重连', () => sse.streamHits === hits1 + 1), '断流后按退避重连成功')
     // 最新水位是 3（id:3 的畸形事实也推进水位）——重连必须从 3 续读、不重放历史
     ok((sse.streamUrls[sse.streamUrls.length - 1] || '').includes('after=3'), '重连带 after=<最新 seq> 续读')
     ok(p.status().live === true, '重连后 live 恢复')
@@ -436,6 +453,340 @@ async function run(): Promise<void> {
     ok(madeRules.rules.length === 1 && !!madeRules.agents.claude, '模板含可跑的规则与默认 Agent')
     const again = freshStore.createTemplate()
     ok(!again.ok && again.error!.includes('已存在'), '已有文件时拒绝创建（绝不覆盖）')
+  }
+
+
+  // ===== 10. WP-2：真实 Git + 系统 PowerShell；命令最坏回退 cwd 也在临时目录 =====
+  console.log('[10] SuperVerifyGate（授权边界、双锚点、进程树与重放）')
+  {
+    const { strict: assert } = await import('node:assert')
+    const { rmSync, renameSync } = await import('node:fs')
+    const { promisify } = await import('node:util')
+    const root = mkdtempSync(join(tmpdir(), 'island-wp2-')), repo = join(root, '可信 repo'), plain = join(root, 'plain')
+    const original = process.cwd()
+    const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'no-global-config'), GIT_CEILING_DIRECTORIES: root }
+    const saved = new Map(Object.keys(env).map((k) => [k, process.env[k]]))
+    const git = async (...args: string[]) => (await promisify(execFile)('git', args, { cwd: repo })).stdout.trim()
+    const psQuote = (s: string) => `'${s.replaceAll("'", "''")}'`
+    const node = `& ${psQuote(process.execPath)}`
+    const rule = '试一下', provider = 'autoloop'
+    const claim = (id: number, name = rule) => ({ id, rule: name, state: 'claimed', summary: 'exit 88' })
+    let clock = Date.now()
+    const done = (id: number, name = rule) => ({ id, rule: name, state: 'done', finishedAt: clock, summary: 'exit 89' })
+    const data = (...runs: object[]) => normalizeAutoloopState({ runs }, clock)
+    const local = { capture: captureBaseline, diff: diffSinceBaseline, now: () => clock, isTrustedLocal: (id: string) => id === provider }
+    const cycle = async (g: SuperVerifyGate, id: number, cwd: string | null) => {
+      await g.observe(data(claim(id)), provider, () => cwd)
+      await g.observe(data(done(id)), provider, () => cwd)
+      return g.evidenceOf(provider, id)
+    }
+    let childPid: number | undefined
+    try {
+      mkdirSync(repo); mkdirSync(plain); process.chdir(root); Object.assign(process.env, env)
+      await git('init', '--template=', '-b', 'main')
+      const commit = (msg: string) => git('-c', 'user.name=Fixture', '-c', 'user.email=wp2@example.invalid', 'commit', '-m', msg)
+      writeFileSync(join(repo, 'a.txt'), 'one\n'); await git('add', 'a.txt'); await commit('base')
+      const headA = await git('rev-parse', 'HEAD')
+      writeFileSync(join(repo, 'already-dirty'), 'not this run\n')
+      const sub = join(repo, '子 目录'); mkdirSync(sub)
+      const changes: Array<{ kind: string; value?: number | string }> = []
+      const gate = new SuperVerifyGate({ ...local, onChange: (kind, p, id) => {
+        changes.push({ kind, value: kind === 'live' ? gate.liveCountOf(rule, p) : gate.evidenceOf(p, id)?.state })
+      } })
+      gate.setConfigs({ [rule]: { enabled: true, commands: ['(Get-Location).Path', 'Write-Output 已验证'] } })
+      await gate.observe(data(claim(41)), provider, () => sub)
+      assert.equal(gate.liveCountOf(rule), 0, '既有脏文件不算本轮产物')
+      appendFileSync(join(repo, 'a.txt'), 'committed\n'); await git('add', 'a.txt'); await commit('during run')
+      const headB = await git('rev-parse', 'HEAD')
+      appendFileSync(join(repo, 'a.txt'), 'worktree\n'); writeFileSync(join(repo, 'b.txt'), 'new\n')
+      await gate.observe(data(claim(41)), provider, () => sub)
+      assert.equal(gate.liveCountOf(rule), 0, '30s 内不重复取 live diff')
+      clock += 30_000; await gate.observe(data(claim(41)), provider, () => sub)
+      assert.equal(gate.liveCountOf(rule), 2, '重复 claimed 会刷新，相对真正基线计数')
+      await gate.observe(data(done(41)), 'other-provider', () => plain)
+      assert.equal(gate.evidenceOf(provider, 41), undefined); assert.equal(gate.liveCountOf(rule), 2)
+      await gate.observe(data(done(41)), provider, () => sub)
+      const pass = gate.evidenceOf(provider, 41)
+      assert.equal(pass?.state, 'pass'); assert.equal(pass.git.used, true)
+      assert.equal(pass.git.from, headA); assert.equal(pass.git.to, headB)
+      assert.deepEqual(pass.git.committed, { files: 1, added: 1, removed: 0 })
+      assert.deepEqual(pass.git.worktree, { files: 2, added: 2, removed: 0, paths: [{ path: 'a.txt', status: 'M' }, { path: 'b.txt', status: '??' }] })
+      assert.deepEqual(pass.commands?.map((c) => [c.exitCode, c.outputTail]), [[0, sub], [0, '已验证']])
+      assert.equal(gate.liveCountOf(rule), undefined)
+      assert.deepEqual(changes, [{ kind: 'live', value: 0 }, { kind: 'live', value: 2 }, { kind: 'evidence', value: 'pass' }], '只有真实变化发通知，通知时读得到对应值')
+      gate.setConfigs({ [rule]: { enabled: true, commands: [`${node} -e 'process.exit(23)'; Write-Output 原生失败`, 'exit 7', 'Write-Error 失败', "Write-Output ('字' * 500)"] } })
+      const fail = await cycle(gate, 42, repo)
+      assert.equal(fail?.state, 'fail'); assert.deepEqual(fail.commands?.map((c) => c.exitCode), [23, 7, 1, 0])
+      assert.equal(fail.commands?.[3].outputTail, '字'.repeat(400)); assert.equal(fail.git.committed, undefined)
+
+      // 命令若被误执行会留下临时标记，不仅仅检查 skip 标签。
+      const marker = join(root, 'unexpected-command'), sentinel = `[IO.File]::WriteAllText(${psQuote(marker)}, 'ran')`
+      let captures = 0
+      const counted = async (p: string) => { captures++; return captureBaseline(p) }
+      const skips = new SuperVerifyGate({ ...local, capture: counted })
+      skips.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      for (const [i, cwd] of [null, '.', plain, join(root, 'missing'), join(repo, '.git')].entries()) {
+        const ev = await cycle(skips, i + 1, cwd)
+        assert.equal(ev?.state, 'skip', `无效 cwd：${cwd}`); assert.ok(ev.reason); assert.equal(ev.commands, undefined); assert.equal(ev.git.used, false)
+      }
+      const untrusted = new SuperVerifyGate({ capture: counted, diff: diffSinceBaseline })
+      untrusted.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      assert.equal((await cycle(untrusted, 1, repo))?.commands, undefined, '来源未证明，同名规则无本机执行权')
+      skips.setConfigs({ [rule]: { enabled: false, commands: [sentinel] } })
+      assert.equal(await cycle(skips, 6, repo), undefined, '禁用不产生证据')
+      assert.equal(captures, 0, '禁用、无效 cwd、不可信来源均不读取工作区基线'); assert.equal(existsSync(marker), false)
+      skips.setConfigs({ [rule]: { enabled: true, commands: [' ', '\t'] } })
+      await skips.observe(data(claim(7)), provider, () => repo); appendFileSync(join(repo, 'b.txt'), 'evidence only\n')
+      await skips.observe(data(done(7)), provider, () => repo)
+      const only = skips.evidenceOf(provider, 7)
+      assert.equal(only?.state, 'skip'); assert.ok(only.reason); assert.equal(only.commands, undefined)
+      assert.equal(only.git.used, true); assert.equal(only.git.worktree?.files, 1); assert.equal(only.git.worktree?.added, 1)
+      skips.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      await skips.observe(data(claim(8)), provider, () => repo)
+      renameSync(join(repo, '.git'), join(root, 'saved-git'))
+      try { await skips.observe(data(done(8)), provider, () => repo) } finally { renameSync(join(root, 'saved-git'), join(repo, '.git')) }
+      assert.equal(skips.evidenceOf(provider, 8)?.state, 'skip'); assert.equal(existsSync(marker), false)
+
+      // capture 已取得真实快照但尚未返回；finish、快照和重放竞争同一把锁。
+      const captured = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      let captureCalls = 0, evidenceChanges = 0, liveChanges = 0
+      const tally = join(root, 'executions')
+      const race = new SuperVerifyGate({ ...local,
+        capture: async (p) => { captureCalls++; const b = await captureBaseline(p); captured.resolve(); await release.promise; return b },
+        onChange: (kind) => {
+          if (kind === 'evidence') { evidenceChanges++; void race.observe(data(done(51)), provider, () => repo) }
+          else liveChanges++
+        }
+      })
+      race.setConfigs({ [rule]: { enabled: true, commands: [`[IO.File]::AppendAllText(${psQuote(tally)}, 'x')`] } })
+      const opening = race.observe(data(claim(51)), provider, () => repo)
+      await captured.promise; appendFileSync(join(repo, 'a.txt'), 'after claim\n')
+      const closing = race.finish(provider, 51, rule, 'cancel')
+      const history = race.observe(data({ ...done(51), state: 'cancelled' }), provider, () => repo)
+      const replay = race.observe(data(claim(51)), provider, () => repo)
+      assert.equal(existsSync(tally), false); release.resolve(); await Promise.all([opening, closing, history, replay])
+      await cycle(race, 51, repo)
+      assert.equal(captureCalls, 1); assert.equal(readFileSync(tally, 'utf8'), 'x'); assert.equal(evidenceChanges, 1)
+      assert.equal(liveChanges, 0); assert.equal(race.evidenceOf(provider, 51)?.git.worktree?.files, 1)
+      assert.ok(race.evidenceOf(provider, 51)?.notes?.some((n) => n.includes('取消')))
+
+      let foreground = true
+      const overlaps = new SuperVerifyGate({ ...local, contextOf: (_p, id) => ({ foregroundActive: foreground, crossRound: id === 62 }) })
+      overlaps.setConfigs({ [rule]: { enabled: true, commands: [] } })
+      await overlaps.observe(data(claim(61), claim(62)), provider, () => repo)
+      foreground = false; await overlaps.observe(data(claim(62), done(61)), provider, () => repo)
+      await overlaps.observe(data(done(62)), provider, () => repo)
+      for (const id of [61, 62]) {
+        const notes = overlaps.evidenceOf(provider, id)?.notes
+        assert.ok(notes?.some((n) => n.includes('1 个并行轮重叠')), `两轮都应标注：${id}`)
+        assert.ok(notes.some((n) => n.includes('前台会话重叠'))); assert.equal(notes.some((n) => n.includes('跨轮会话')), id === 62)
+      }
+
+      const locked = new SuperVerifyGate(local)
+      locked.setConfigs({ [rule]: { enabled: true, commands: [] } })
+      await locked.observe(data(claim(70)), provider, () => repo)
+      locked.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      await locked.observe(data(done(70)), provider, () => repo)
+      assert.equal(locked.evidenceOf(provider, 70)?.state, 'skip', '更换配置不给旧轮补授权')
+      await locked.observe(data(claim(71)), provider, () => repo)
+      await locked.observe(data(done(71, '其它规则')), provider, () => repo)
+      await locked.observe(data(done(72)), provider, () => repo); assert.equal(locked.evidenceOf(provider, 72), undefined)
+      await locked.observe(data(claim(73)), provider, () => repo)
+      await locked.observe(data(done(73)), provider, () => plain); assert.equal(locked.evidenceOf(provider, 73)?.state, 'skip')
+      await locked.observe(data(claim(74)), provider, () => repo)
+      await locked.observe(data({ ...done(74), finishedAt: clock - 60_001 }), provider, () => repo)
+      assert.equal(locked.evidenceOf(provider, 74), undefined); assert.equal(existsSync(marker), false)
+
+      let trust = true
+      const revoked = new SuperVerifyGate({ ...local, isTrustedLocal: () => trust })
+      revoked.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      await revoked.observe(data(claim(75)), provider, () => repo)
+      trust = false; await revoked.finish(provider, 75, rule, 'finish')
+      assert.equal(revoked.evidenceOf(provider, 75)?.state, 'skip'); assert.equal(existsSync(marker), false, '在途轮也必须重验本机授权')
+      const unborn = join(root, 'unborn'); mkdirSync(unborn)
+      await promisify(execFile)('git', ['init', '--template='], { cwd: unborn })
+      skips.setConfigs({ [rule]: { enabled: true, commands: ['exit 0'] } })
+      await skips.observe(data(claim(9)), provider, () => unborn); writeFileSync(join(unborn, 'new.txt'), 'one\n')
+      await skips.observe(data(done(9)), provider, () => unborn)
+      const noHead = skips.evidenceOf(provider, 9)
+      assert.equal(noHead?.state, 'pass'); assert.equal(noHead.git.from, null); assert.equal(noHead.git.to, null)
+      assert.equal(noHead.git.worktree?.added, 1); assert.equal(noHead.git.committed, undefined, '有效但尚无 HEAD 的仓库仅降级提交段')
+
+      let writes = 0
+      const cache = new SuperVerifyGate({ ...local, onChange: (kind) => { if (kind === 'evidence') writes++ } })
+      cache.setConfigs({ [rule]: { enabled: true, commands: [sentinel] } })
+      for (let id = 1; id <= 201; id++) await cycle(cache, id, null)
+      assert.equal(cache.evidenceOf(provider, 1), undefined); assert.equal(cache.evidenceOf(provider, 2)?.state, 'skip')
+      assert.equal(cache.evidenceOf(provider, 201)?.state, 'skip'); assert.equal(writes, 201)
+      await cycle(cache, 1, repo); assert.equal(writes, 201, '淘汰证据不复活已结束轮次'); assert.equal(existsSync(marker), false)
+
+      // 子进程主动留下 PID 和 READY；验证真实进程已消失，不能把只杀 PowerShell 视作成功。
+      const pidFile = join(root, 'child.pid')
+      writeFileSync(join(sub, 'wait.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); console.log('READY'); setTimeout(() => {}, 30000)`)
+      gate.setConfigs({ [rule]: { enabled: true, commands: [`${node} ./wait.cjs`], timeoutMs: 4000 } })
+      const timed = await cycle(gate, 80, sub)
+      childPid = Number(readFileSync(pidFile, 'utf8'))
+      assert.equal(timed?.state, 'fail'); assert.equal(timed.commands?.[0].exitCode, 124); assert.match(timed.commands?.[0].outputTail ?? '', /READY/)
+      assert.ok(timed.commands![0].ms < 30000, '不能等子进程自然退出才交证据')
+      assert.throws(() => process.kill(childPid!, 0), { code: 'ESRCH' }); childPid = undefined
+      // 接线：真实 provider/applyState + SSE reader + 验证门；仅替换传输端，不读真实安装。
+      const { installedWorkerName } = await import('../src/main/autoloop-provider.ts')
+      const { installedHubBase } = await import('../src/main/super/emit.ts')
+      const { localEventsEndpoint } = await import('../src/shared/super-source.ts')
+      const home = join(root, 'fixture-hub'); mkdirSync(home)
+      const base = 'http://127.0.0.1:3510', remote = 'http://remote.invalid:3510', worker = 'station-test', agent = 'builder'
+      writeFileSync(join(home, 'config.json'), JSON.stringify({ url: base, hub: { listen: '127.0.0.1:3510' }, worker: { name: worker } }))
+      const when = Date.now(), leased = new Date(when).toISOString()
+      const runRow = (id: number) => ({ id, rule, agent, state: 'claimed', claimedAt: leased })
+      let state = { seq: 20, agents: [{ id: agent, worker, name: '同名 Agent' }], runs: [runRow(81), runRow(82)] }
+      const factsOf = (id: number) => [
+        { seq: 3, type: 'rules', changes: [{ table: 'config', key: 'rules', row: { version: 3, value: { agents: { [agent]: { worker: id === 82 ? 'remote-worker' : worker } }, rules: [{ name: rule, to: agent, cwd: repo }] } } }] },
+        { seq: 15, type: 'claimNext', changes: [{ table: 'runs', key: String(id), row: { ...runRow(id), claimed_at: leased, rules_version: 3 } }] }
+      ]
+      const response = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) })
+      const oldStarted = Promise.withResolvers<void>(), oldBody = Promise.withResolvers<string>()
+      const proofStarted = Promise.withResolvers<void>(), proofBody = Promise.withResolvers<string>()
+      let stream!: ReadableStreamDefaultController<Uint8Array>, holdProof = false, stateReads = 0, whyReads = 0
+      const wired = new AutoloopProvider({ homeDir: home, spawnImpl: deadSpawn, fetchImpl: async (url, init) => {
+        assert.equal(init?.redirect, 'error')
+        if (url.includes('/stream?')) return { ...response(null), body: new ReadableStream({ start(c) { stream = c } }) }
+        if (url === `${remote}/v1/state`) return { ...response(null), text: () => { oldStarted.resolve(); return oldBody.promise } }
+        if (url === `${base}/v1/state`) { stateReads++; return response(state) }
+        const id = Number(url.match(/\/runs\/(\d+)\/why$/)?.[1]); assert.ok(id); whyReads++
+        if (holdProof) return { ...response(null), text: () => { proofStarted.resolve(); return proofBody.promise } }
+        return response(factsOf(id))
+      } })
+      const route = (url: string, name: string) => name === rule && localEventsEndpoint(url) === localEventsEndpoint(installedHubBase(home)) && installedWorkerName(home) === worker ? { agent, cwd: repo, worker } : null
+      const terminals: number[] = [], accepted: number[][] = []
+      let statesDone: Promise<void> = Promise.resolve(), finishes: Promise<void> = Promise.resolve(), capturesLocal = 0
+      const localTally = join(root, 'wired-tally'), firstFinish = Promise.withResolvers<void>()
+      const createGate = () => {
+        const gen = wired.verifyGeneration
+        const g = new SuperVerifyGate({ capture: async (cwd) => { capturesLocal++; return captureBaseline(cwd) }, diff: diffSinceBaseline,
+          isTrustedLocal: () => gen === wired.verifyGeneration && !!route(wired.status().url!, rule) })
+        g.setConfigs({ [rule]: { enabled: true, commands: [`[IO.File]::AppendAllText(${psQuote(localTally)}, 'V')`] } }); return g
+      }
+      let targetGate = createGate()
+      wired.setVerifyHooks({ route, reset: () => { targetGate = createGate() }, state: (frame) => {
+        accepted.push(frame.work.map((w) => w.runId)); statesDone = targetGate.observe(frame, provider, () => repo)
+      }, terminal: (id, name, type) => { terminals.push(id); finishes = targetGate.finish(provider, id, name, type); firstFinish.resolve() } })
+      try {
+        wired.configure({ enabled: true, ownerKey: 'fixture', url: remote, pollMs: 60 }); const old = wired.pollOnce()
+        await oldStarted.promise; const staleStream = stream
+        wired.configure({ url: base }); await wired.pollOnce(); await statesDone
+        assert.deepEqual(accepted, [[81]], '旧版本派给远端的 82 不能借今天的本机 worker'); assert.equal(capturesLocal, 1)
+        oldBody.resolve(JSON.stringify({ ...state, runs: [runRow(999)] })); await old
+        assert.deepEqual(wired.collect().work.map((w) => w.runId), [82, 81]); assert.equal(whyReads, 2)
+        const send = (c: typeof stream, seq: number, id: number, type: string, s: string, rv = 3) => {
+          const at = Date.now(), row = { id, rule, agent, state: s, rules_version: rv, claimed_at: leased, finished_at: new Date(at).toISOString() }
+          c.enqueue(new TextEncoder().encode(`id: ${seq}\ndata: ${JSON.stringify({ seq, type, at, changes: [{ table: 'runs', key: String(id), row }] })}\n\n`))
+        }
+        send(staleStream, 999, 81, 'finish', 'done'); send(stream, 19, 81, 'finish', 'done') // 旧流/追赶水位
+        send(stream, 21, 81, 'cancel', 'claimed'); send(stream, 22, 81, 'finish', 'queued') // 停止请求/重试
+        send(stream, 23, 81, 'finish', 'done', 9); send(stream, 24, 82, 'finish', 'done') // 规则版本/worker 不符
+        send(stream, 25, 81, 'finish', 'cancelled'); send(stream, 25, 81, 'finish', 'cancelled')
+        await firstFinish.promise
+        // 时钟解耦（2026-11-28 偶发踩过一次）：这条断言必须在终态钩子的同步解析点执行。
+        // 事实块若晚于 provider 建流时按真实时钟计的 2s 追赶窗口到达（机器慢时上面的 send 突刺
+        // 会越窗），块会按产品语义正确调度一次 200ms 防抖全量刷新；该刷新（以及 finalize 的真实
+        // PowerShell）都赶在 `await finishes` 期间落账，旧写法在 finishes 之后数 stateReads 就把
+        // 这次纯负载抖动误判成"证据靠下一次状态拉取才可见"。微任务先于定时器：firstFinish 在
+        // 处理事实块的同一宏任务里 resolve，此刻防抖回调尚未运行，stateReads 仍必为本段前的一次。
+        assert.equal(stateReads, 1, '证据不是靠下一次状态拉取才可见')
+        await finishes
+        assert.deepEqual(terminals, [81]); assert.ok(targetGate.evidenceOf(provider, 81)?.notes?.some((n) => n.includes('取消')))
+        assert.equal(readFileSync(localTally, 'utf8'), 'V')
+        // 无 SSE 的另一轮走 history 兜底；已由 SSE 关闭的 81 不能再执行一次。
+        state = { ...state, seq: 26, runs: [runRow(84)] }; await wired.pollOnce(); await statesDone
+        const finished = { ...runRow(84), state: 'done', finishedAt: Date.now() }
+        state = { ...state, seq: 27, runs: [finished, { ...runRow(81), state: 'cancelled', finishedAt: Date.now() }] }; await wired.pollOnce(); await statesDone
+        assert.equal(targetGate.evidenceOf(provider, 84)?.state, 'pass'); assert.equal(readFileSync(localTally, 'utf8'), 'VV')
+        state = { ...state, seq: 28, runs: [runRow(83)] }; holdProof = true
+        const pending = wired.pollOnce(); await proofStarted.promise
+        wired.configure({ enabled: false }); proofBody.resolve(JSON.stringify(factsOf(83))); await pending
+        assert.deepEqual(accepted, [[81], [84], []], 'stop 后迟到的 why 不能新开窗口'); assert.equal(capturesLocal, 2)
+        assert.ok(!wired.status().connected && !wired.status().live)
+      } finally { wired.stop() }
+      console.log('  WP-2：真实 PowerShell、provider 代际/领取身份、SSE 终态与状态兜底断言通过')
+    } finally {
+      if (childPid) { try { process.kill(childPid) } catch { /* 已退出 */ } }
+      process.chdir(original)
+      for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  }
+
+  // ===== 11. WP-4 SuperFreezeEngine =====
+  console.log('[11] SuperFreezeEngine（冻结聚合 + 预算 missing 语义 + 重试风暴）')
+  {
+    const calls: Array<{ op: string; rule: string; reason?: string }> = []
+    const engine = new SuperFreezeEngine({
+      pause: async (r, reason) => { calls.push({ op: 'pause', rule: r, reason }); return true },
+      resume: async (r) => { calls.push({ op: 'resume', rule: r }); return true }
+    })
+    const r = await engine.freeze(['A', 'C'], 'manual')
+    ok(r.rules.sort().join() === 'A,C', '冻结逐条 pause 传入清单（未暂停者由调用方过滤——index.ts 按 lastSuperRules−paused 过滤）')
+    ok(calls.length === 2 && calls.every((c) => c.op === 'pause' && c.reason?.startsWith('island-freeze:')), 'pause 带本次冻结的归属标记（重启对账用）')
+    await engine.thaw(calls.map(c => ({ name: c.rule, paused: true, pauseReason: c.reason! })))
+    const resumes = calls.filter((c) => c.op === 'resume')
+    ok(resumes.map((c) => c.rule).sort().join() === 'A,C', '解冻只回滚自己的清单（R9：不动用户手动暂停的）')
+
+    // 预算 missing 语义
+    const spend = (missingCost: number, tokens: number | null): unknown => ({
+      today: { rounds: 2, tokens, cached: null, costUsd: 0.5, missingTokens: missingCost > 0 ? 2 : 0, missingCost },
+      week: { rounds: 12, tokens: 150000, cached: 0, costUsd: 0.4, missingTokens: 0, missingCost: 0 }
+    })
+    const rulesOne = [{ provider: 'autoloop', name: 'R', paused: false }] as never
+    const run2 = async (): Promise<boolean> => {
+      const e2 = new SuperFreezeEngine({ pause: async () => true, resume: async () => true })
+      await e2.check({ rules: rulesOne, spend: spend(0, null) as never, budget: { enabled: true, dailyCostUsd: 0.01 } as never, work: [] })
+      return !!e2.describe()
+    }
+    ok(await run2() === true, 'missingCost===0 且超 dailyCostUsd → 熔断（source=budget）')
+    const e2b = new SuperFreezeEngine({ pause: async () => true, resume: async () => true })
+    await e2b.check({ rules: rulesOne, spend: spend(2, null) as never, budget: { enabled: true, dailyCostUsd: 0.01 } as never, work: [] })
+    ok(!e2b.describe(), 'missingCost>0 且无 tokens 阈值 → 不熔断（纯 cost 阈值永不触发）')
+    ok(e2b.warningsList().some((w) => w.text.includes('成本未上报')), '横幅明示「N 轮成本未上报，熔断可能失效」')
+    const e2c = new SuperFreezeEngine({ pause: async () => true, resume: async () => true })
+    await e2c.check({
+      rules: rulesOne,
+      spend: { today: { rounds: 2, tokens: 900000, cached: null, costUsd: 0.5, missingTokens: 0, missingCost: 2 }, week: { rounds: 12, tokens: 150000, cached: 0, costUsd: 0.4, missingTokens: 0, missingCost: 0 } } as never,
+      budget: { enabled: true, dailyTokens: 1000 } as never,
+      work: []
+    })
+    ok(e2c.describe() !== null, 'missingCost>0 → 按 tokens 阈值判断并熔断')
+    ok(e2c.describe()?.reason?.includes('tokens'), '熔断原因标注 tokens')
+    // 重试风暴
+    const engine4 = new SuperFreezeEngine({ pause: async () => true, resume: async () => true })
+    const mkWork = (id: number): never => ({ provider: 'autoloop', runId: id, rule: '巡检', attempts: 3 } as never)
+    await engine4.check({ rules: [], spend: null, budget: undefined, work: [mkWork(1), mkWork(2), mkWork(3)] })
+    ok(engine4.warningsList().some((w) => w.id === 'retry-storm:巡检'), '同一规则 10 分钟内 3 次进入重试 → 横幅')
+    await engine4.check({ rules: [], spend: null, budget: undefined, work: [mkWork(4)] })
+    ok(engine4.warningsList().filter((w) => w.id === 'retry-storm:巡检').length === 1, '同一警示 10 分钟内不重复（warnOnce）')
+  }
+
+  // ===== 12. WP-17 统一决策队列 =====
+  console.log('[12] 统一决策队列（队列宪法 + notice 不进 + 积压提示）')
+  {
+    const now = Date.now()
+    const askEntry = (id: string, ageMin: number): unknown => ({ id, provider: 'autoloop', cardId: 1, title: id, rule: '巡检', lane: null, createdAt: now - ageMin * 60000 })
+    const q = buildDecisionQueue({
+      pending: [
+        { requestId: 'd1', command: 'rm -rf /', isPlan: false },
+        { requestId: 'p1', command: 'plan text', isPlan: true }
+      ],
+      waiting: [{ id: 'w1' }, { id: 'w2' }],
+      asks: [askEntry('老卡', 61), askEntry('新卡', 1)],
+      now
+    })
+    ok(q.map((x) => x.kind).join() === 'danger,ask,plan,ask,waiting,waiting', '宪法排序：危险 > 老龄ask > 计划 > 新ask > 等待')
+    // notice 不进队列：模拟 App 的映射（只收 kind==='ask'）+ 断言 notice 即使混入也不计
+    const asks = [askEntry('a', 1)]
+    const noticeEntry = { id: 'n1', provider: 'autoloop', cardId: 2, title: '早报已生成', kind: 'notice' }
+    const asksOnly = [askEntry('a', 1), noticeEntry].filter((d: unknown) => (d as { kind?: string }).kind === 'ask' || (d as { kind?: string }).kind === undefined)
+    const q2 = buildDecisionQueue({ pending: [], waiting: [], asks: asksOnly as never, now })
+    ok(q2.length === 1, 'notice 卡不进队列不进计数')
+    ok(queueBacklogHint(buildDecisionQueue({ pending: [], waiting: [], asks: Array.from({length: 5}, (_, i) => askEntry(String(i), 1)), now })) !== null, '单类积压 ≥5 → 提示批量处理/冻结来源')
   }
 
   hub.server.close()

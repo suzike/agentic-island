@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
+  BookMarked,
   Activity, BellRing, Bot, ChevronDown, ChevronLeft, ChevronRight, Clock3, Coffee,
   Focus, Github, Lightbulb, ListTodo, MessageCircleQuestion, Music2, Pause, Play,
   Radio, SkipBack, SkipForward, Sparkles, Volume1, Volume2, Waves
@@ -54,6 +55,7 @@ const MODE_ICONS: Record<string, LucideIcon> = {
   github: Github,
   custom: Sparkles,
   brief: Radio,
+  prompts: BookMarked,
   clock: Clock3,
   music: Music2,
   flow: Waves,
@@ -85,6 +87,10 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
   const [slot, setSlot] = useState(0)
   const [textIdx, setTextIdx] = useState(() => Math.floor(Math.random() * 997))
   const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const interacting = hovered || focused
+  const progressRef = useRef<HTMLSpanElement>(null)
+  const cycleStarted = useRef(0)
   const [clockNow, setClockNow] = useState(() => new Date())
   const [lyric, setLyric] = useState<{ key: string; lines: LrcLine[]; startAt: number }>({ key: '', lines: [], startAt: 0 })
   const [lyricNow, setLyricNow] = useState(0)
@@ -112,13 +118,29 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
   }, [mode, textIdx, pools, brief])
 
   useEffect(() => {
-    if (hovered || slots.length <= 1) return
+    if (interacting || slots.length <= 1) return
+    cycleStarted.current = performance.now()
     const timer = setInterval(() => {
+      cycleStarted.current = performance.now()
       setSlot((value) => value + 1)
       setTextIdx((value) => value + 1)
     }, rotationSeconds * 1000)
     return () => clearInterval(timer)
-  }, [hovered, rotationSeconds, slots.length])
+  }, [interacting, rotationSeconds, slots.length])
+
+  // 时序轨仍表示当前槽的经过时间，但不为 1.5px 细线持续提交全窗帧；只在四分之一刻度变化时更新。
+  useEffect(() => {
+    const track = progressRef.current
+    if (!track || interacting) return
+    const quarter = rotationSeconds * 250
+    const tick = (): void => {
+      const step = Math.floor((performance.now() - cycleStarted.current) / quarter)
+      track.style.transform = `scaleX(${Math.min(4, step) / 4})`
+    }
+    tick()
+    const timer = setInterval(tick, quarter)
+    return () => clearInterval(timer)
+  }, [interacting, rotationSeconds, slots.length, cfg.showProgress, slot])
 
   useEffect(() => {
     if (mode !== 'clock') return
@@ -138,13 +160,14 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
   }, [songKey, media, fetchLyrics, lyric.key])
 
   useEffect(() => {
-    if (!lyric.lines.length || !media?.playing) return
+    if (mode !== 'music' || !lyric.lines.length || !media?.playing) return
+    setLyricNow(Date.now())
     const timer = setInterval(() => setLyricNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [lyric.lines.length, media?.playing])
+  }, [mode, lyric.lines.length, media?.playing])
 
   const lyricLine = lyric.lines.length ? currentLine(lyric.lines, (lyricNow - lyric.startAt) / 1000) : ''
-  const eqBars = useMemo(() => Array.from({ length: Math.max(14, Math.floor(barW / 13)) }, (_, i) => ({
+  const eqBars = useMemo(() => Array.from({ length: Math.max(8, Math.min(10, Math.floor(barW / 33))) }, (_, i) => ({
     duration: 0.52 + ((i * 37) % 48) / 100,
     delay: ((i * 53) % 90) / 100
   })), [barW])
@@ -158,7 +181,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
     const available = barW - (showStatus ? (compact ? 104 : 176) : 92) - (petOverlay ? 30 : 0)
     const marquee = value.length * 10.5 > available
     return marquee ? (
-      <div className="ambient-text-clip" key={`${mode}-${textIdx}`}>
+      <div className="ambient-text-clip" key={`${mode}-${textIdx}`} title={value}>
         <div className="ambient-marquee" style={{ animationDuration: `${Math.max(11, value.length * 0.34)}s` }}>
           <span>{value}</span><span aria-hidden>{value}</span>
         </div>
@@ -195,7 +218,6 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
     marginLeft: -R,
     clipPath: `path("${outlinePath}")`,
     '--ambient-accent': accent,
-    '--ambient-rotation': `${rotationSeconds}s`,
     // 宠物散步的横向行程：必须留出状态舱/导航占位，否则会被条的 overflow 裁掉
     '--ambient-pet-travel': `${Math.max(0, barW - 260)}px`
   } as CSSProperties
@@ -205,10 +227,15 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
       <div
         data-solid
         data-ambient-bar
+        data-interacting={interacting}
         className={`ambient-bar ambient-${appearance} ambient-motion-${motion} ambient-kind-${status.kind}${compact ? ' ambient-compact' : ''}${status.urgent ? ' ambient-urgent' : ''}`}
         style={customStyle}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
+        onFocus={(event) => setFocused(event.target.matches(':focus-visible'))}
+        onKeyDown={() => setFocused(true)}
+        onPointerDown={() => setFocused(false)}
+        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}
         onClick={onOpen}
         title="点击展开灵动岛"
       >
@@ -217,7 +244,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
         <div className="ambient-top-highlight" />
         <div className="ambient-state-rail" />
         <div className="ambient-telemetry" aria-hidden>
-          {[0.42, 0.68, 0.52, 0.86, 0.58, 0.74, 0.46].map((height, index) => <span key={index} style={{ '--telemetry-height': height, animationDelay: `${index * 0.11}s` } as CSSProperties} />)}
+          {[0.42, 0.86, 0.52].map((height, index) => <span key={index} style={{ '--telemetry-height': height, animationDelay: `${index * 0.22}s` } as CSSProperties} />)}
         </div>
 
         {showStatus && (
@@ -231,7 +258,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
               else onOpen()
             }}
           >
-            <span className="ambient-status-icon"><span className="ambient-status-ping" /><StatusIcon size={13} strokeWidth={2.2} /></span>
+            <span className="ambient-status-icon" key={`${status.kind}-${status.count}`}><span className="ambient-status-ping" /><StatusIcon size={13} strokeWidth={2.2} /></span>
             {!compact && (
               <span className="ambient-status-copy">
                 <strong>{status.label}</strong>
@@ -308,7 +335,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
 
         {cfg.showProgress !== false && slots.length > 1 && (
           <div className="ambient-progress-track">
-            <span key={`${slot}-${hovered}`} className="ambient-progress" style={{ animationPlayState: hovered ? 'paused' : 'running', background: rainbow ? RAINBOW : accent }} />
+            <span ref={progressRef} className="ambient-progress" style={{ background: rainbow ? RAINBOW : accent }} />
           </div>
         )}
       </div>

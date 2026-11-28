@@ -99,10 +99,10 @@
         0% { opacity: 0; }
         100% { opacity: 1; }
       }
-      /* 渐变流动（常驻迷你条光带等） */
-      @keyframes ai-flow {
-        0% { background-position: 0% 50%; }
-        100% { background-position: 200% 50%; }
+      /* 光带高光扫过（transform 伪元素）：background-position 动画每帧重绘整层，是透明窗口卡顿的大头 */
+      @keyframes ai-sweep {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(370%); }
       }
       /* 迷你条：均衡器跳动 */
       @keyframes ai-eq {
@@ -114,11 +114,6 @@
         0%, 100% { opacity: 0.5; }
         50% { opacity: 1; }
       }
-      /* 迷你条：小宠物散步 */
-      @keyframes ai-walk {
-        0% { left: 2%; }
-        100% { left: 88%; }
-      }
       /* 迷你条：长文本跑马灯（双份文本无缝滚动） */
       @keyframes ai-marquee {
         0% { transform: translateX(0); }
@@ -128,16 +123,6 @@
       @keyframes ai-hop {
         0% { transform: translateY(0); }
         100% { transform: translateY(-2.5px); }
-      }
-      /* 迷你条：文字旁小宠物短距踱步 */
-      @keyframes ai-walkmini {
-        0% { left: 0; }
-        100% { left: 12px; }
-      }
-      /* 迷你条：文字入场（上浮 + 模糊淡入，比普通 fade 高级） */
-      @keyframes ai-riseblur {
-        0% { opacity: 0; transform: translateY(7px); filter: blur(5px); }
-        100% { opacity: 1; transform: translateY(0); filter: blur(0); }
       }
       /* 迷你条：高光扫过（每次内容切换时一道流光） */
       @keyframes ai-shimmer {
@@ -155,22 +140,17 @@
       }
       /* 常驻迷你条 v4：状态舱、内容舞台和时序轨使用独立动效，避免整条缩放导致文字发虚。 */
       @keyframes ambient-enter {
-        0% { opacity: 0; translate: 0 -12px; }
-        100% { opacity: 1; translate: 0 0; }
+        0% { opacity: 0; transform: translateY(-12px); }
+        100% { opacity: 1; transform: translateY(0); }
       }
       @keyframes ambient-content-in {
-        0% { opacity: 0; transform: translateY(5px); filter: blur(4px); }
-        100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+        0% { opacity: 0; transform: translateY(5px); }
+        100% { opacity: 1; transform: translateY(0); }
       }
       @keyframes ambient-surface-drift {
         0% { transform: translateX(-35%); opacity: .16; }
         50% { opacity: .28; }
         100% { transform: translateX(135%); opacity: .12; }
-      }
-      @keyframes ambient-cycle {
-        0% { transform: scaleX(0); opacity: .45; }
-        8% { opacity: .85; }
-        100% { transform: scaleX(1); opacity: .65; }
       }
       /* 脉冲只动 opacity：box-shadow 动画每次都要重绘整个光晕图层 */
       @keyframes ambient-status-pulse {
@@ -228,7 +208,7 @@
         position: relative;
         /* 单一元素轮廓：盒子比视觉主体宽 36px（两侧各 18px 作外扩凹角），
            形状由 clip-path: path() 精确剪出（路径在 AmbientBar.tsx 按实际宽度生成）。
-           背景渐变、背景模糊、投影与描边同属一个元素 —— 不存在两个表面，也就不会再有接缝。 */
+           渐变和投影共用一个轮廓，两侧凹角没有拼接缝。 */
         height: 44px;
         box-sizing: border-box;
         overflow: hidden;
@@ -244,7 +224,6 @@
         box-shadow: 0 10px 28px rgb(0 0 0 / calc(.28 * var(--shadow-k))), inset 0 -1px 0 oklch(var(--fill-l) 0 var(--th) / .06);
         cursor: pointer;
         isolation: isolate;
-        transition: box-shadow .24s ease, border-color .24s ease, background .24s ease;
       }
       .ambient-kind-approval,
       .ambient-kind-waiting,
@@ -255,16 +234,18 @@
       .ambient-kind-idle { --ambient-state: var(--ambient-accent); }
       .ambient-glass {
         background: linear-gradient(180deg, oklch(var(--panel-hi-l) var(--surface-c, calc(.025 * var(--css, 1))) var(--ths) / calc(var(--glass-a) * .92)), oklch(var(--panel-low-l) var(--surface-c, calc(.02 * var(--css, 1))) var(--ths) / var(--glass-a)));
-        backdrop-filter: blur(var(--glass-blur)) saturate(155%);
+        /* 窄条用高不透明度渐变模拟玻璃，不采样背面。历史 F 态测的是条已关闭，
+           不能用来推断去掉模糊的收益；条开时的成本以 WP-1 B 态实测为准。 */
+        backdrop-filter: none;
       }
       .ambient-solid {
         background: oklch(var(--panel-low-l) calc(.018 * var(--css, 1)) var(--ths) / .985);
-        backdrop-filter: blur(10px);
+        backdrop-filter: none;
         box-shadow: 0 12px 30px rgba(0,0,0,.34), inset 0 -1px 0 rgba(255,255,255,.04);
       }
       .ambient-minimal {
         background: oklch(var(--panel-l) var(--surface-c, calc(.014 * var(--css, 1))) var(--ths) / calc(var(--glass-a) * .94));
-        backdrop-filter: blur(var(--glass-blur));
+        backdrop-filter: none;
         border-color: oklch(var(--line-l) 0 var(--th) / .09);
         box-shadow: 0 8px 20px rgba(0,0,0,.22);
       }
@@ -378,6 +359,7 @@
         border: 1px solid var(--ambient-state);
         border-radius: 5px;
         animation: ambient-ring 2.4s ease-out infinite;
+        opacity: 0;
       }
       .ambient-status-copy {
         display: flex;
@@ -427,7 +409,7 @@
         border-radius: 8px;
         pointer-events: none;
         box-shadow: 0 0 0 3px oklch(0.8 0.14 75 / .12);
-        animation: ambient-status-pulse 2.2s ease-in-out infinite;
+        opacity: .65;
       }
       .ambient-stage {
         position: relative;
@@ -487,19 +469,44 @@
         color: oklch(var(--ink-l) .006 var(--th) / .94);
         animation: ai-marquee linear infinite;
       }
-      .ambient-bar:hover .ambient-marquee { animation-play-state: paused; }
+      .ambient-bar[data-interacting="false"] .ambient-marquee { display: block; width: auto; overflow: hidden; text-overflow: ellipsis; }
+      .ambient-bar[data-interacting="false"] .ambient-marquee > [aria-hidden] { display: none; }
       .ambient-clock { font-variant-numeric: tabular-nums; }
       .ambient-clock > svg { color: var(--ambient-accent); }
       .ambient-clock strong { font-size: 14px; letter-spacing: 0; }
       .ambient-clock > span { margin-left: -6px; font-size: 9px; opacity: .58; }
       .ambient-clock small { font-size: 9px; opacity: .58; white-space: nowrap; }
-      .ambient-visual-line { width: 82%; height: 3px; border-radius: 999px; background-size: 260% 100% !important; animation: ai-flow 7s linear infinite; }
-      /* 光晕是静态的（只栅格化一次），脉冲只动 opacity */
-      .ambient-neon-line { height: 2px; box-shadow: 0 0 7px color-mix(in oklch, var(--ambient-state) 55%, transparent); animation: ai-neon 1.8s ease-in-out infinite, ai-flow 8s linear infinite; }
+      /* 光带：底色静态（渐变由 AmbientBar 内联给出）；高光扫过用 transform 伪元素——
+         background-position 动画每帧重绘整层，透明置顶窗口里最热的重绘源之一 */
+      .ambient-visual-line { width: 82%; height: 3px; border-radius: 999px; position: relative; overflow: hidden; }
+      .ambient-visual-line::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 38%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, oklch(1 0 0 / .8), transparent);
+        animation: ai-sweep 7s linear infinite;
+      }
+      /* 光晕静态、脉冲只动 opacity；高光扫过同样走 transform 伪元素 */
+      .ambient-neon-line { height: 2px; box-shadow: 0 0 7px color-mix(in oklch, var(--ambient-state) 55%, transparent); }
+      .ambient-neon-line::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 38%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, transparent, oklch(1 0 0 / .8), transparent);
+        animation: ai-sweep 8s linear infinite;
+      }
       .ambient-eq { width: 88%; height: 22px; display: flex; align-items: center; justify-content: center; gap: 3px; }
       .ambient-eq > span { width: 3px; height: 16px; border-radius: 2px; transform-origin: center; animation: ai-eq ease-in-out infinite alternate; opacity: .82; }
       .ambient-pet-stage { position: relative; width: 92%; height: 100%; }
-      .ambient-pet { position: absolute; z-index: 1; left: 2%; bottom: 3px; font-size: 19px; animation: ambient-pet-walk 14s linear infinite; will-change: transform; }
+      .ambient-pet { position: absolute; z-index: 1; left: 2%; bottom: 3px; font-size: 19px; animation: ambient-pet-walk 14s linear infinite; }
       .ambient-pet-track { position: absolute; left: 2%; right: 2%; bottom: 4px; height: 1px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.16), transparent); }
       .ambient-pet-mini { position: absolute; right: 2px; bottom: 4px; font-size: 15px; animation: ai-hop .65s ease-in-out infinite alternate; }
       .ambient-music { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -529,7 +536,7 @@
       .ambient-open-hint { margin-left: 1px; opacity: .36; transition: transform .2s ease, opacity .2s ease; }
       .ambient-bar:hover .ambient-open-hint { opacity: .75; transform: translateY(2px); }
       .ambient-progress-track { position: absolute; z-index: 3; left: 18px; right: 18px; bottom: 0; height: 1.5px; overflow: hidden; pointer-events: none; }
-      .ambient-progress { display: block; width: 100%; height: 100%; border-radius: 999px; transform-origin: left center; animation: ambient-cycle var(--ambient-rotation) linear both; background-size: 240% 100% !important; box-shadow: 0 0 8px color-mix(in oklch, var(--ambient-state) 55%, transparent); }
+      .ambient-progress { display: block; width: 100%; height: 100%; border-radius: 999px; transform-origin: left center; transform: scaleX(0); opacity: .75; box-shadow: 0 0 8px color-mix(in oklch, var(--ambient-state) 55%, transparent); }
       .ambient-motion-calm .ambient-surface-flow { animation-duration: 16s; opacity: .6; }
       .ambient-motion-calm .ambient-depth-grid,
       .ambient-motion-calm .ambient-telemetry,
@@ -549,13 +556,21 @@
       .ambient-compact { gap: 6px; padding-left: calc(7px + var(--notch, 18px)); padding-right: calc(7px + var(--notch, 18px)); }
       .ambient-compact .ambient-nav > span,
       .ambient-compact .ambient-open-hint { display: none; }
+      /* 空闲只在内容、时钟或进度刻度改变时提交。取消动画而不是停在首帧：stage 的首帧是透明的。
+         装饰与控件留在原位，悬停或键盘聚焦时才恢复配置的动效。 */
+      .ambient-bar[data-interacting="false"] *,
+      .ambient-bar[data-interacting="false"] *::before,
+      .ambient-bar[data-interacting="false"] *::after { animation-name: none; }
+      .ambient-content-wipe { opacity: 0; }
+      .ambient-bar[data-interacting="false"] .ambient-eq > span,
+      .ambient-bar[data-interacting="false"] .ambient-telemetry > span { transform: scaleY(.5); }
+      .ambient-bar[data-interacting="false"] .ambient-eq > span:nth-child(3n+2) { transform: scaleY(.9); }
+      /* 紧急状态用常亮的徽标/计数持续表达。新状态或计数变化只提示两次，不让未处理的旧卡持续跑帧。 */
+      .ambient-bar[data-interacting="false"].ambient-urgent .ambient-status-ping { animation: ambient-ring .8s ease-out 2; }
       @media (prefers-reduced-motion: reduce) {
-        .ambient-shell, .ambient-stage, .ambient-surface-flow, .ambient-progress,
-        .ambient-status, .ambient-eq > span, .ambient-music-eq > span,
-        .ambient-pet, .ambient-pet-mini, .ambient-visual-line, .ambient-depth-grid,
-        .ambient-telemetry > span, .ambient-status-ping, .ambient-content-wipe, .ambient-state-rail {
+        .ambient-shell, .ambient-shell *, .ambient-shell *::before, .ambient-shell *::after {
           animation: none !important;
-          filter: none !important;
+          transition: none !important;
         }
       }
       .ai-scroll {

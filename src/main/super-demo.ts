@@ -77,7 +77,7 @@ const demoState = (): Record<string, unknown> => ({
   ],
   hasMore: false,
   nextBefore: null,
-  unrouted: [],
+  unrouted: [{ id: 420, source: 'shop', type: 'stock.low', subject: 'sku-42', summary: '库存预警尚无规则接手', received_at: iso(-15 * 60_000) }],
   spending: {
     today: { rounds: 6, tokens: 64_200, cached: 21_300, cost: 0.18, missingTokens: 1, missingCost: 0 },
     week: { rounds: 47, tokens: 512_000, cached: 168_000, cost: 1.42, missingTokens: 4, missingCost: 2 }
@@ -114,7 +114,12 @@ export class DemoSuperProvider extends EventEmitter implements SuperProvider {
   }
 
   collect(): SuperProviderData {
-    return { ...normalizeAutoloopState(demoState(), Date.now()), facts: this.facts.slice(-12) }
+    const data = normalizeAutoloopState(demoState(), Date.now())
+    // 演示证据只用于教授读卡；不启动 PowerShell，也不冒充用户仓库的实测结果。
+    const sample = data.history.find(h => h.runId === 211)
+    if (sample) sample.evidence = { state: 'pass', git: { used: false }, reason: '演示样例 · 未访问本机仓库',
+      commands: [{ command: 'npm test', exitCode: 0, ms: 1240, outputTail: '演示回执（未运行命令）' }], ms: 1240, notes: ['演示数据，不是本机验收记录。'] }
+    return { ...data, facts: this.facts.slice(-12) }
   }
 
   async ruleReplay(): Promise<{ ok: boolean; message?: string }> {

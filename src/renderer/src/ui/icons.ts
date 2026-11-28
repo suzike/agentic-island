@@ -34,7 +34,9 @@ import {
   Mic,
   Minus,
   Moon,
+  MoonStar,
   Newspaper,
+  Palette,
   Paperclip,
   Pause,
   Pencil,
@@ -62,6 +64,10 @@ import {
   X,
   Zap,
   type LucideIcon,
+  FolderPlus,
+  Lock,
+  Layers,
+  BookMarked,
 } from 'lucide-react'
 
 /** 语义图标映射：名字即用途 */
@@ -79,6 +85,10 @@ export const Ico = {
   plan: ClipboardList, // Plan 审阅
   accept: ClipboardCheck, // 验收台
   ask: MessageSquare, // 问答
+  prompts: BookMarked, // 提示词工作台
+  folderPlus: FolderPlus,
+  lock: Lock,
+  layers: Layers,
   shortcuts: Zap, // 快捷
   todos: ListTodo, // 待办
   notes: StickyNote, // 灵感便签
@@ -121,6 +131,7 @@ export const Ico = {
   tag: Tag, // 标签
   dot: CircleDot, // 状态点
   focus: Moon, // 专注模式
+  night: MoonStar, // 夜间静默
   trend: TrendingUp, // 趋势/统计
   idea: Lightbulb, // 灵感
   inbox: Inbox, // 收集箱
@@ -134,6 +145,7 @@ export const Ico = {
   shot: Camera, // 截图
   grid: LayoutGrid, // 看板/布局
   keyboard: Keyboard, // 快捷键
+  palette: Palette, // 颜色标记
 } as const
 
 export type IconName = keyof typeof Ico

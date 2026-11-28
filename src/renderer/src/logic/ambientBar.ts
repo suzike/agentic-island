@@ -13,8 +13,10 @@ export interface AmbientStatusInput {
   pending: number
   waiting: number
   dueTodos: number
-  /** 循环分区（Super-Agent）待拍板的 ask 卡片数 */
+  /** 全岛「需要你」计数（WP-17 统一决策队列长度：危险审批/计划/循环 ask/等待回复；notice 不算） */
   loopPending?: number
+  /** WP-4 冻结中（迷你条显示「已冻结」，urgent=false） */
+  frozen?: boolean
   runningAgents: number
   project?: string
   focusLabel?: string
@@ -75,13 +77,23 @@ export function deriveAmbientStatus(input: AmbientStatusInput): AmbientStatus {
       target: 'todos'
     }
   }
-  // 循环待拍板：后台自主循环的 ask 卡片（无硬截止，排在待办之后、运行中之前；点击直达循环分区）
-  if ((input.loopPending || 0) > 0) {
+  // 「需要你」：统一决策队列长度（前台+循环合流，WP-17）；冻结中显示「已冻结」且不紧急（WP-4）
+  if ((input.loopPending || 0) > 0 || input.frozen) {
+    if (input.frozen) {
+      return {
+        kind: 'quiet',
+        label: '已冻结',
+        detail: `循环已冻结${(input.loopPending || 0) > 0 ? ` · ${input.loopPending} 项等你` : ' · 后台循环已全部暂停'}`,
+        count: input.loopPending || 0,
+        urgent: false,
+        target: 'loop'
+      }
+    }
     return {
       kind: 'approval',
-      label: '循环待拍板',
-      detail: `后台循环 ${input.loopPending} 张卡片等你`,
-      count: input.loopPending as number,
+      label: '需要你',
+      detail: `全岛 ${input.loopPending} 项等你处理`,
+      count: input.loopPending || 0,
       urgent: true,
       target: 'loop'
     }
@@ -101,7 +113,7 @@ export function deriveAmbientStatus(input: AmbientStatusInput): AmbientStatus {
 
 export const clampBarRotation = (seconds?: number): number => Math.max(6, Math.min(30, seconds || 12))
 
-export const AMBIENT_TEXT_MODES = ['quotes', 'exp', 'agent', 'thermal', 'github', 'custom', 'brief'] as const
+export const AMBIENT_TEXT_MODES = ['quotes', 'exp', 'agent', 'thermal', 'github', 'custom', 'brief', 'prompts'] as const
 const VISUAL_MODES = ['flow', 'eq', 'neon']
 
 export interface AmbientTextItem {

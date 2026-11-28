@@ -145,6 +145,7 @@ const FONT_OPTIONS: { key: string; label: string }[] = [
 /** 迷你条内容模式 */
 const BAR_MODES: { key: string; label: string }[] = [
   { key: 'brief', label: '智能简报' },
+  { key: 'prompts', label: '置顶提示词' },
   { key: 'clock', label: '时钟' },
   { key: 'quotes', label: '名人名言' },
   { key: 'exp', label: '开发经验' },

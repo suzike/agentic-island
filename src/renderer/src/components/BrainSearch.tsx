@@ -114,7 +114,7 @@ export function BrainSearch({ open, sources, onClose, onGenerate, onJump, llmRea
           )}
           {!answer && !busy && !err && (
             <div style={{ ...text.dim(), lineHeight: 1.7 }}>
-              统一检索你自己的 {corpus.length} 条记忆（便签 / 问答 / 复盘 / 资讯 / 剪贴板收藏）。{embedModel.trim() ? '已启用语义向量检索。' : '填向量模型可升级为语义 RAG。'}回车开始。
+              统一检索你自己的 {corpus.length} 条记忆（便签 / 问答 / 复盘 / 资讯 / 剪贴板收藏 / 循环记忆）。{embedModel.trim() ? '已启用语义向量检索。' : '填向量模型可升级为语义 RAG。'}回车开始。
             </div>
           )}
           {mode && (

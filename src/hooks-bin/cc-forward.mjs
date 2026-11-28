@@ -47,10 +47,20 @@ const readStdin = () =>
     setTimeout(() => resolve(data), 50)
   })
 
+// WP-18 循环拉起标记：上游 autoloop 直接拉起的会话进程带 AGENT_AUTOLOOP_RUN=<runId>（嵌套会话不继承），
+// 透传给岛后卡片可标「循环拉起」。读取包在 try 里保持 fail-open——环境变量访问的任何异常都不能阻断转发主路径。
+const loopRunOf = () => {
+  try {
+    return String(process.env.AGENT_AUTOLOOP_RUN || '')
+  } catch {
+    return ''
+  }
+}
+
 const postEvent = (bridge, payload, timeoutMs = 10 * 60 * 1000) =>
   new Promise((resolve, reject) => {
-    // 附带父进程 PID（= 调用本 hook 的 claude 进程）与入口类型（cli/桌面端）
-    const body = JSON.stringify({ ...payload, ppid: process.ppid, entry: process.env.CLAUDE_CODE_ENTRYPOINT || '' })
+    // 附带父进程 PID（= 调用本 hook 的 claude 进程）、入口类型（cli/桌面端）与循环拉起标记（WP-18）
+    const body = JSON.stringify({ ...payload, ppid: process.ppid, entry: process.env.CLAUDE_CODE_ENTRYPOINT || '', loopRun: loopRunOf() })
     const req = request(
       {
         host: '127.0.0.1',

@@ -104,6 +104,8 @@ export class AgentsStore extends EventEmitter {
       ...patch,
       // 记录 CLI 进程 PID（跳转时据此反查终端），保留旧值以防某些事件不带
       ppid: e.ppid || prev?.ppid,
+      // 循环拉起标记（WP-18）：首次出现即记录并保持——hook 脚本旧版可能不带字段，不因单条事件缺失而清除
+      loopRun: e.loopRun || prev?.loopRun,
       startedAt: prev?.startedAt || Date.now()
     }
     // 本轮最终回复：停止/完成事件携带，验收台在会话结束时留档

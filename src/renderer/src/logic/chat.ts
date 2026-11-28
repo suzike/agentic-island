@@ -25,12 +25,17 @@ export function buildQuotedPrompt(quotes: QuoteRef[], text: string): string {
 
 /** 把富文本块还原为纯文本/Markdown（跳过思考过程与执行步骤时间线），用于复制与多轮上下文 */
 export function blocksToText(blocks: Block[]): string {
-  return blocks
+  return answerBlocks(blocks)
     .filter((b) => b.t !== 'think' && b.t !== 'steps')
     .map((b) => {
       if (b.t === 'h') return `## ${b.text || ''}`
       if (b.t === 'ul') return (b.items || []).map((i) => `- ${i}`).join('\n')
-      if (b.t === 'code') return '```\n' + (b.text || '') + '\n```'
+      if (b.t === 'code') {
+        const code = b.text || ''
+        const length = (code.match(/`+/g) || []).reduce((n, run) => Math.max(n, run.length + 1), 3)
+        const fence = '`'.repeat(length)
+        return `${fence}\n${code}\n${fence}`
+      }
       return b.text || ''
     })
     .join('\n\n')
@@ -207,7 +212,8 @@ export function systemFor(key: string, deep = false): string {
     '\n\n只输出一个 JSON 数组，不要任何数组以外的文字。每个元素是一个 block，t 取值：' +
     '"h"(小标题,含 text)、"p"(段落,含 text)、"ul"(要点列表,含 items 字符串数组)、"code"(代码/命令,含 text 可多行)、"note"(一句提示,含 text)' +
     (deep ? '、"think"(思考过程,含 text，可多段)' : '') +
-    '。除非用户用英文提问，否则用简体中文。'
+    '。正确形状示例：[{"t":"p","text":"结论"},{"t":"ul","items":["要点一","要点二"]}]——类型写在 t 字段、内容写在 text/items 字段；' +
+    '不要把类型写成字段名（如 {"h":".."} 是错的）。除非用户用英文提问，否则用简体中文。'
   if (deep) {
     return (
       base +
@@ -219,55 +225,53 @@ export function systemFor(key: string, deep = false): string {
   return base + '\n\n采用「快速」模式：直接给结论，整体控制在 2–5 个 block，简洁准确。' + blocks
 }
 
-/**
- * 兜底解析：当 parseBlocks 失败（模型没按 JSON 块协议输出，常见于引用追问/便签备注把模型带进 markdown 语境）时，
- * 尽力把输出还原成"干净的一段 markdown"，交给 <Markdown> 正常渲染——而不是把半截 JSON 原样糊在气泡里。
- * ① 若像半截 block-JSON（含 "t": 和 "text":），抽取所有 text/items 字段按顺序拼成 markdown；
- * ② 否则去掉可能残留的 ```json 围栏与首尾方括号噪声，当作纯 markdown。
- */
-export function looseBlocks(raw?: string): Block[] {
-  const t = String(raw || '').trim()
-  if (!t) return [{ t: 'p', text: '' }]
-  if (/"t"\s*:/.test(t) && /"(?:text|items)"\s*:/.test(t)) {
-    const parts: string[] = []
-    const re = /"(?:text|items)"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\])/g
-    let m: RegExpExecArray | null
-    while ((m = re.exec(t))) {
-      try {
-        const v = JSON.parse(m[1])
-        if (Array.isArray(v)) parts.push(v.map((x) => `- ${String(x)}`).join('\n'))
-        else if (v) parts.push(String(v))
-      } catch { /* 跳过抽取失败的字段 */ }
-    }
-    if (parts.length) return [{ t: 'p', text: parts.join('\n\n') }]
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** 每个元素独立识别，但整份回复必须全都符合协议；绝不只捞出认识的字段。 */
+function asReplyBlock(obj: unknown): Block | null {
+  if (!isRecord(obj)) return null
+  const keys = Object.keys(obj)
+  const standard = Object.hasOwn(obj, 't')
+  if (standard ? keys.some((k) => !['t', 'text', 'items'].includes(k)) : keys.length !== 1) return null
+  const t = standard ? obj.t : keys[0]
+  if (t !== 'h' && t !== 'p' && t !== 'ul' && t !== 'code' && t !== 'note' && t !== 'think') return null
+  let value: unknown = standard ? obj : obj[t]
+  if (isRecord(value)) {
+    if (!standard && Object.keys(value).some((k) => k !== 'text' && k !== 'items')) return null
+    value = t === 'ul' ? value.items : value.text
   }
-  // 纯 markdown：剥掉 ```json 围栏，避免整段被当代码块
-  let md = t.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
-  if (md.startsWith('[') && md.endsWith(']')) md = md.slice(1, -1).trim()
-  return [{ t: 'p', text: md }]
+  if (t === 'ul') return Array.isArray(value) && value.every((s) => typeof s === 'string') ? { t, items: value } : null
+  return typeof value === 'string' ? { t, text: value } : null
 }
 
+/** 裸数组，或 DeepSeek 的单个 / 逗号并列对象。围栏（包括纯 JSON 围栏）是用户可复制的示例，不是协议。 */
 export function parseBlocks(raw?: string): Block[] | null {
-  if (!raw) return null
-  let t = String(raw).trim()
-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/)
-  if (fence) t = fence[1].trim()
-  const start = t.indexOf('[')
-  const end = t.lastIndexOf(']')
-  if (start !== -1 && end !== -1) t = t.slice(start, end + 1)
+  if (typeof raw !== 'string') return null
+  const t = raw.trim()
+  if (!(t.startsWith('[') && t.endsWith(']')) && !(t.startsWith('{') && t.endsWith('}'))) return null
+  // 首个非空行已按 Markdown 缩进为代码时，不因 trim 而把示例升级成回答。
+  if (/^(?:[^\S\n]*\n)*(?: {4}|[ ]*\t)/.test(raw)) return null
   try {
-    const arr = JSON.parse(t)
-    if (!Array.isArray(arr) || !arr.length) return null
-    const ok = ['h', 'p', 'ul', 'code', 'note', 'think']
-    const blocks: Block[] = arr
-      .filter((b: { t?: string }) => b && ok.includes(b.t as string))
-      .map((b: { t: string; text?: unknown; items?: unknown }) => ({
-        t: b.t as Block['t'],
-        text: typeof b.text === 'string' ? b.text : '',
-        items: Array.isArray(b.items) ? b.items.map((x) => String(x)) : []
-      }))
+    const arr: unknown[] = JSON.parse(t[0] === '{' ? `[${t}]` : t)
+    const blocks: Block[] = []
+    for (const item of arr) {
+      const block = asReplyBlock(item)
+      if (!block) return null
+      blocks.push(block)
+    }
     return blocks.length ? blocks : null
-  } catch {
-    return null
-  }
+  } catch { return null }
+}
+
+/** 通用 Markdown 兜底（本机 Agent 也直接调用）：不剥围栏、方括号、缩进或截断处的原文。 */
+export function looseBlocks(raw?: string): Block[] {
+  return parseBlocks(raw) ?? [{ t: 'p', text: raw ?? '' }]
+}
+
+/** 旧存档把整份回复塞进唯一正文 p；只读解包一层，不改存档、不在多个正文块之间挑出“示例”。 */
+export function answerBlocks(blocks: Block[]): Block[] {
+  const body = blocks.filter((b) => b.t !== 'think' && b.t !== 'steps' && b.t !== 'note')
+  if (body.length !== 1 || body[0].t !== 'p') return blocks
+  const decoded = parseBlocks(body[0].text)
+  return decoded ? blocks.flatMap((b) => b === body[0] ? decoded : [b]) : blocks
 }

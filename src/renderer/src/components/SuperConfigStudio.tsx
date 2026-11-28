@@ -7,15 +7,30 @@
 // 2. rules.json 是严格 JSON（上游 JSON.parse）——这里不自作主张写注释，JSON 视图可复制可校对。
 // 3. 远程中台（地址不是本机）没有本地文件可编辑——入口由上层禁用并说明。
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, FolderGit2, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react'
-import type { AutoloopAgentDef, AutoloopChannelDef, AutoloopRuleDef, AutoloopRules, AutoloopSourceDef } from '../../../shared/protocol'
+import type { AutoloopAgentDef, AutoloopChannelDef, AutoloopRuleDef, AutoloopRules, AutoloopSourceDef, SuperRuleIslandSettings, SuperVerifyConfig } from '../../../shared/protocol'
 import { island } from '../bridge'
-import { Button, EmptyState, Input } from '../ui/components'
+import { Button, EmptyState, Input, Switch } from '../ui/components'
 import { Ico } from '../ui/icons'
+import { SuperVerifyEditor } from './SuperVerifyEditor'
+import { describeCron } from '../logic/cronDesc'
+import { SuperSourceKeys } from './SuperSourceKeys'
+import { SuperSourceEmit } from './SuperSourceEmit'
+import { SuperSourceRaw } from './SuperSourceRaw'
+import { SuperElsewhere } from './SuperElsewhere'
+import { SuperRuleTemplates } from './SuperRuleTemplates'
+import { SuperChainComposer } from './SuperChainComposer'
+import { SuperChainGraph } from './SuperChainGraph'
+import { SuperToolMatrix } from './SuperToolMatrix'
+import type { ChainSeed } from '../logic/chainComposer'
+import { SuperProfilePanel } from './SuperProfilePanel'
+import type { ProfileSide } from '../logic/reviewGate'
+import { packCompanions, useDomainPacks, type PackCompanion } from '../logic/domainPacks'
+import { FOLDER_POLLER, SOURCE_TEMPLATES, folderChainJson, matlabSerial, sourceFromTemplate } from '../logic/studioPresets'
 import { accentText, accent, fill, FS, gradient, hairline, ink, R, sem, semBg, surface, text } from '../ui/tokens'
 
-export type StudioNav = 'general' | 'sources' | 'agents' | 'channels' | 'rules' | 'json'
+export type StudioNav = 'general' | 'sources' | 'agents' | 'channels' | 'rules' | 'elsewhere' | 'matrix' | 'json'
 
 interface SuperConfigStudioProps {
   onClose: () => void
@@ -23,6 +38,12 @@ interface SuperConfigStudioProps {
   onSaved?: () => void
   /** 打开时落在哪个分组（流水线节点跳转会用到） */
   initialNav?: StudioNav
+  initialChain?: ChainSeed
+  profileSide: ProfileSide
+  onProfileSave: (side: ProfileSide) => void
+  recentCwds: string[]
+  demo: boolean
+  liveSchedules: { name: string; every: string | null; next: number | null }[]
 }
 
 const NAV: { key: StudioNav; label: string; icon: typeof Ico.plan; desc: string }[] = [
@@ -31,6 +52,8 @@ const NAV: { key: StudioNav; label: string; icon: typeof Ico.plan; desc: string 
   { key: 'agents', label: 'Agent', icon: Ico.agent, desc: '谁来干活（任意 CLI）' },
   { key: 'channels', label: '通道', icon: Ico.bell, desc: '卡片送到哪' },
   { key: 'rules', label: '规则 / 回路', icon: Ico.plan, desc: '什么事件 → 交给谁 → 哪个目录' },
+  { key: 'elsewhere', label: '别处任务', icon: Ico.clock, desc: '托管在别处的定时任务（Codex Cloud 等），增删改' },
+  { key: 'matrix', label: '工具矩阵', icon: Ico.grid, desc: 'Agent × 工具族：只读扫描 + 人工标注' },
   { key: 'json', label: 'JSON 校对', icon: Ico.history, desc: '完整原文与复制' }
 ]
 
@@ -104,7 +127,7 @@ function TagInput({ values, onChange, placeholder }: { values: string[]; onChang
   )
 }
 
-export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigStudioProps): React.JSX.Element {
+export function SuperConfigStudio({ onClose, onSaved, initialNav, initialChain, profileSide, onProfileSave, recentCwds, demo, liveSchedules }: SuperConfigStudioProps): React.JSX.Element {
   const [nav, setNav] = useState<StudioNav>(initialNav || 'rules')
   const [draft, setDraft] = useState<AutoloopRules | null>(null)
   const [path, setPath] = useState('')
@@ -113,9 +136,28 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
   const [busy, setBusy] = useState<'load' | 'check' | 'save' | null>(null)
   const [check, setCheck] = useState<{ ok: boolean; error?: string } | null>(null)
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null)
-  const [copied, setCopied] = useState(false)
   const [reloadArmed, setReloadArmed] = useState(false)
   const [closeArmed, setCloseArmed] = useState(false)
+  const [chain, setChain] = useState<{ seed?: ChainSeed } | null>(() => initialChain ? { seed: initialChain } : null)
+  const [resumeStep, setResumeStep] = useState<number | null>(null)
+  const [pendingSide, setPendingSide] = useState<ProfileSide | null>(null)
+  const [sourcePreset, setSourcePreset] = useState('http')
+  const [savedNames, setSavedNames] = useState<string[]>([])
+  useEffect(() => {
+    if (chain) return
+    let active = true
+    island.superDraftGet().then(({ draft }) => {
+      const step = draft?.step
+      if (active) setResumeStep(typeof step === 'number' && step >= 1 && step <= 5 ? step : null)
+    }).catch(() => { if (active) setResumeStep(null) })
+    return () => { active = false }
+  }, [chain])
+
+  const openChain = (seed?: ChainSeed): void => {
+    if (busy) return
+    if (dirty) { setToast({ ok: false, text: '请先保存当前表单，或用「重载」放弃改动，再打开链路向导。' }); return }
+    setChain({ seed })
+  }
 
   const load = useCallback(async (): Promise<void> => {
     setBusy('load'); setLoadError(null); setCheck(null)
@@ -123,7 +165,8 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
       const r = await island.superRulesRead()
       setPath(r.path)
       if (r.ok && r.rules) {
-        setDraft(clone(r.rules)); setDirty(false)
+        setDraft(clone(r.rules)); setDirty(false); setPendingSide(null)
+        setSavedNames(r.rules.rules.map(r => r.name))
       } else {
         setDraft(null); setLoadError(r.error || '读取失败')
       }
@@ -147,6 +190,11 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
     })
   }, [])
 
+  const side = pendingSide ?? profileSide
+  const stageVerify = (rule: string, cfg: SuperVerifyConfig): void => {
+    setPendingSide({ ...side, verifyConfigs: { ...side.verifyConfigs, [rule]: cfg } })
+    setDirty(true); setCheck(null)
+  }
   const json = useMemo(() => (draft ? JSON.stringify(draft, null, 2) : ''), [draft])
 
   /**
@@ -194,7 +242,8 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
     try {
       const r = await island.superRulesValidate(json)
       setCheck(r)
-    } finally { setBusy(null) }
+    } catch { setCheck({ ok: false, error: '未收到校验结果；草稿仍保留。' }) }
+    finally { setBusy(null) }
   }
   const doSave = async (): Promise<void> => {
     if (!draft) return
@@ -202,8 +251,10 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
     try {
       const r = await island.superRulesSave(json)
       if (r.ok) {
-        setDraft(r.rules ? clone(r.rules) : draft)
-        setDirty(false); setCheck({ ok: true })
+        const saved = r.rules || draft
+        setDraft(clone(saved)); setSavedNames(saved.rules.map(rule => rule.name))
+        if (pendingSide) onProfileSave(pendingSide)
+        setPendingSide(null); setDirty(false); setCheck({ ok: true })
         setToast({ ok: true, text: `已保存${r.backupPath ? `（原文件备份：${r.backupPath.split(/[\\/]/).pop()}）` : ''} · 中台几秒内自动生效` })
         onSaved?.()
       } else {
@@ -214,15 +265,18 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
       setToast({ ok: false, text: String((e as Error)?.message || e).slice(0, 240) })
     } finally { setBusy(null) }
   }
-  const copyJson = (): void => {
-    island.clipWriteText(json)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1600)
-  }
-
   const agentIds = draft ? Object.keys(draft.agents || {}) : []
   const sourceIds = draft ? Object.keys(draft.sources || {}) : []
   const channelIds = draft ? Object.keys(draft.channels || {}) : []
+  // 首建以实际读取的本地文件为准：离线快照、缺文件以及删空但未保存的表单都不是首建。
+  const firstChain = !!draft && !dirty && !savedNames.length && !draft.rules.length
+
+  if (chain && draft) return <div data-config-studio style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', flexDirection: 'column', overflow: 'auto', background: 'oklch(var(--panel-l) var(--surface-c) var(--ths))', color: ink(1) }}>
+    <SuperChainComposer base={draft} seed={chain.seed} recentCwds={recentCwds} demo={demo}
+      skills={[...new Set(draft.rules.map(r => r.skill).filter((s): s is string => !!s))]}
+      onSaved={saved => { setDraft(clone(saved)); setSavedNames(saved.rules.map(r => r.name)); setDirty(false); setPendingSide(null); setCheck({ ok: true }); onSaved?.() }}
+      onClose={() => { setChain(null); setNav('rules') }} />
+  </div>
 
   return (
     <div
@@ -234,7 +288,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
       } as React.CSSProperties}
     >
       {/* 顶栏 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '10px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '10px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
         <span style={{ width: 22, height: 22, borderRadius: 7, background: gradient.primary(), display: 'grid', placeItems: 'center', flex: 'none', color: gradient.onPrimary() }}>
           <Ico.magic size={12} strokeWidth={2} />
         </span>
@@ -245,8 +299,12 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
           </span>
         </div>
         <span style={{ flex: 1 }} />
+        {draft && <>
+          {resumeStep && <span data-chain-start="resume"><Button sm variant="tinted" disabled={busy !== null} onClick={() => openChain()}>继续上次链路（第 {resumeStep} 步）</Button></span>}
+          <span data-chain-start={firstChain ? 'first-manual' : 'new'}><Button sm icon={Plus} variant="primary" disabled={busy !== null} onClick={() => openChain({})}>{firstChain ? '新建第一条链路 · 仅手动' : '新建链路'}</Button></span>
+        </>}
         {path && (
-          <Button sm variant="ghost" icon={FolderGit2} title={`rules.json 所在目录：${path}`} onClick={() => {
+          <Button sm variant="ghost" icon={FolderGit2} title={`rules.json 可纳入版本管理。打开所在目录：${path}`} onClick={() => {
             // 不用正则切目录（反斜杠转义在多层模板里易错）：按两种分隔符取最后一段之前
             const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf(String.fromCharCode(92)))
             island.openFolder(i > 0 ? path.slice(0, i) : path)
@@ -278,14 +336,19 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
       </div>
       <div style={{ height: 1, flex: 'none', background: `linear-gradient(90deg, transparent 2%, ${semBg(accent(), 0.35)} 30%, ${semBg(accent(), 0.22)} 68%, transparent 98%)` }} />
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        {/* 局部样式：卡片 hover 与字段聚焦（都是低成本的一过性效果） */}
+      <div className="sp-workspace" style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}>
         <style>{`
           .sp-entry { transition: background-color .16s ease, border-color .16s ease }
           .sp-entry:hover { background-color: var(--sp-entry-hover) }
+          .sp-sidebar { width: 138px; padding: 10px 8px; flex-direction: column }
+          @media (max-width: 580px) {
+            .sp-workspace { flex-direction: column }
+            .sp-sidebar { width: auto; padding: 5px 8px; flex-direction: row; flex-wrap: wrap }
+            .sp-sidebar > span { display: none }
+          }
         `}</style>
-        {/* 侧栏 */}
-        <div style={{ width: 138, flex: 'none', borderRight: `0.5px solid ${hairline(0.08)}`, padding: '10px 8px', display: 'flex', flexDirection: 'column', gap: 3, background: fill(2) }}>
+        {/* 窄屏把分区放在表单上方，不让 138px 侧栏挤掉字段。 */}
+        <nav aria-label="编排分区" className="sp-sidebar" style={{ flex: 'none', borderRight: `0.5px solid ${hairline(0.08)}`, display: 'flex', gap: 3, background: fill(2) }}>
           {NAV.map((n) => {
             const Icon = n.icon
             const active = nav === n.key
@@ -313,7 +376,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
           <span style={{ ...text.faint(), fontSize: 8.5, lineHeight: 1.5, padding: '0 4px' }}>
             rules.json 是严格 JSON — 不支持注释
           </span>
-        </div>
+        </nav>
 
         {/* 内容区 */}
         <div className="ai-scroll" style={{ flex: 1, minWidth: 0, overflowY: 'auto', padding: '12px 16px 80px' }}>
@@ -378,25 +441,35 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
                   })}
                 </div>
               </Field>
+              <PackSwitches />
             </div>
           )}
 
-          {draft && nav === 'sources' && (
+          {draft && nav === 'sources' && <>
+            <Field label="来源预设" hint="只预填草稿；保存前不生成凭据、不发送事件">
+              <Sel value={sourcePreset} onChange={setSourcePreset}>{SOURCE_TEMPLATES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</Sel>
+            </Field>
+            <p style={text.dim()}>{SOURCE_TEMPLATES.find(s => s.id === sourcePreset)?.desc}</p>
+            {sourcePreset === 'folder' && <details style={text.dim()}><summary>查看轮询脚本（首次运行只建立基线）</summary>
+              <pre style={{ ...surface.inset(), ...text.mono(), padding: 8, overflowX: 'auto' }}>{FOLDER_POLLER}</pre>
+              <Button sm onClick={() => island.clipWriteText(FOLDER_POLLER)}>复制轮询脚本</Button>
+              <Button sm onClick={() => openChain({ json: folderChainJson(draft, 'folder') })}>预填每 5 分钟的轮询链路</Button>
+              <div>先把脚本另存为 folder-poller.ps1，配置来源密钥环境变量。可自行安排定时任务，或打开向导核对脚本目录和命令参数；这里不会运行脚本。</div></details>}
             <SectionList
               title="事件来源"
               desc="世界怎么变成事件：cron 由规则自带；Webhook / HTTP / 轮询脚本登记在这里。"
               items={Object.entries(draft.sources || {})}
               onAdd={() => patch((d) => {
-                let i = 1
-                while (d.sources[`source${i}`]) i++
-                return { ...d, sources: { ...d.sources, [`source${i}`]: { name: `来源 ${i}` } } }
+                const preset = SOURCE_TEMPLATES.find(s => s.id === sourcePreset) || SOURCE_TEMPLATES[0]
+                const [id, def] = sourceFromTemplate(preset, d.sources)
+                return { ...d, sources: { ...d.sources, [id]: def } }
               })}
               render={(id, def) => (
-                <SourceCard id={id} def={def} onPatch={(next) => patch((d) => ({ ...d, sources: { ...d.sources, [id]: next } }))} onRemove={() => patch((d) => { const s = { ...d.sources }; delete s[id]; return { ...d, sources: s } })} onRename={(to) => renameKey('sources', id, to)} />
+                <SourceCard id={id} def={def} draft={draft} onPatch={(next) => patch((d) => ({ ...d, sources: { ...d.sources, [id]: next } }))} onRemove={() => patch((d) => { const s = { ...d.sources }; delete s[id]; return { ...d, sources: s } })} onRename={(to) => renameKey('sources', id, to)} />
               )}
               onAddLabel="新增来源"
             />
-          )}
+          </>}
 
           {draft && nav === 'agents' && (
             <SectionList
@@ -406,7 +479,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
               onAdd={() => patch((d) => {
                 let i = 1
                 while (d.agents[`agent${i}`]) i++
-                return { ...d, agents: { ...d.agents, [`agent${i}`]: { name: `Agent ${i}`, use: 'claude' } } }
+                return { ...d, agents: { ...d.agents, [`agent${i}`]: { name: `Agent ${i}`, use: 'claude', worker: Object.values(d.agents)[0]?.worker || 'this-pc' } } }
               })}
               render={(id, def) => (
                 <AgentCard id={id} def={def} onPatch={(next) => patch((d) => ({ ...d, agents: { ...d.agents, [id]: next } }))} onRemove={() => patch((d) => { const a = { ...d.agents }; delete a[id]; return { ...d, agents: a } })} onRename={(to) => renameKey('agents', id, to)} />
@@ -433,20 +506,20 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
           )}
 
           {draft && nav === 'rules' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <SuperChainGraph draft={draft} />
+              {firstChain && <div style={{ ...surface.section(), padding: 10 }}><strong style={text.subtitle()}>先建一条手动链路</strong><p style={{ ...text.body(), margin: '4px 0 0' }}>点击上方「新建第一条链路」，选执行方和项目，再写一句任务。仅手动不需要密钥，也不会在保存时试跑。</p><span style={text.dim()}>已有明确的定时或事件目标？下面的模板只预填草稿，保存后才生效。</span></div>}
+              <SuperRuleTemplates base={draft} onPick={openChain} />
+              <MatlabGroupPreset rules={draft.rules} onApply={names => patch(d => ({ ...d, rules: matlabSerial(d.rules, names) }))} />
+            </div>
+          )}
+
+          {draft && nav === 'rules' && (
             <SectionList
               title="规则 / 回路"
               desc="一条规则就是一次回路：什么事件（或定时）→ 交给哪个 Agent → 在哪个目录 → 用什么 skill/提示词 → 怎么并行与续会话。"
               items={draft.rules.map((r, i) => [String(i), r] as [string, AutoloopRuleDef])}
-              onAdd={() => patch((d) => ({
-                ...d,
-                rules: [...d.rules, {
-                  name: `新规则 ${d.rules.length + 1}`,
-                  when: { cron: '0 9 * * *' },
-                  to: agentIds[0] || 'claude',
-                  cwd: '~',
-                  prompt: ''
-                }]
-              }))}
+              onAdd={() => openChain({})}
               render={(iStr, r) => {
                 const i = Number(iStr)
                 return (
@@ -456,19 +529,23 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
                     agentIds={agentIds}
                     sourceIds={sourceIds}
                     channelIds={channelIds}
-                    onChange={(next) => patch((d) => ({ ...d, rules: d.rules.map((x, j) => (j === i ? next : x)) }))}
-                    onRemove={() => patch((d) => ({ ...d, rules: d.rules.filter((_, j) => j !== i) }))}
-                    onClone={() => patch((d) => {
-                      // 同名自动加序号后缀，克隆体插在原规则后面
-                      const base = r.name.replace(/\s*\(\d+\)$/, '')
-                      let n = 2
-                      const names = new Set(d.rules.map((x) => x.name))
-                      while (names.has(`${base} (${n})`)) n += 1
-                      const copy: AutoloopRuleDef = JSON.parse(JSON.stringify(r)) as AutoloopRuleDef
-                      copy.name = `${base} (${n})`
-                      copy.group = copy.name
-                      return { ...d, rules: [...d.rules.slice(0, i + 1), copy, ...d.rules.slice(i + 1)] }
-                    })}
+                    verify={side.verifyConfigs?.[r.name]}
+                    onVerify={cfg => stageVerify(r.name, cfg)}
+                    saved={savedNames.includes(r.name)}
+                    schedule={savedNames.includes(r.name) ? liveSchedules.find(s => s.name === r.name) : undefined}
+                    onChange={next => {
+                      if (next.name !== r.name && side.verifyConfigs && Object.hasOwn(side.verifyConfigs, r.name)) {
+                        const { [r.name]: cfg, ...rest } = side.verifyConfigs
+                        setPendingSide({ ...side, verifyConfigs: { ...rest, [next.name]: cfg } })
+                      }
+                      patch(d => ({ ...d, rules: d.rules.map((x, j) => j === i ? next : x) }))
+                    }}
+                    onRemove={() => {
+                      const { [r.name]: _old, ...rest } = side.verifyConfigs || {}
+                      if (_old) setPendingSide({ ...side, verifyConfigs: rest })
+                      patch(d => ({ ...d, rules: d.rules.filter((_, j) => j !== i) }))
+                    }}
+                    onClone={() => openChain({ rule: { ...r, group: r.group === r.name ? undefined : r.group }, verify: side.verifyConfigs?.[r.name] })}
                   />
                 )
               }}
@@ -476,19 +553,25 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav }: SuperConfigS
             />
           )}
 
+          {draft && nav === 'elsewhere' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9, maxWidth: 720 }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                <span style={{ ...text.subtitle(), fontSize: FS.body }}>别处任务</span>
+                <span style={{ ...text.faint(), fontSize: 9.5, flex: 1, minWidth: 0 }}>托管在别处（Codex Cloud、外部应用定时等）的任务——中台不启动它们，只列出与回问；写了 cwd 的任务可以回问，回问卡片照常进拍板流。</span>
+              </div>
+              <SuperElsewhere items={draft.elsewhere || []} onPatchAll={(items) => patch((d) => ({ ...d, elsewhere: items }))} />
+            </div>
+          )}
+
+          {draft && nav === 'matrix' && <SuperToolMatrix />}
+
           {draft && nav === 'json' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ ...text.subtitle(), fontSize: FS.body }}>完整 JSON（当前草稿）</span>
-                <Button sm icon={copied ? Check : Copy} variant={copied ? 'tinted' : 'ghost'} onClick={copyJson}>{copied ? '已复制' : '复制'}</Button>
-                <span style={{ flex: 1 }} />
-                <span style={{ ...text.faint(), fontSize: 9.5 }}>{dirty ? '有未保存改动' : '与已保存一致'}</span>
-              </div>
-              <pre style={{
-                margin: 0, padding: 12, borderRadius: R.md, background: fill(1), border: `0.5px solid ${hairline(0.08)}`,
-                color: ink(1), fontSize: 10, lineHeight: 1.55, fontFamily: "ui-monospace,'Cascadia Code',monospace",
-                overflow: 'auto', maxHeight: 'calc(100vh - 220px)', whiteSpace: 'pre'
-              }}>{json}</pre>
+              <Button sm onClick={() => openChain({ json: '' })} style={{ alignSelf: 'start' }}>从粘贴 JSON 建一条链路</Button>
+              <SuperProfilePanel rules={draft} side={side} onApply={(rules, imported) => {
+                setDraft(clone(rules)); setPendingSide(imported ?? pendingSide); setDirty(true); setCheck(null)
+                setToast({ ok: true, text: '审查内容已放入草稿。点击「保存并生效」后才会校验、备份并写入。' })
+              }} />
             </div>
           )}
         </div>
@@ -525,15 +608,17 @@ function SectionList<T>({ title, desc, items, render, onAdd, onAddLabel }: {
   onAdd: () => void
   onAddLabel: string
 }): React.JSX.Element {
+  const [limit, setLimit] = useState(8)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 9, maxWidth: 720 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
         <span style={{ ...text.subtitle(), fontSize: FS.body }}>{title}</span>
         <span style={{ ...text.faint(), fontSize: 9.5, flex: 1, minWidth: 0 }}>{desc}</span>
-        <Button sm icon={Plus} onClick={onAdd}>{onAddLabel}</Button>
+        <Button sm icon={Plus} onClick={() => { setLimit(Math.max(limit, items.length + 1)); onAdd() }}>{onAddLabel}</Button>
       </div>
       {items.length === 0 && <div style={{ ...text.faint(), fontSize: 10, padding: '10px 2px' }}>还没有条目——点右上「{onAddLabel}」开始。</div>}
-      {items.map(([id, def]) => render(id, def))}
+      {items.slice(0, limit).map(([id, def]) => <Fragment key={id}>{render(id, def)}</Fragment>)}
+      {items.length > limit && <Button sm variant="ghost" onClick={() => setLimit(limit + 8)}>再看 8 项（余 {items.length - limit}）</Button>}
     </div>
   )
 }
@@ -604,7 +689,7 @@ const badgeOf = (label: string, tone: 'accent' | 'warn' | 'mid' = 'mid'): React.
 
 /* ---------------- 来源 ---------------- */
 
-function SourceCard({ id, def, onPatch, onRemove, onRename }: { id: string; def: AutoloopSourceDef; onPatch: (v: AutoloopSourceDef) => void; onRemove: () => void; onRename: (to: string) => void }): React.JSX.Element {
+function SourceCard({ id, def, onPatch, onRemove, onRename, draft }: { id: string; def: AutoloopSourceDef; onPatch: (v: AutoloopSourceDef) => void; onRemove: () => void; onRename: (to: string) => void; draft: AutoloopRules }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [idDraft, setIdDraft] = useState(id)
   useEffect(() => setIdDraft(id), [id])
@@ -625,6 +710,9 @@ function SourceCard({ id, def, onPatch, onRemove, onRename }: { id: string; def:
         <Input value={def.adapter || ''} onChange={(v) => onPatch({ ...def, adapter: v || undefined })} placeholder="github / gitlab …（留空则只用 HTTP 与轮询）" />
       </Field>
       <div style={{ ...text.faint(), fontSize: 9 }}>改名会同步更新规则里的 when.source 与 emits.source；失焦不提交，回车生效。</div>
+      <SuperSourceKeys id={id} hasAdapter={!!def.adapter} />
+      <SuperSourceEmit id={id} draft={draft} />
+      <SuperSourceRaw def={def} onPatch={onPatch} />
     </EntryShell>
   )
 }
@@ -674,7 +762,7 @@ function AgentCard({ id, def, onPatch, onRemove, onRename }: { id: string; def: 
         </Field>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-        <Field label="接单程序" hint="worker，多机时限定；可选"><Input value={def.worker || ''} onChange={(v) => onPatch({ ...def, worker: v || undefined })} placeholder="跟随本机" /></Field>
+        <Field label="接单程序" hint="worker，填写已安装的接单程序编号"><Input value={def.worker || ''} onChange={(v) => onPatch({ ...def, worker: v || undefined })} placeholder="跟随本机" /></Field>
         <Field label="并发上限" hint="maxActive，跨规则；可选">
           <Input value={def.maxActive != null ? String(def.maxActive) : ''} onChange={(v) => {
             const n = Number(v)
@@ -714,7 +802,8 @@ function ChannelCard({ id, def, onPatch, onRemove, onRename }: { id: string; def
 
 const TELLS = [{ key: 'needed', label: '有事才说' }, { key: 'always', label: '每轮都说' }, { key: 'never', label: '只发提问' }]
 
-function RuleCard({ rule, agentIds, sourceIds, channelIds, onChange, onRemove, onClone }: {
+function RuleCard({ rule, agentIds, sourceIds, channelIds, onChange, onRemove, onClone, verify, onVerify, saved, schedule }: {
+  schedule?: { every: string | null; next: number | null }
   rule: AutoloopRuleDef
   agentIds: string[]
   sourceIds: string[]
@@ -722,6 +811,11 @@ function RuleCard({ rule, agentIds, sourceIds, channelIds, onChange, onRemove, o
   onChange: (v: AutoloopRuleDef) => void
   onRemove: () => void
   onClone: () => void
+  /** WP-2 岛侧验证门（island-only 配置，不进 rules.json） */
+  verify?: SuperVerifyConfig
+  onVerify: (cfg: SuperVerifyConfig) => void
+  /** 规则名已存在于已保存的 rules.json（岛侧陪伴设置按名字挂靠，草稿里的新规则不显示） */
+  saved?: boolean
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const isCron = !!rule.when?.cron
@@ -759,8 +853,10 @@ function RuleCard({ rule, agentIds, sourceIds, channelIds, onChange, onRemove, o
           })}
         </div>
         {isCron ? (
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
             <Input value={rule.when?.cron || ''} onChange={(v) => onChange({ ...rule, when: { cron: v } })} placeholder="0 9 * * *（5 段 cron，分钟粒度）" />
+            <span style={text.dim()}>草稿预览：{describeCron(rule.when?.cron || '').desc}{describeCron(rule.when?.cron || '').fallback && '（以中台解析为准）'}</span>
+            <span style={text.dim()}>中台当前：{schedule?.every || '尚未回报'}{schedule?.next ? ` · 下次 ${new Date(schedule.next).toLocaleString('zh-CN')}` : ''}</span>
           </div>
         ) : (
           <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 0 }}>
@@ -841,7 +937,131 @@ function RuleCard({ rule, agentIds, sourceIds, channelIds, onChange, onRemove, o
         </Sel></Field>
         <Field label="可发类型" hint="emits.types；逗号分隔"><Input value={(rule.emits?.types || []).join(',')} onChange={(v) => onChange({ ...rule, emits: rule.emits ? { ...rule.emits, types: v.split(',').map((x) => x.trim()).filter(Boolean) } : undefined })} placeholder="pr.*, alert.*" /></Field>
       </div>
+      <SuperVerifyEditor verify={verify} onVerify={onVerify} />
+      {saved && <CompanionRow ruleName={rule.name} />}
     </EntryShell>
   )
 }
 
+/* ---------------- 陪伴预设（WP-19 领域包 companions → 岛侧陪伴设置） ---------------- */
+
+/** 只在规则名已保存（rules.json 里有同名规则）时挂载；选择后合并写岛侧陪伴设置，不进 rules.json。 */
+function CompanionRow({ ruleName }: { ruleName: string }): React.JSX.Element | null {
+  const { packs, ready } = useDomainPacks()
+  const companions = useMemo(() => packCompanions(packs), [packs])
+  const [current, setCurrent] = useState<SuperRuleIslandSettings>({})
+  const [applied, setApplied] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    island.superRuleIslandGet(ruleName).then((s) => { if (active) setCurrent(s || {}) }).catch(() => { if (active) setCurrent({}) })
+    return () => { active = false }
+  }, [ruleName])
+  useEffect(() => {
+    if (!applied) return
+    const t = setTimeout(() => setApplied(null), 4000)
+    return () => clearTimeout(t)
+  }, [applied])
+  if (!ready || !companions.length) return null
+  const apply = (c: PackCompanion): void => {
+    const next: SuperRuleIslandSettings = {
+      ...current,
+      ...(c.expectedMinutes ? { expectedMinutes: c.expectedMinutes } : {}),
+      ...(c.watchFiles?.length ? { watchFiles: c.watchFiles } : {})
+    }
+    void (async () => {
+      const r = await island.superRuleIslandSet(ruleName, next)
+      if (r.ok) {
+        setCurrent(next)
+        setApplied(c.label)
+      } else setApplied(null)
+    })()
+  }
+  const cur = current.expectedMinutes ? `${current.expectedMinutes} 分钟` : ''
+  const files = current.watchFiles?.length ? ` · ${current.watchFiles.join('、')}` : ''
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '8px 10px', borderRadius: R.md, background: fill(1) }}>
+      <span style={{ ...text.overline(), color: ink(3), flex: 'none' }}>陪伴预设</span>
+      <select value="" onChange={(e) => {
+        const c = companions.find((x) => `${x.packId}:${x.id}` === e.target.value)
+        if (c) apply(c)
+      }} style={{ ...surface.inset(), color: ink(1), fontSize: FS.small, fontFamily: 'inherit', padding: '0 8px', height: 30, outline: 'none', border: 0, minWidth: 0, flex: '1 1 200px' }}>
+        <option value="">选择领域包陪伴预设（岛侧提醒，不进 rules.json）</option>
+        {companions.map((c) => <option key={`${c.packId}:${c.id}`} value={`${c.packId}:${c.id}`}>{c.label}</option>)}
+      </select>
+      {applied && <span style={{ color: accentText(0.85), fontSize: FS.tiny, fontWeight: 650, flex: 'none' }}>已写入「{applied}」</span>}
+      {(current.expectedMinutes || current.watchFiles?.length) &&
+        <span style={{ ...text.faint(), color: ink(3) }}>当前陪伴：{cur}{files}</span>}
+    </div>
+  )
+}
+
+/* ---------------- 领域包装卸（WP-19：模板/验证预设/陪伴预设的来源开关） ---------------- */
+
+/** 主进程 list() 只返回启用的包；这里记住见过的包，禁用后行保留（可再打开），模板/预设立即为空。 */
+function PackSwitches(): React.JSX.Element {
+  const { packs, ready, reload } = useDomainPacks()
+  const [seen, setSeen] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!packs.length) return
+    setSeen((prev) => {
+      const next = { ...prev }
+      for (const p of packs) next[p.id] = p.label
+      return next
+    })
+  }, [packs])
+  const enabledIds = new Set(packs.map((p) => p.id))
+  const ids = [...new Set([...packs.map((p) => p.id), ...Object.keys(seen)])]
+  const toggle = (id: string, current: boolean): void => {
+    void (async () => {
+      try {
+        const r = await island.superDomainPackSet(id, !current)
+        if (r.ok) reload()
+      } catch { /* 开关失败保持原状，下次重试 */ }
+    })()
+  }
+  return (
+    <div data-super-packs="" style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: 10, borderRadius: R.lg, background: fill(1) }}>
+      <span style={{ ...text.overline(), color: ink(3) }}>领域包</span>
+      <span style={{ ...text.faint(), color: ink(3) }}>模板、验证预设与陪伴预设的来源（内置 resources/domain-packs + userData/domains 覆盖）。禁用后相关模板与预设立即为空。</span>
+      {!ready && <span style={{ ...text.faint(), color: ink(3) }}>载入中…</span>}
+      {ready && !ids.length && <span style={{ ...text.faint(), color: ink(3) }}>没有可用的领域包——模板与预设留空，功能不受影响。</span>}
+      {ids.map((id) => {
+        const on = enabledIds.has(id)
+        const pack = packs.find((p) => p.id === id)
+        const summary = on && pack
+          ? `${pack.chainTemplates.length} 模板 · ${pack.verifyPresets.length} 预设${pack.companions?.length ? ` · ${pack.companions.length} 陪伴` : ''}`
+          : '已禁用（模板与预设不再出现）'
+        return (
+          <div key={id} style={{ display: 'flex', alignItems: 'center', gap: 8, opacity: on ? 1 : 0.55 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flex: 1, minWidth: 0 }}>
+              <span style={{ fontSize: FS.small, fontWeight: 650, color: ink(1), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{seen[id] || id}</span>
+              <span style={{ ...text.faint(), color: ink(3) }}>{summary}</span>
+            </div>
+            <Switch on={on} onChange={() => toggle(id, on)} label={`${on ? '禁用' : '启用'}领域包 ${seen[id] || id}`} />
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+
+
+function MatlabGroupPreset({ rules, onApply }: { rules: AutoloopRuleDef[]; onApply: (names: Set<string>) => void }): React.JSX.Element | null {
+  const [open, setOpen] = useState(false)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [limit, setLimit] = useState(8)
+  const toggle = (name: string): void => setSelected((prev) => { const n = new Set(prev); if (n.has(name)) n.delete(name); else n.add(name); return n })
+  const affected = rules.filter(r => selected.has(r.name) || ((r.group ?? r.name) === 'matlab' && r.parallel !== undefined))
+  if (!rules.length) return null
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+    <button type="button" onClick={() => setOpen((v) => !v)} style={{ alignSelf: 'flex-start', border: 0, borderRadius: R.sm, padding: '4px 10px', background: fill(3), color: ink(2), fontSize: 9.5, fontWeight: 650, cursor: 'pointer', fontFamily: 'inherit' }}>▸ MATLAB 许可证串行（统一 group=matlab）</button>
+    {open && <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <span style={text.dim()}>选中的规则将共用一份许可证。已有 matlab 组成员也会取消 parallel 并发限制，统一为一次只跑一轮。</span>
+      {rules.slice(0, limit).map((r) => <button key={r.name} type="button" aria-pressed={selected.has(r.name)} onClick={() => toggle(r.name)} style={{ border: 0, borderRadius: R.pill, padding: '2px 8px', background: selected.has(r.name) ? semBg(accent(), 0.16) : fill(2), color: selected.has(r.name) ? accentText(0.9) : ink(3), fontSize: 9, cursor: 'pointer', fontFamily: 'inherit' }}>{r.name}</button>)}
+      {limit < rules.length && <Button sm variant="ghost" onClick={() => setLimit(limit + 8)}>再看 8 条</Button>}
+      {selected.size > 0 && <span style={text.dim()}>将写入草稿：{affected.map(r => r.name).join('、')}</span>}
+      <Button sm disabled={!selected.size} onClick={() => { onApply(selected); setOpen(false); setSelected(new Set()) }}>应用到草稿</Button>
+    </div>}
+  </div>
+}

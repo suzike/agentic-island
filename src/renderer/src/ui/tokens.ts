@@ -251,6 +251,40 @@ export const MOTION = {
 export const transition = (props = 'all', dur: string = MOTION.fast, ease: string = MOTION.ease): string =>
   `${props} ${dur} ${ease}`
 
+/* ---------------- 提示词颜色标记 ---------------- */
+
+/** 提示词库的颜色标记。key 是主进程 prompt-library-store 的白名单
+    （amber/blue/green/purple/pink/gray——改名会丢数据），css 是展示用色值。
+    语义色已被 semColor 钳制明度，浅色主题下同样可读。 */
+export const promptMarkColors: { key: string; css: string }[] = [
+  { key: 'amber', css: 'oklch(0.78 0.16 75)' },
+  { key: 'blue', css: 'oklch(0.72 0.13 230)' },
+  { key: 'green', css: 'oklch(0.75 0.14 155)' },
+  { key: 'purple', css: 'oklch(0.72 0.14 300)' },
+  { key: 'pink', css: 'oklch(0.74 0.14 350)' },
+  { key: 'gray', css: 'oklch(0.65 0.02 90)' },
+]
+
+/* ---------------- 提示词工作台视觉令牌（v2.1 追加：只加不改，全部消费既有主题变量） ---------------- */
+
+/** 按颜色 key 取提示词标记色（无标记/未知 key 返回 null）。key 白名单见 promptMarkColors（主进程 store 同源）。 */
+export const promptMark = (key: string | undefined): string | null =>
+  (key && promptMarkColors.find((c) => c.key === key)?.css) || null
+
+/** 标记色加深（列表卡色条/色点的选中态）：同色相压暗 ~22%，只用于非文字元素。 */
+export const promptMarkDeep = (css: string): string =>
+  `color-mix(in oklch, ${css} 78%, black)`
+
+/** 详情/编辑器头部 color-tinted hero 带底色：标记色 13% 平铺；无标记回退主题强调色 8%。
+    文字一律走 ink/accentText 令牌，两主题下对带内文字对比均有富余（带体只占背景 8-14% 染色）。 */
+export const promptHero = (mark: string | null): string =>
+  mark ? semBg(mark, 0.13) : semBg(accent(), 0.08)
+
+/** 比面板深一档的分栏底色（详情/阅读栏的"内容井"）：消费 --panel-low-l，
+    深色主题比面板沉 0.025、浅色主题沉 0.055（自动随主题翻转），供 PromptsTab 三栏层次与窄档详情层用。 */
+export const paneRecessed = (alpha = 1): string =>
+  `oklch(var(--panel-low-l, 0.12) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / ${alpha})`
+
 /* ---------------- 字体栈（SF 优先，Windows 落 Segoe UI） ---------------- */
 
 export const FONT_STACK = "-apple-system, 'SF Pro SC', 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif"

@@ -362,6 +362,8 @@ export interface BridgeEvent {
   ppid?: number
   /** CLAUDE_CODE_ENTRYPOINT 环境变量（cli / 其它），用于区分 CLI 与桌面端 */
   entry?: string
+  /** 循环拉起的轮次号（上游 autoloop 注入的 AGENT_AUTOLOOP_RUN；前台会话无此标记，hook 脚本旧版也不携带） */
+  loopRun?: string
   /** 终端窗口句柄（kind='terminfo' 时携带，hook 存活期间异步解析所得） */
   termHwnd?: string
   /** 该权限请求是"计划审阅"（ExitPlanMode），command 里是计划全文 */
@@ -428,6 +430,8 @@ export interface AgentState {
   summary?: ChangeSummary
   /** CLI 进程 PID，用于"跳转到终端"时反查终端窗口 */
   ppid?: number
+  /** 循环拉起的轮次号；前台会话无此标记（首次事件携带即记录，后续事件缺失时保持不清除） */
+  loopRun?: string
   /** 该会话所在终端窗口句柄（跳转首选，比进程反查可靠） */
   termHwnd?: string
   /** 当前待审批是"计划审阅"（command 是计划全文，按钮为批准计划/继续规划） */
@@ -684,6 +688,70 @@ export interface TerminalWorkspaceState {
   updatedAt: number
 }
 
+// ===== 提示词资产层（Prompt Asset Layer：全岛提示词的统一注册表）=====
+// 工作台是资产层总面；kind 区分资产类型：snippet=人工收藏、method=问答方法目录数据化、automation=循环规则引用。
+// 条目正文来自外部粘贴/AI 生成，属不可信输入——渲染只走 Markdown 白名单；变量引用经 {{name}} 纯文本替换。
+
+/** 提示词条目：统一 id/引用/版本/变量/标签/效果机制 */
+export interface Prompt {
+  id: string
+  title: string
+  body: string
+  groupId: string | null
+  order: number
+  kind: 'snippet' | 'method' | 'automation'
+  layer?: 'strategy' | 'tactic'
+  tags: string[]
+  color?: string
+  pinned?: boolean
+  starred?: boolean
+  locked?: boolean
+  trashed?: boolean
+  trashedAt?: number
+  summary?: string
+  vars?: { name: string; defaultValue?: string; required?: boolean; desc?: string }[]
+  combos?: { id: string; label: string; values: Record<string, string> }[]
+  versions?: { id: string; body: string; note?: string; at: number; starred?: boolean; origin?: string }[]
+  useCount: number
+  lastUsedAt?: number
+  rating?: { good: number; bad: number }
+  /** 效果标记已处理水位（R3/T5）：>= lastUsedAt 表示"上次使用"的效果已问过/被忽略，详情页不再轻量询问 */
+  ratedAt?: number
+  models?: string[]
+  source?: { kind: 'clipboard' | 'ask' | 'import' | 'manual' | 'seed' | 'skill' | 'loop'; ref?: string }
+  refs?: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+/** 分组：无限层级树；编号（A/A.1/A.1.1）是显示层按 order 生成，不进身份（R1） */
+export interface PromptGroup {
+  id: string
+  name: string
+  parentId: string | null
+  order: number
+  collapsed?: boolean
+}
+
+/** 提示词包（与 SuperDomainPack 同哲学：预设数据化、可装卸、他人可建） */
+export interface PromptPack {
+  id: string
+  label: string
+  version: number
+  desc?: string
+  groups: PromptGroup[]
+  prompts: Prompt[]
+}
+
+/** 库整体：groups + prompts 平铺存储，树关系靠 parentId */
+export interface PromptLibrary {
+  version: 1
+  groups: PromptGroup[]
+  prompts: Prompt[]
+  seedAt?: number
+  updatedAt: number
+}
+
 export interface TerminalProjectTask {
   id: string
   label: string
@@ -756,6 +824,10 @@ export interface SuperWork {
   link: string | null
   /** 会话编号（回执/接续时上报） */
   session: string | null
+  /** WP-18：这一轮与活跃前台会话同仓并行（岛端感知标注） */
+  foregroundBusy?: boolean
+  /** WP-13 产物心跳文案（岛端 watch 引擎；无陪伴设置时为空） */
+  watchLine?: string | null
 }
 
 /** 已结束的近几轮 */
@@ -773,6 +845,8 @@ export interface SuperHistoryItem {
   costUsd: number | null
   link: string | null
   session: string | null
+  /** WP-2 岛侧验证门：这一轮的独立验证证据（无配置/未结束时为 undefined；由 index.ts 在快照装饰时挂上） */
+  evidence?: SuperVerifyResult
 }
 
 /** 规则行（含暂停状态与暂停期间跳过的事件数） */
@@ -793,6 +867,20 @@ export interface SuperRule {
   skippedCount: number
   /** 该规则的今日统计（中台 lines[].totals 的 tally）；缺失时为 null */
   today: { done: number; nothing: number; retrying: number; running: number; queued: number } | null
+  /** WP-3 知情同意卡：该规则最近一轮的实时改动数（verify-gate 缓存；无验证门配置时 undefined） */
+  liveChanges?: number | null
+  /** WP-3 知情同意卡：执行方权限档位（rules.json 的 agents[rule.to].access，index.ts 装饰快照时合并） */
+  agentAccess?: string | null
+  /** WP-3 知情同意卡：规则工作目录（rules.json，index.ts 装饰快照时合并） */
+  cwd?: string | null
+  /** WP-6 信任等级（saveState.superAgent.trust；装饰快照时合并） */
+  trust?: TrustLevel | null
+  /** WP-7 健康分（本地聚合评分；装饰快照时合并） */
+  health?: SuperRuleHealth | null
+  /** WP-13 岛侧陪伴设置（island-only；装饰快照时合并） */
+  island?: SuperRuleIslandSettings | null
+  /** WP-18：该规则有 claimed 轮与活跃前台会话同仓并行 */
+  busyWithForeground?: boolean
 }
 
 /** 暂停期间被跳过的事件（state.skipped）：恢复后可原样补跑，所以必须让用户看到丢了什么 */
@@ -922,10 +1010,246 @@ export interface SuperAgentSnapshot {
   skipped: SuperSkippedEvent[]
   /** 托管在别处的定时任务 */
   elsewhere: SuperElsewhere[]
-  /** 最近的真实事实流（SSE 增量，最多 12 条，按 seq 升序）——渲染层据此播放流动动画 */
+  /** 最近的真实事实流（SSE 增量，最多 12 条，按 seq 升序）——渲染层据此播放流动动画；知情同意卡（WP-3）用的规则元数据合并进 rules[] */
   facts: SuperFactPulse[]
+  /** WP-4 全局暂停（冻结）状态：非冻结期为 undefined */
+  freeze?: SuperFreeze
+  /** WP-4 系统警示（预算 missing 失效 / 重试风暴），带过期时间的临时横幅条目 */
+  warnings?: SuperSystemWarning[]
+  /** WP-12：无规则接住的事件（排错回路入口；最多 20 条） */
+  unrouted?: SuperUnroutedEvent[]
   updatedAt: number
 }
+
+// ===== WP-2 岛侧验证门：Agent 的 summary 是主张，岛在 run 生命周期两端抓 git 窗口并独立执行验证命令 =====
+
+/** 验证门配置（每规则，岛端持久化 saveState.superAgent.verifyConfigs） */
+export interface SuperVerifyConfig {
+  enabled: boolean
+  /** 退出码全 0 视为 pass；空数组 = 只做 git 证据不做命令验证 */
+  commands: string[]
+  /** 单条命令超时，默认 120000 */
+  timeoutMs?: number
+  /** M4：需求 ID 提取形态（岛侧打标用）；缺省 'LPTM-\d+'，非法/缺失由提取器回退默认，不抛错 */
+  requirementIdPattern?: string
+}
+
+/** 验证证据（三态）：skip=非 git/cwd 缺失/无任何验证手段；pass/fail 由命令退出码裁决 */
+export interface SuperVerifyResult {
+  state: 'pass' | 'fail' | 'skip'
+  /** skip 原因：cwd 非 git / cwd 不存在 / 无配置 */
+  reason?: string
+  commands?: { command: string; exitCode: number; ms: number; outputTail?: string }[]
+  git: {
+    used: boolean
+    /** claimed 时抓的 HEAD_A；非 git 为 null */
+    from?: string | null
+    to?: string | null
+    /** 结束时 worktree 未提交改动 */
+    worktree?: { files: number; added: number; removed: number; paths: { path: string; status: string }[] }
+    committed?: { files: number; added: number; removed: number }
+  }
+  /** 同 cwd 并行轮窗口重叠 / 跨轮会话等标注（证据卡上展示） */
+  notes?: string[]
+  /** M4：本轮 summary/工作卡文本里提取的需求 ID（岛侧只读打标；展示与「独立读回命令」核验对账用） */
+  requirementIds?: string[]
+  ms: number
+}
+
+// ===== WP-4 全局暂停（冻结）与预算熔断 =====
+
+/** 冻结状态：岛端遍历 pause 全部规则；恢复只回滚自己 pause 的清单，不动用户手动暂停的 */
+export interface SuperFreeze {
+  frozen: boolean
+  /** 冻结时被逐条 pause 的规则名（恢复时逐条 resume）**仅含冻结自己 pause 的清单** */
+  rules: string[]
+  since: number
+  source: 'manual' | 'budget'
+  reason?: string
+}
+
+export interface SuperBudget {
+  enabled: boolean
+  dailyTokens?: number
+  dailyCostUsd?: number
+  weekTokens?: number
+  weekCostUsd?: number
+  /** 只读：最近一次熔断记录（岛端记录，恢复后清空） */
+  tripped?: { at: number; kind: 'tokens' | 'cost'; window: 'today' | 'week'; value: number; rules: string[] }
+}
+
+/** 系统警示（带过期）：预算 missing 失效 / 重试风暴等临时横幅条目，由 freeze.ts 维护、随快照下发 */
+export interface SuperSystemWarning { id: string; tone: 'warn' | 'danger'; text: string; at: number; until: number }
+
+// ===== WP-12 事件发射 / WP-11 来源自由度 =====
+
+/** 无规则接住的事件（/v1/state 的 unrouted：events 表 routed=[] 的行）——岛端排错回路入口 */
+export interface SuperUnroutedEvent {
+  id: number
+  source: string
+  type: string
+  subject?: string | null
+  summary?: string | null
+  at?: number | null
+}
+
+/** 岛端只读路由模拟（emit 预演）：按本机 rules.json 的 source 相等 + type 匹配语义模拟派给谁 */
+export interface SuperEmitRoute {
+  /** 来源未登记在 rules.json 的 sources 里 */
+  unknownSource: boolean
+  /** matched 包含暂停项；只有 routed 会启动轮次。暂停信息来自最近快照而非联网预演。 */
+  matched: SuperRouteRule[]
+  paused: SuperRouteRule[]
+  routed: SuperRouteRule[]
+  /** 人话预演行（与上游 CLI emit --dry-run 的口径一致） */
+  lines: string[]
+}
+
+export interface SuperRouteRule { rule: string; to: string; cwd?: string }
+/** 只读状态/普通操作不携带明文。仅显式 superSourceKeyReveal 返回 key。 */
+export interface SuperSourceStatus {
+  ok: boolean
+  exists: boolean
+  tail?: string
+  hasAdapter?: boolean
+  endpoint?: string
+  simulated?: boolean
+  error?: string
+}
+
+/** secrets.env 中某来源的验签密钥状态（只露存在性与尾 4 位，R14） */
+export interface SuperSecretStatus {
+  ok: boolean
+  exists: boolean
+  tail?: string
+  /** 环境变量名（AGENT_AUTOLOOP_SECRET_<大写，-→_>） */
+  envName?: string
+  simulated?: boolean
+  error?: string
+}
+
+/** WP-16 链路向导草稿（userData/super/drafts.json 整文件存取） */
+export interface SuperChainDraft {
+  updatedAt: number
+  draft: Record<string, unknown> | null
+}
+
+// ===== M3：裁决日志 / 信任阶梯 / 健康分 / 事实黑匣子 / 陪伴 / 能力矩阵 / 领域包 =====
+
+/** WP-5 裁决日志记录（decisions.jsonl 逐行追加；明文但绝不进任何导出 bundle） */
+export interface SuperDecisionRecord {
+  at: number
+  provider: string
+  rule: string
+  lane?: string | null
+  cardId: number
+  /** trust 变更也进日志（WP-6：晋升/降级依据可溯源） */
+  action: 'answer' | 'resolve' | 'trust'
+  choice?: number
+  choiceText?: string
+  text?: string
+  /** §F.3 裁决通道：岛内拍板（IPC/MCP）缺省不带此字段；外部通道（飞书/CLI 链接等）拍板记 'external' */
+  channel?: string
+  /** §F.3/WP-15 通道身份（上游卡片行的 by：飞书 operator_id、'本人'、'链接'…）；仅外部拍板携带 */
+  by?: string
+  /** 卡片创建到裁决的毫秒数（注意力指标；createdAt 为 0 时缺省） */
+  latencyMs?: number
+}
+
+/** WP-6 信任阶梯（L0 影子 → L3 自动；存在 saveState.superAgent.trust） */
+export type TrustLevel = 'shadow' | 'suggest' | 'bounded' | 'auto'
+export interface SuperTrustEntry {
+  provider: string
+  rule: string
+  level: TrustLevel
+  since: number
+  /** 晋升/降级依据（进裁决日志 action:'trust'） */
+  reason: string
+}
+export interface SuperTrustPlan {
+  /** 影子 agent id（如 claude → claude-island-shadow，连字符；不存在则待创建） */
+  shadowAgentId: string
+  /** 应用本计划要改写的 rules.json 变更摘要（给人确认用） */
+  changes: string[]
+}
+
+/** WP-7 规则健康分（本地聚合评分；权重 v1.0 固定并公开） */
+export interface SuperRuleHealth {
+  grade: 'A' | 'B' | 'C' | 'D'
+  successRate14d: number
+  retryRate14d: number
+  askPerOutcome: number
+  costPerAccepted14d?: number
+  verifyPassRate?: number
+  daysSinceLastSuccess: number | null
+  /** 触发文案：装死/吵闹/烧钱/验证差 */
+  flags: string[]
+}
+
+/** WP-7 周粒度回顾（自然周 UTC 周一起桶；岛侧 rule-days 聚合，经 super-health.weekly 下发） */
+export interface SuperRuleWeek {
+  /** 周一的 ISO 日期（UTC） */
+  week: string
+  done: number
+  nothing: number
+  cancelled: number
+  accepted: number
+  rejected: number
+  cost: number
+}
+
+/** WP-15 夜间静默（岛侧设置，存 saveState.superAgent.nightQuiet；默认关）：静默窗内循环 ask 只进决策队列 */
+export interface SuperNightQuiet {
+  enabled: boolean
+  /** 开始时刻 'HH:MM'（本机时间），默认 22:00 */
+  from: string
+  /** 结束时刻 'HH:MM'（本机时间），默认 08:00；早于 from 即跨午夜 */
+  to: string
+}
+
+/** WP-8 黑匣子查询（内存环形 2000，仅岛在线期间） */
+export interface SuperFactQuery {
+  types?: string[]
+  rule?: string
+  limit?: number
+}
+
+/** WP-13 岛侧规则陪伴设置（island-only，不进 rules.json；存 saveState.superAgent.ruleSettings） */
+export interface SuperRuleIslandSettings {
+  /** 超过此时长且产物无更新 → 标注「疑似卡住」（不自动停，人决定） */
+  expectedMinutes?: number
+  /** 产物心跳：相对 cwd 的文件路径（如 results/*.mat 目录取最新 mtime），任一更新 = 在动 */
+  watchFiles?: string[]
+  /** WP-14：这条活需要哪些工具族（Agent 未配置 → 系统问题横幅） */
+  requiredTools?: string[]
+}
+
+/** WP-14 工具能力矩阵（best-effort 只读扫描 + 人工标注；岛永不代改 Agent 的 MCP 配置） */
+export interface SuperCapabilityMatrix {
+  agents: { id: string; label: string; note?: string; tools: { name: string; source: 'scan' | 'manual'; ok: boolean }[] }[]
+}
+
+/** WP-11 预设管理器：用户验证门预设（与 SuperDomainPack.verifyPresets 同形 + 双时间戳）。
+    形状与 main/super/user-presets-store.ts 导出的 UserVerifyPreset 一致；shared 不 import main，独立声明。 */
+export interface UserVerifyPreset {
+  id: string
+  label: string
+  commands: string[]
+  updatedAt: number
+  createdAt: number
+}
+
+/** WP-19 领域包 = 预设的数据化（代码零硬编码领域知识；第三方包同一 JSON 形状） */
+export interface SuperDomainPack {
+  id: string
+  label: string
+  version: 1
+  verifyPresets: { id: string; label: string; commands: string[] }[]
+  chainTemplates: { id: string; label: string; desc?: string; rule: AutoloopRuleDef; verify?: SuperVerifyConfig; source?: { id: string; def: AutoloopSourceDef } }[]
+  emitters?: { id: string; label: string; language: 'matlab' | 'python' | 'powershell' | 'curl'; snippet: string }[]
+  companions?: { id: string; label: string; expectedMinutes?: number; watchFiles?: string[] }[]
+}
+
 
 // ===== Autoloop 规则文件（可视化编排读写的对象；上游用严格 JSON.parse，写前须 check 校验） =====
 
@@ -1051,15 +1375,40 @@ export interface SuperActionResult {
   message?: string
 }
 
+/** WP-18 循环拉起会话的审批提醒档（保守默认 normal）。安全第一：只做静默，绝不自动放行——决定权仍完全在人 */
+export type LoopApprovalMode = 'normal' | 'quiet'
+
+/** §F.6 记忆回写节奏（保守默认 off）：只提醒、绝不自动跑 LLM——提炼永远由人手动发起 */
+export type SuperMemoryCadence = 'off' | 'per20' | 'weekly'
+
 /** Super-Agent 板块连接配置（随 save-state 持久化，密钥落 DPAPI 加密的 config.json） */
 export interface SuperAgentSettings {
   enabled: boolean
-  /** 中台地址；空 = 从本机 ~/.agent-autoloop/config.json 自动发现 */
+  /** 中台地址；空 = 从本机 ~/.agent-autoloop 自动发现 */
   url: string
-  /** 本人（owner）密钥；为空则只读兜底、无法拍板 */
+  /** 本人（owner）密钥；为 state 空则只读兜底、无法拍板 */
   ownerKey: string
   /** 轮询间隔（秒，5–120） */
   pollMs: number
+  /** WP-2 验证门开/关与命令清单，每规则一份（岛端持久化，终态时岛侧独立裁判） */
+  verifyConfigs?: Record<string, SuperVerifyConfig>
+  /** WP-4 预算熔断：cost 阈值仅在 missingCost===0 时硬熔断；missing>0 按窗口另一指标或横幅明示 */
+  budget?: SuperBudget
+  /** WP-4 冻结状态持久化（重启后与 /v1/state pauses 对账：pause reason 写 island-freeze） */
+  freeze?: SuperFreeze
+  /** Profile 的非凭据元数据；导入 Profile 时 trust 一律重置 L1（suggest）。 */
+  trust?: Record<string, TrustLevel>
+  ruleSettings?: Record<string, SuperRuleIslandSettings>
+  /** WP-15 夜间静默（默认关）：静默窗内循环 ask 卡照常入队，但不响铃不弹岛；出窗时出「昨夜战报」 */
+  nightQuiet?: SuperNightQuiet
+  /** WP-18 循环审批静默档（默认 normal）：quiet 下带 loopRun 的前台会话审批/计划卡不响铃不弹岛不 urgent，但仍进决策队列等人拍板 */
+  loopApproval?: LoopApprovalMode
+  /** §F.6 记忆回写节奏（默认 off）：per20=每积累 20 条新裁决提醒一次可提炼；weekly=每周一首次快照对 ≥5 条未提炼裁决的规则提醒一次（提醒后发生过记忆写入的不再打扰）。只发横幅提醒，绝不自动跑 LLM */
+  memoryCadence?: SuperMemoryCadence
+  /** @deprecated 仅兼容旧调用方类型。load/save-state 均剔除此字段，明文不得经过组件树或 Profile。 */
+  sourceKeys?: Record<string, string>
+  /** WP-10 多提供方聚合：本机 autoloop 之外的「其他循环运行时」（id 唯一且不得为 autoloop、url 必填、上限 8，见 shared/super-provider-plan）。能力面=监控快照+拍板+规则 pause/resume/run；验证门/冻结/预算仅本机中台 */
+  providers?: Array<{ id: string; label: string; url: string; key: string; pollMs: number }>
 }
 
 /** preload 通过 contextBridge 暴露给渲染进程的 API */
@@ -1368,6 +1717,76 @@ export interface IslandBridgeApi {
   superRulesSave: (json: string) => Promise<SuperRulesResult>
   /** 新建一份最小规则模板（拒绝覆盖已存在的文件） */
   superRulesCreate: () => Promise<SuperRulesResult>
+  // ===== WP-2 验证门 / WP-4 冻结与预算（主进程持有运行时权威，持久化仍走渲染层 saveState）=====
+  /** 读一条规则的验证门配置（未配置时返回 {enabled:false, commands:[]}） */
+  superVerifyGet: (rule: string) => Promise<SuperVerifyConfig>
+  /** 写一条规则的验证门配置（主进程缓存即时生效 + super-settings 推送同步渲染层持久化） */
+  superVerifySet: (rule: string, cfg: SuperVerifyConfig) => Promise<{ ok: boolean; error?: string }>
+  /** 读某一轮的验证证据（近况历史行点击查看） */
+  superEvidence: (provider: string, runId: number) => Promise<{ ok: boolean; evidence?: SuperVerifyResult; error?: string }>
+  /** 读冻结状态（快照 snap.freeze 已带；这里兜底手动刷新用） */
+  superFreeze: () => Promise<SuperFreeze | null>
+  /** 冻结（逐条 pause 未暂停规则）/ 解冻（只 resume 冻结自己 pause 的清单） */
+  superFreezeSet: (frozen: boolean, reason?: string) => Promise<{ ok: boolean; error?: string }>
+  /** 读预算配置（含只读的 tripped 熔断记录） */
+  superBudgetGet: () => Promise<SuperBudget>
+  superBudgetSet: (b: SuperBudget) => Promise<{ ok: boolean }>
+  /** super-settings 推送：主进程改了 verifyConfigs/budget/freeze 时同步渲染层（渲染层 saveState 持久化） */
+  /** super-settings 推送：主进程改了岛侧设置时同步渲染层（渲染层 saveState 持久化） */
+  onSuperSettings: (cb: (s: { verifyConfigs?: Record<string, SuperVerifyConfig>; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; budget?: SuperBudget; freeze?: SuperFreeze | null; tripped?: SuperBudget['tripped'] }) => void) => () => void
+  // ===== WP-11/12 来源自由度：secrets.env 验签密钥、事件发射、链路草稿 =====
+  /** 读来源的 secrets.env 验签密钥状态（存在性 + 尾 4 位；改后需重启中台才生效） */
+  superSecretsStatus: (source: string) => Promise<SuperSecretStatus>
+  /** 写验签密钥：key 缺省 = 岛生成随机；按行 splice 保留其余行 */
+  superSecretsSet: (source: string, key?: string, confirmed?: boolean) => Promise<SuperSecretStatus>
+  superSourceKeyStatus: (source: string) => Promise<SuperSourceStatus>
+  /** 生成/轮换并立即写独立 DPAPI 库；不在此响应中返回凭据。 */
+  superSourceKeyNew: (source: string, confirmed?: boolean) => Promise<SuperSourceStatus>
+  /** 仅显式确认显示明文后调用；UI 在关闭、切换来源或超时后清除。 */
+  superSourceKeyReveal: (source: string, confirmed?: boolean) => Promise<SuperSourceStatus & { key?: string }>
+  /** 离线预演；提供 draft 时不读 rules.json，也绝不把草稿用于真实动作。 */
+  superEmitPreview: (source: string, type: string, subject?: string, draft?: AutoloopRules) => Promise<{ ok: boolean; route?: SuperEmitRoute; error?: string; simulated?: boolean }>
+  /** 仅在用户确认后，向本机绑定地址 POST JSON；密钥不进 argv 或响应。 */
+  superEmitTest: (source: string, type: string, subject?: string, confirmed?: boolean) => Promise<{ ok: boolean; lines?: string[]; error?: string; simulated?: boolean }>
+  /** 链路向导草稿：读 / 写整文件（userData/super/drafts.json） */
+  superDraftGet: () => Promise<SuperChainDraft>
+  superDraftSet: (draft: Record<string, unknown> | null) => Promise<{ ok: boolean; error?: string }>
+  // ===== M3：裁决日志 / 信任阶梯 / 健康分 / 黑匣子 / 陪伴 / 能力矩阵 / 领域包 =====
+  /** WP-5 裁决日志分页读（rule 缺省=全部规则） */
+  superDecisions: (rule: string | undefined, limit?: number) => Promise<{ ok: boolean; items?: SuperDecisionRecord[]; error?: string }>
+  /** WP-5 技能回写：写入 userData/super/memory/<rule>.md（context 资料文件，不是 skill 指令位） */
+  superMemoryWrite: (rule: string, md: string) => Promise<{ ok: boolean; path?: string; error?: string }>
+  /** §F.6 记忆导出/共享：读单条记忆 md（无文件返回空串；内容来自记忆文件，绝不涉及 decisions.jsonl） */
+  superMemoryRead: (rule: string) => Promise<{ ok: boolean; md?: string; error?: string }>
+  /** §F.6 记忆导出全部：列出记忆目录里全部规则与其 md */
+  superMemoryList: () => Promise<{ ok: boolean; items?: { rule: string; md: string }[]; error?: string }>
+  /** WP-6 读信任条目（无记录返回 null） */
+  superTrustGet: (rule: string) => Promise<SuperTrustEntry | null>
+  /** WP-6 变更信任：影子改写 rules.json 需 opts.confirmed（官方 check + 备份 + 原子替换） */
+  superTrustSet: (provider: string, rule: string, level: TrustLevel, opts?: { confirmed?: boolean; reason?: string }) => Promise<{ ok: boolean; plan?: SuperTrustPlan; entry?: SuperTrustEntry; error?: string }>
+  /** WP-7 全规则健康分（本地聚合）+ 周回顾（weekly 与 items 同序按规则聚合） */
+  superHealth: () => Promise<{ ok: boolean; items?: { rule: string; health: SuperRuleHealth }[]; weekly?: { rule: string; weeks: SuperRuleWeek[] }[] }>
+  /** WP-8 黑匣子过滤查询（内存环形 2000） */
+  superFacts: (q: SuperFactQuery) => Promise<{ ok: boolean; items?: SuperFactPulse[] }>
+  /** WP-13 陪伴设置读写（island-only） */
+  superRuleIslandGet: (rule: string) => Promise<SuperRuleIslandSettings>
+  superRuleIslandSet: (rule: string, s: SuperRuleIslandSettings) => Promise<{ ok: boolean; error?: string }>
+  /** WP-14 工具能力矩阵（只读扫描 + saveState 人工标注合并） */
+  superCapabilities: () => Promise<{ ok: boolean; matrix?: SuperCapabilityMatrix }>
+  superCapabilityAnnotate: (agent: string, tool: string, ok: boolean) => Promise<{ ok: boolean; error?: string }>
+  /** WP-19 领域包注册表（内置 resources/domain-packs + userData/domains；disabled 由岛端持久化） */
+  superDomainPacks: () => Promise<{ ok: boolean; packs?: SuperDomainPack[]; error?: string }>
+  superDomainPackSet: (id: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>
+  // ===== WP-11 预设管理器：用户验证门预设（userData/super/user-presets.json，上限 100 条，list 按 updatedAt 倒序）=====
+  superUserPresets: () => Promise<{ ok: boolean; presets?: UserVerifyPreset[] }>
+  superUserPresetAdd: (label: string, commands: string[]) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>
+  superUserPresetRename: (id: string, label: string) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>
+  superUserPresetRemove: (id: string) => Promise<{ ok: boolean; error?: string }>
+  /** 提示词资产层：全量加载/保存（独立 store userData/prompts.json，DPAPI 加密） */
+  promptsLoad: () => Promise<PromptLibrary | null>
+  promptsSave: (library: PromptLibrary) => void
+  /** Alt+P 全局面板：主进程 → 渲染层展开提示词分区 */
+  onPromptPanelToggle: (handler: () => void) => () => void
   // 配置持久化
   loadState: () => Promise<Record<string, unknown> | null>
   saveState: (state: Record<string, unknown>) => void

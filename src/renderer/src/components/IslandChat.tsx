@@ -5,10 +5,10 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUp, ArrowUpRight, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Library, ListTree, MoreHorizontal, Paperclip, Pin, Quote, RefreshCw, Scale, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bookmark, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pin, Quote, RefreshCw, Scale, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
 import type { AnswerAnalysis, AnswerAnalysisAction, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
-import { Markdown, Collapsible } from './Markdown'
-import { blocksToText, conversationContextStats } from '../logic/chat'
+import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
+import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
 import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
 import { readAttachment, downscaleDataUrl, selectLocalFiles } from '../logic/files'
 import { island } from '../bridge'
@@ -25,6 +25,7 @@ const methodGroupIcon = (group: AnswerMethodGroup | AnalysisMethodGroup): typeof
   if (group === 'reasoning') return Brain
   if (group === 'decision') return Scale
   if (group === 'innovation') return Sparkles
+  if (group === 'library') return Library
   if (group === 'evidence') return Database
   if (group === 'risk') return ShieldCheck
   return Wrench
@@ -112,13 +113,9 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
           {live.status}
         </div>
       )}
-      {live.think && <ThinkBlock text={live.think} live collapsed={thinkCollapsed} />}
+      {live.think && <AnswerProse><ThinkBlock text={live.think} live collapsed={thinkCollapsed} /></AnswerProse>}
       {live.steps.length > 0 && <StepsTimeline steps={live.steps} />}
-      {live.text && (
-        <div style={{ color: ink(1) }}>
-          <Markdown text={live.text} />
-        </div>
-      )}
+      {live.text && <AnswerProse><Markdown text={live.text} /></AnswerProse>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ display: 'inline-block', width: 7, height: 12, borderRadius: 2, background: sem.run, animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
         <span style={{ ...text.faint(), fontSize: 9 }}>{live.engine === 'claude' ? 'Claude Code' : 'Codex'} 执行中 · 需审批的操作会弹到 Agents 分区</span>
@@ -136,12 +133,14 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
 }
 
 /** AI 回答正文：思考过程（可折叠）+ h/p/ul/code/note 富文本块。主气泡与就地追问子线程共用。 */
-function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element {
-  const thinkText = (blocks || []).filter((b) => b.t === 'think').map((b) => b.text || '').filter(Boolean).join('\n\n')
+function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element | null {
+  const body = useMemo(() => answerBlocks(blocks || []), [blocks])
+  if (!body.length) return null
+  const thinkText = body.filter((b) => b.t === 'think').map((b) => b.text || '').filter(Boolean).join('\n\n')
   return (
-    <>
+    <AnswerProse>
       {thinkText && <ThinkBlock text={thinkText} />}
-      {(blocks || []).filter((b) => b.t !== 'think').map((b, bi) => {
+      {body.filter((b) => b.t !== 'think').map((b, bi) => {
         if (b.t === 'steps')
           return (
             <div key={bi} style={{ opacity: 0.85 }}>
@@ -154,33 +153,13 @@ function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element {
               </Collapsible>
             </div>
           )
-        if (b.t === 'h') return <div key={bi} style={{ ...text.subtitle(), fontSize: FS.body, fontWeight: 700 }}>{b.text}</div>
-        if (b.t === 'p')
-          return (
-            <div key={bi} style={{ color: ink(1) }}>
-              <Markdown text={b.text || ''} />
-            </div>
-          )
-        if (b.t === 'ul')
-          return (
-            <div key={bi} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {(b.items || []).map((li, li2) => (
-                <div key={li2} style={{ display: 'flex', gap: 7, alignItems: 'flex-start' }}>
-                  <div style={{ color: accentText(), fontSize: FS.small, lineHeight: 1.5 }}>•</div>
-                  <div style={{ color: ink(1), fontSize: FS.small, lineHeight: 1.5 }}>{li}</div>
-                </div>
-              ))}
-            </div>
-          )
-        if (b.t === 'code')
-          return (
-            <div key={bi} style={{ ...surface.inset(), ...text.mono(FS.small), color: accentText(0.86), padding: '8px 10px', overflowX: 'auto', whiteSpace: 'pre' }}>
-              {b.text}
-            </div>
-          )
-        return <div key={bi} style={{ color: ink(3), fontSize: FS.small, fontStyle: 'italic' }}>{b.text}</div>
+        if (b.t === 'h') return <h2 key={bi}><Inline text={b.text || ''} /></h2>
+        if (b.t === 'p') return <Markdown key={bi} text={b.text || ''} />
+        if (b.t === 'ul') return <ul key={bi}>{b.items?.map((item, j) => <li key={j}><Inline text={item} /></li>)}</ul>
+        if (b.t === 'code') return <CodeBlock key={bi} code={b.text || ''} />
+        return <aside key={bi} className="ask-note" aria-label="提示"><Info size={15} aria-hidden /><div><Inline text={b.text || ''} /></div></aside>
       })}
-    </>
+    </AnswerProse>
   )
 }
 
@@ -377,11 +356,14 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
 
   const contextStats = useMemo(() => conversationContextStats(p.messages, p.memory || ''), [p.messages, p.memory])
   const lastQuestion = useMemo(() => [...p.messages].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text?.trim() || '', [p.messages])
-  const selectedAnswerMethod = useMemo(() => answerMethodById(p.answerMethodId), [p.answerMethodId])
-  const answerMethodRecommendations = useMemo(() => recommendAnswerMethods(composer.text || lastQuestion), [composer.text, lastQuestion])
+  // 回答方法目录（读库，spec §F.5.4）：App 层从提示词库 kind='method' 条目摄取；缺省回退出厂目录
+  const answerMethods = useMemo(() => p.answerMethods ?? ANSWER_METHODS, [p.answerMethods])
+  const selectedAnswerMethod = useMemo(() => answerMethodById(p.answerMethodId, answerMethods), [p.answerMethodId, answerMethods])
+  const answerMethodRecommendations = useMemo(() => recommendAnswerMethods(composer.text || lastQuestion, 3, answerMethods), [composer.text, lastQuestion, answerMethods])
+  const hasLibraryMethods = useMemo(() => answerMethods.some((method) => method.group === 'library'), [answerMethods])
   const visibleAnswerMethods = useMemo(
-    () => answerMethodGroup === 'recommended' ? answerMethodRecommendations : ANSWER_METHODS.filter((method) => method.group === answerMethodGroup),
-    [answerMethodGroup, answerMethodRecommendations]
+    () => answerMethodGroup === 'recommended' ? answerMethodRecommendations : answerMethods.filter((method) => method.group === answerMethodGroup),
+    [answerMethodGroup, answerMethodRecommendations, answerMethods]
   )
   const orderedBranches = useMemo(() => {
     const branches = p.branch?.branches || []
@@ -786,7 +768,11 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                       {p.onFork && <Button variant="ghost" sm disabled={p.busy} onClick={() => { setPendingForkIdx(mi); setMessageMenuIdx(null) }}><GitFork size={11} />从这里建分支</Button>}
                       <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>沉淀与复用</span>
                       {p.onSaveKnowledge && <Button variant="ghost" sm disabled={knowledgeBusy} onClick={() => { void saveKnowledge('message', mi); setMessageMenuIdx(null) }}><Library size={11} />保存到知识库</Button>}
-                      <Button variant="ghost" sm onClick={() => { copyText(blocksToText(m.blocks || [])); flash('回答已复制'); setMessageMenuIdx(null) }}><Copy size={11} />复制回答</Button>
+                      {/* 存为提示词：门控——仅 assistant 最终回复气泡（非 typing/live）且正文非空；走 saveAskReplyPrompt 同语义 */}
+                      {p.onSaveAsPrompt && !m.typing && !m.live && blocksToText(m.blocks || []).trim() && (
+                        <Button variant="ghost" sm onClick={() => { p.onSaveAsPrompt?.(blocksToText(m.blocks || [])); setMessageMenuIdx(null) }}><Bookmark size={11} />存为提示词</Button>
+                      )}
+                      <Button variant="ghost" sm onClick={() => { copyText(blocksToText(m.blocks || [])); setMessageMenuIdx(null) }}><Copy size={11} />复制回答</Button>
                     </motion.div>
                   )}
                   {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
@@ -946,6 +932,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 <div className="ai-scroll" style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 1 }}>
                   <Chip active={answerMethodGroup === 'recommended'} onClick={() => setAnswerMethodGroup('recommended')} style={{ flex: 'none' }}><Sparkles size={9} />智能推荐</Chip>
                   {ANSWER_METHOD_GROUPS.map((group) => <Chip key={group.id} active={answerMethodGroup === group.id} onClick={() => setAnswerMethodGroup(group.id)} style={{ flex: 'none' }}>{group.label}</Chip>)}
+                  {hasLibraryMethods && <Chip active={answerMethodGroup === 'library'} onClick={() => setAnswerMethodGroup('library')} style={{ flex: 'none' }}><Library size={9} />提示词库</Chip>}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(250px, 100%), 1fr))', gap: 5 }}>
                   {visibleAnswerMethods.map((method) => {

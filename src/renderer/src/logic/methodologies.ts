@@ -1,6 +1,8 @@
+import type { Prompt, PromptGroup, PromptLibrary } from '../../../shared/protocol'
 import type { AnswerAnalysisAction, AnswerMethodId } from '../types'
 
-export type AnswerMethodGroup = 'structure' | 'reasoning' | 'decision' | 'innovation' | 'execution'
+// 'library' 是选择器 UI 的扩展分组：仅用于装用户自建（不在出厂目录里）的方法条目，出厂目录分组不含它
+export type AnswerMethodGroup = 'structure' | 'reasoning' | 'decision' | 'innovation' | 'execution' | 'library'
 export type AnalysisMethodGroup = 'evidence' | 'reasoning' | 'risk' | 'decision' | 'execution'
 
 export interface AnswerMethodDefinition {
@@ -300,12 +302,12 @@ function keywordScore(text: string, keywords: string[]): number {
   return keywords.reduce((score, keyword) => score + (normalized.includes(keyword.toLowerCase()) ? 5 : 0), 0)
 }
 
-export function answerMethodById(id?: AnswerMethodId): AnswerMethodDefinition | undefined {
-  return id ? ANSWER_METHODS.find((method) => method.id === id) : undefined
+export function answerMethodById(id?: AnswerMethodId, methods: AnswerMethodDefinition[] = ANSWER_METHODS): AnswerMethodDefinition | undefined {
+  return id ? methods.find((method) => method.id === id) : undefined
 }
 
-export function answerMethodInstruction(id?: AnswerMethodId): string {
-  const method = answerMethodById(id)
+export function answerMethodInstruction(id?: AnswerMethodId, methods: AnswerMethodDefinition[] = ANSWER_METHODS): string {
+  const method = answerMethodById(id, methods)
   return method ? `本轮回答方法（仅本轮生效）：${method.label} / ${method.framework}\n${method.prompt}` : ''
 }
 
@@ -313,13 +315,68 @@ export function analysisMethodById(id: Exclude<AnswerAnalysisAction, 'council'>)
   return ANALYSIS_METHODS.find((method) => method.id === id) || ANALYSIS_METHODS[0]
 }
 
-export function recommendAnswerMethods(question: string, limit = 3): AnswerMethodDefinition[] {
+export function recommendAnswerMethods(question: string, limit = 3, methods: AnswerMethodDefinition[] = ANSWER_METHODS): AnswerMethodDefinition[] {
   const fallback: Partial<Record<AnswerMethodId, number>> = { pyramid: 3, 'first-principles': 2, 'rfc-adr': 1 }
-  return [...ANSWER_METHODS]
+  return [...methods]
     .map((method) => ({ method, score: keywordScore(question, method.keywords) + (fallback[method.id] || 0) }))
-    .sort((a, b) => b.score - a.score || ANSWER_METHODS.indexOf(a.method) - ANSWER_METHODS.indexOf(b.method))
+    .sort((a, b) => b.score - a.score || methods.indexOf(a.method) - methods.indexOf(b.method))
     .slice(0, Math.max(1, limit))
     .map(({ method }) => method)
+}
+
+// ===== P13 方法目录数据化（§F.5.4 / R11）：目录 → 库条目，与选择器读库同源 =====
+// 本文件被 raw-node 测试直载（test-methodologies / test-prompt-library），保持顶层零运行时 import。
+
+/** 方法条目所在分组的稳定 id（promptSeed 的种子分组表与 workbench 分组都引用同一字面量） */
+export const METHOD_SEED_GROUP_ID = 'seed-g-methods'
+
+export const METHOD_SEED_GROUP: PromptGroup = { id: METHOD_SEED_GROUP_ID, name: '回答方法（收编）', parentId: null, order: 2 }
+
+/** methodologies 的回答方法映射为 kind='method' 条目（id 与 AnswerMethodId 一致，R11） */
+export function methodSeedsFromCatalog(): Prompt[] {
+  return ANSWER_METHODS.map((m, i) => ({
+    id: m.id, title: m.label, body: m.prompt, groupId: METHOD_SEED_GROUP_ID, order: i,
+    kind: 'method' as const, layer: 'tactic' as const, tags: m.keywords.slice(0, 3),
+    summary: m.description, useCount: 0, createdAt: 0, updatedAt: 0, source: { kind: 'seed' as const }
+  }))
+}
+
+/**
+ * 升级补种：P5 时代建库的老用户（seedAt 已置、只有 snippet 种子）升级后补入方法目录，
+ * 否则问答选择器读库会拿到空目录。仅当库里一个方法条目都没有时才补（含回收站里的——
+ * 用户全部删掉/扔回收站即视为不要，不再反复塞回）；已有任一方法条目则原样返回 null。
+ */
+export function ensureMethodSeeds(lib: PromptLibrary): PromptLibrary | null {
+  if (lib.prompts.some((p) => p.kind === 'method')) return null
+  const now = Date.now()
+  const methods = methodSeedsFromCatalog().map((p, i) => ({ ...p, order: lib.prompts.length + i, createdAt: now, updatedAt: now }))
+  const groups = lib.groups.some((g) => g.id === METHOD_SEED_GROUP_ID) ? lib.groups : [...lib.groups, METHOD_SEED_GROUP]
+  return { ...lib, groups, prompts: [...lib.prompts, ...methods], updatedAt: now }
+}
+
+/**
+ * 问答方法选择器读库（spec §F.5.4 / R11）：把提示词库 kind='method' 条目摄取为方法目录。
+ * - 标题/正文/摘要一律以库为准（在 workbench 里改标题、润色方法正文都直接生效，改标题不破坏 id）；
+ * - 分组/框架/产出/关键词等静态元数据沿用出厂目录（按 id 匹配）；自建条目归 'library' 组；
+ * - 库里没有任何方法条目（含全部被删）时回退出厂目录，选择器永不空转。
+ */
+export function answerMethodsFromLibrary(lib?: PromptLibrary | null): AnswerMethodDefinition[] {
+  const entries = (lib?.prompts || []).filter((p) => p.kind === 'method' && !p.trashed)
+  if (!entries.length) return ANSWER_METHODS
+  const catalog = new Map(ANSWER_METHODS.map((m) => [m.id, m]))
+  return entries.map((p) => {
+    const base = catalog.get(p.id)
+    return {
+      id: p.id,
+      group: base?.group ?? 'library',
+      label: p.title || base?.label || p.id,
+      framework: base?.framework || '',
+      description: p.summary || base?.description || '',
+      outcome: base?.outcome || '',
+      prompt: p.body || base?.prompt || '',
+      keywords: base?.keywords ?? p.tags
+    }
+  })
 }
 
 export function recommendAnalysisMethods(question: string, answer: string, limit = 4): AnalysisMethodDefinition[] {

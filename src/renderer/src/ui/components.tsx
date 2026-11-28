@@ -41,7 +41,7 @@ export function Button(props: {
   return (
     <motion.button
       {...(disabled ? {} : pressable)}
-      className={variant === 'primary' ? 'ui-shine' : undefined}
+      className={variant === 'primary' && !disabled ? 'ui-shine' : undefined}
       title={title}
       disabled={disabled}
       onClick={onClick}
@@ -53,15 +53,14 @@ export function Button(props: {
         padding: sm ? '5px 11px' : '7.5px 14px',
         borderRadius: R.md,
         border: variant === 'primary' ? 'none' : `0.5px solid ${variant === 'ghost' ? hairline(0.06) : 'transparent'}`,
-        background: bg[variant],
-        color: fg[variant],
+        background: disabled ? fill(2) : bg[variant],
+        color: disabled ? ink(2) : fg[variant],
         fontSize: sm ? FS.small : FS.body,
         fontWeight: 600,
         letterSpacing: '-0.006em',
         fontFamily: 'inherit',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: disabled ? 0.45 : 1,
-        boxShadow: variant === 'primary' ? `0 3px 12px -6px ${accent(0.7, 0.36)}, inset 0 0.5px 0 rgba(255,255,255,0.22)` : 'none',
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        boxShadow: !disabled && variant === 'primary' ? `0 3px 12px -6px ${accent(0.7, 0.36)}, inset 0 0.5px 0 rgba(255,255,255,0.22)` : 'none',
         whiteSpace: 'nowrap',
         ...style,
       }}

@@ -27,3 +27,11 @@ screenshots/_*
 /agentic-island-ui.png
 /external-dialog-review*.png
 .research/
+.zcode/
+screenshots/pass2-*/
+screenshots/*-100/
+screenshots/*-150/
+screenshots/overlay-check/
+screenshots/probe-prompts*.png
+screenshots/*-v071.png
+screenshots/probe-prompts.png

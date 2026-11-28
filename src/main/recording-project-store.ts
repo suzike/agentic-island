@@ -37,10 +37,24 @@ function normalizeCursorTrack(input: unknown, durationMs: number): RecordingCurs
 export class RecordingProjectStore {
   private readonly root: string
   private projects = new Map<string, RecordingProjectDocument>()
+  // 冷启动后台化：initialize 的磁盘扫描改为 fire-and-forget 后，就绪前的调用由这扇门兜住
+  private readyPromise: Promise<void> | null = null
 
   constructor(root: string) { this.root = root }
 
   private projectPath(id: string): string { return join(this.root, `${id}.json`) }
+
+  /** 就绪门：扫描进行中写操作排队——否则编辑旧工程会在项目表为空时被当成新建（丢掉原 id/createdAt） */
+  private gate(): Promise<void> { return this.readyPromise ?? Promise.resolve() }
+
+  /** 供 IPC 读路径等待扫描完成（未就绪时 list/load 短暂返回空表/miss） */
+  whenReady(): Promise<void> { return this.gate() }
+
+  /** 幂等：重复调用返回同一份扫描 promise（index.ts 后台化调用 + 测试显式 await 共用） */
+  initialize(): Promise<void> {
+    if (!this.readyPromise) this.readyPromise = this.scanRoot()
+    return this.readyPromise
+  }
 
   private async persist(project: RecordingProjectDocument): Promise<void> {
     const body = JSON.stringify(project, null, 2)
@@ -51,7 +65,8 @@ export class RecordingProjectStore {
     await rename(temporary, target)
   }
 
-  async initialize(): Promise<void> {
+  /** 磁盘扫描：把既有工程装进内存，并给旧版本工程补默认字段 */
+  private async scanRoot(): Promise<void> {
     await mkdir(this.root, { recursive: true })
     const files = await readdir(this.root).catch(() => [])
     for (const file of files.filter((name) => name.startsWith('project-') && name.endsWith('.json'))) {
@@ -70,6 +85,7 @@ export class RecordingProjectStore {
   }
 
   async save(input: RecordingProjectSaveInput): Promise<RecordingProjectDocument> {
+    await this.gate()
     const sessionId = safeText(input.sessionId, 160)
     if (!sessionId) throw new Error('录屏工程缺少素材会话')
     const previous = input.id ? this.projects.get(input.id) : undefined
@@ -157,12 +173,14 @@ export class RecordingProjectStore {
   }
 
   async duplicate(id: string): Promise<RecordingProjectDocument> {
+    await this.gate()
     const source = this.projects.get(id)
     if (!source) throw new Error('录屏工程不存在')
     return this.save({ ...structuredClone(source), id: undefined, name: `${source.name} 副本` })
   }
 
   async delete(id: string): Promise<void> {
+    await this.gate()
     // id 用于拼文件路径，只允许删除已登记在册的工程，防路径穿越
     if (!this.projects.has(id)) return
     await Promise.all([rm(this.projectPath(id), { force: true }), rm(`${this.projectPath(id)}.tmp`, { force: true })])
@@ -170,6 +188,7 @@ export class RecordingProjectStore {
   }
 
   async deleteBySession(sessionId: string): Promise<void> {
+    await this.gate()
     const ids = [...this.projects.values()].filter((project) => project.sessionId === sessionId).map((project) => project.id)
     await Promise.all(ids.map((id) => this.delete(id)))
   }

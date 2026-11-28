@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import type { AgentCliEvent, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState } from '../../shared/protocol'
+import type { AgentCliEvent, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
 import type { VerificationRules } from '../../shared/verification'
+import { loopApprovalSilent } from '../../shared/super-loop-approval'
 import type { AcceptanceGate, AcceptanceRecord, ActivityEntry, AgentLive, AgentVM, AnswerAnalysisAction, AnswerMethodId, AskBranchMeta, AskSession, AutomationRule, Block, ChatMessage, ChatProps, ClipItem, Composer, FeedItem, FeedSource, NewsWatch, QuickPrompt, QuoteRef, StickyNote, TodoItem, WorkArtifact, WorkbenchProject, WorkflowRun } from './types'
 import type { BarConfig } from './types'
 import { emptyComposer, DEFAULT_BAR_CONFIG } from './types'
@@ -25,8 +26,8 @@ import { riskOf } from './logic/risk'
 import { playSound, DEFAULT_SOUND_MAP, type SoundMap } from './logic/sounds'
 import { PROVIDERS, loadProviderSettings, migrateEmbeddingSettings, migrateProviderSettings, patchProviderDraft, providerConfigEquals, providerIsKeyless, providerModelChoices, saveProviderSettings, switchProviderSettings } from './logic/providers'
 import { automationDue, automationDayKey, disappearedAgents, meetingTriggerDue, normalizeAutomationRules, withFiredKey } from './logic/automation'
-import { branchMergePrompt, buildAgentContextPrompt, buildQuotedPrompt, compactChatMessages, conversationBusy, conversationTitle, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, systemFor, upsertAnswerAnalysis } from './logic/chat'
-import { ADVANCE_PROMPTS, analysisMethodById, answerMethodById, answerMethodInstruction } from './logic/methodologies'
+import { blocksToText, branchMergePrompt, buildAgentContextPrompt, buildQuotedPrompt, compactChatMessages, conversationBusy, conversationTitle, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, systemFor, upsertAnswerAnalysis } from './logic/chat'
+import { ADVANCE_PROMPTS, analysisMethodById, answerMethodById, answerMethodInstruction, answerMethodsFromLibrary, ensureMethodSeeds, methodSeedsFromCatalog } from './logic/methodologies'
 import { applyThemeAny, makeCustomTheme, normalizeThemeTokens, THEMES, type ThemeDef } from './logic/themes'
 import { ThemeDesigner, type Tokens } from './components/ThemeDesigner'
 import { CalcSheet } from './components/CalcSheet'
@@ -41,12 +42,18 @@ import { archiveFromAgent, compactAcceptance, declaredVerifications, mergeFollow
 import { AskTab } from './components/AskTab'
 import { TodoTab } from './components/TodoTab'
 import { NotesTab } from './components/NotesTab'
+import { PromptsTab } from './components/PromptsTab'
+import { applySeedIfEmpty } from './logic/promptSeed'
+import { isPromptCandidate, tidyPromptText, detectSecrets } from './logic/promptTidy'
 import { NewsTab } from './components/NewsTab'
 import { ReviewTab } from './components/ReviewTab'
 import { ReposTab } from './components/ReposTab'
 import { TerminalTab } from './components/TerminalTab'
 import { SuperTab } from './components/SuperTab'
-import { SuperConfigStudio } from './components/SuperConfigStudio'
+import { DecisionQueueBar } from './components/DecisionQueueBar'
+import { buildDecisionQueue, queueBacklogHint, type DecisionQueueItem } from './logic/decisionQueue'
+import { SuperConfigStudio, type StudioNav } from './components/SuperConfigStudio'
+import type { ChainSeed } from './logic/chainComposer'
 import { AmbientBar, type BarMedia } from './components/AmbientBar'
 import { SettingsTab, type LlmState, type SettingsFlags } from './components/SettingsTab'
 import { ShortcutsTab } from './components/ShortcutsTab'
@@ -61,12 +68,13 @@ import { ArrowUpRight, BellOff, Camera, Check, ChevronDown, Download, Expand, Ma
 import { accentText, accent, fill, gradient, hairline, ink, semBg } from './ui/tokens'
 import { Ico } from './ui/icons'
 
-type Tab = 'agents' | 'accept' | 'ask' | 'shortcuts' | 'todos' | 'notes' | 'news' | 'review' | 'repos' | 'term' | 'loop' | 'settings'
+type Tab = 'agents' | 'accept' | 'ask' | 'prompts' | 'shortcuts' | 'todos' | 'notes' | 'news' | 'review' | 'repos' | 'term' | 'loop' | 'settings'
 const TABS: { key: Tab; label: string; icon: (typeof Ico)[keyof typeof Ico] }[] = [
   { key: 'agents', label: 'Agents', icon: Ico.agent },
   { key: 'loop', label: '循环', icon: Ico.loop },
   { key: 'accept', label: '验收', icon: Ico.accept },
   { key: 'ask', label: '问答', icon: Ico.ask },
+  { key: 'prompts', label: '提示词', icon: Ico.prompts },
   { key: 'shortcuts', label: '快捷', icon: Ico.shortcuts },
   { key: 'todos', label: '待办', icon: Ico.todos },
   { key: 'notes', label: '灵感便签', icon: Ico.notes },
@@ -83,6 +91,20 @@ const llmModelLabel = (state: Pick<LlmState, 'provider' | 'model'>): string => {
 }
 const AMBIENT_SUGGESTION_LABELS: Record<string, string> = {
   quotes: '名言', exp: '经验', agent: 'Agent', thermal: '热管理', github: 'GitHub', custom: '自定义', brief: '工作简报'
+}
+
+// R10 收录气泡指纹冷却：同一段候选文本 24h 内只打扰一次；localStorage 持久化，重启不清零（旧实现只挡相邻两次）
+const PROMPT_CLIP_COOLDOWN_MS = 24 * 3_600_000
+const promptClipCooldown = (fp: string): boolean => {
+  try {
+    const fired = JSON.parse(window.localStorage.getItem('agentic-island:promptClipFired') || '{}') as Record<string, number>
+    const now = Date.now()
+    for (const [k, t] of Object.entries(fired)) if (now - t > PROMPT_CLIP_COOLDOWN_MS) delete fired[k]
+    if (typeof fired[fp] === 'number' && now - fired[fp] < PROMPT_CLIP_COOLDOWN_MS) return false
+    fired[fp] = now
+    window.localStorage.setItem('agentic-island:promptClipFired', JSON.stringify(fired))
+    return true
+  } catch { return true }
 }
 
 const ambientSuggestionPrompt = (item: AmbientTextItem): string => {
@@ -169,6 +191,41 @@ export function App(): React.JSX.Element {
   todosRef.current = todos
   // 灵感便签（AI 知识卡片，持久化）
   const [notes, setNotes] = useState<StickyNote[]>([])
+  const [promptLib, setPromptLib] = useState<PromptLibrary | null>(null)
+  const [promptClip, setPromptClip] = useState<string | null>(null) // 剪贴板收录候选（T1 收集时刻）
+  const [promptClipWarn, setPromptClipWarn] = useState<string | null>(null)
+  // 收录候选 → 提示词库（T1：一键排版后入库；疑似密钥只警示不阻断，R9/R10）
+  const ingestPromptClip = (): void => {
+    if (!promptClip) return
+    const body = tidyPromptText(promptClip)
+    const secrets = detectSecrets(body)
+    const titleHit = body.split('\n').find((l) => /^#{1,3}\s+/.test(l))
+    const item: Prompt = {
+      id: `p-${Date.now()}`, title: titleHit ? titleHit.replace(/^#{1,3}\s+/, '').slice(0, 40) : `剪贴板收录 ${new Date().toLocaleTimeString()}`,
+      body, groupId: null, order: 0, kind: 'snippet', tags: [], useCount: 0,
+      createdAt: Date.now(), updatedAt: Date.now(), source: { kind: 'clipboard' }
+    }
+    setPromptLib((l) => ({ ...(l || { version: 1, groups: [], prompts: [], updatedAt: 0 }), prompts: [item, ...(l?.prompts || [])], updatedAt: Date.now() }))
+    setPromptClip(null)
+    if (secrets.length) setPromptClipWarn(`已收录，但正文含 ${secrets.length} 处疑似密钥（${secrets[0].kind}），建议检查`)
+    else setPromptClipWarn(null)
+  }
+  // R10：气泡 15s 自消
+  useEffect(() => {
+    if (!promptClip) return
+    const t = setTimeout(() => setPromptClip(null), 15000)
+    return () => clearTimeout(t)
+  }, [promptClip])
+  // 提示词库水合（独立 store，一次）与防抖保存（spec P1）
+  // 水合：首装走 R6 种子（含方法目录）；老库（P5 时代建库、无方法条目）补种一次，问答选择器读库才有数据
+  useEffect(() => { void island.promptsLoad().then((lib) => { if (!lib) return; const seeded = applySeedIfEmpty(lib, methodSeedsFromCatalog()) || ensureMethodSeeds(lib); setPromptLib(seeded || lib); if (seeded) island.promptsSave(seeded) }) }, [])
+  // 问答方法选择器数据源 = 提示词库 kind='method' 条目（§F.5.4）；库为空/无方法条目时 answerMethodsFromLibrary 回退出厂目录
+  const answerMethodDefs = useMemo(() => answerMethodsFromLibrary(promptLib), [promptLib])
+  useEffect(() => {
+    if (!promptLib) return
+    const t = setTimeout(() => island.promptsSave(promptLib), 700)
+    return () => clearTimeout(t)
+  }, [promptLib])
   const notesRef = useRef(notes)
   notesRef.current = notes
   // 常驻迷你条自定义配置（持久化）
@@ -200,6 +257,8 @@ export function App(): React.JSX.Element {
   const [capsuleOpen, setCapsuleOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [brainOpen, setBrainOpen] = useState(false)
+  // 循环记忆（super 规则操作偏好记忆文件）：第二大脑打开时拉取，作为一种检索来源
+  const [smem, setSmem] = useState<{ rule: string; md: string }[]>([])
   // 第二大脑向量连接与问答模型完全独立，避免切换聊天供应商后破坏 RAG。
   const [embedConfig, setEmbedConfig] = useState<LlmRequestConfig>({ baseUrl: '', apiKey: '', model: '' })
   const embedModel = embedConfig.model
@@ -247,7 +306,10 @@ export function App(): React.JSX.Element {
   const [shotStudioMode, setShotStudioMode] = useState<'image' | 'record'>('image')
   // 循环分区：可视化编排工作台（读写 rules.json）；nav 指定打开时落在哪个分组
   const [superStudioOpen, setSuperStudioOpen] = useState(false)
-  const [superStudioNav, setSuperStudioNav] = useState<'general' | 'sources' | 'agents' | 'channels' | 'rules' | 'json'>('rules')
+  const [superStudioNav, setSuperStudioNav] = useState<StudioNav>('rules')
+  const [studioSeed, setStudioSeed] = useState<ChainSeed>()
+  /** WP-17：从队列条跳转到循环分区时聚焦的 ask 卡（短暂高亮） */
+  const [focusCardId, setFocusCardId] = useState<string | null>(null)
   // 迷你条动态内容池：AI 每 10 分钟刷新 + GitHub 热门（内存态，重启重新拉）
   const [aiPools, setAiPools] = useState<Record<string, string[]>>({})
   const [ghItems, setGhItems] = useState<string[]>([])
@@ -334,6 +396,19 @@ export function App(): React.JSX.Element {
     // 循环分区：首帧拉取 + 订阅推送（主进程懒启动，未启用时拿到的是空快照+探测结果）
     island.superSnapshot().then(setSuperSnap).catch(() => {})
     const offSuper = island.onSuperSnapshot(setSuperSnap)
+    // WP-2/4：主进程改验证门配置/预算/冻结时同步渲染层 superCfg（saveState 持久化）
+    const offSuperSettings = island.onSuperSettings((patch) => {
+      setSuperCfg((v) => {
+        const next = { ...v }
+        if (patch.verifyConfigs !== undefined) next.verifyConfigs = patch.verifyConfigs
+        if (patch.ruleSettings !== undefined) next.ruleSettings = patch.ruleSettings
+        if (patch.trustEntries !== undefined) next.trust = Object.fromEntries(Object.entries(patch.trustEntries).map(([rule, entry]) => [rule, entry.level]))
+        if (patch.budget !== undefined) next.budget = patch.budget
+        if (patch.freeze !== undefined) next.freeze = (patch.freeze ?? undefined) as SuperAgentSettings['freeze']
+        if (patch.tripped !== undefined && next.budget) next.budget = { ...next.budget, tripped: patch.tripped ?? undefined }
+        return next
+      })
+    })
     // 载入持久化配置
     island.loadState().then((s) => {
       // 只水合一次：React StrictMode(dev) 会双调用本 effect，之前的"前插合并"会导致每次重启待办翻倍
@@ -413,7 +488,7 @@ export function App(): React.JSX.Element {
         monitorIndex: (typeof s?.activeMonitor === 'number' ? s.activeMonitor : 1) - 1
       })
     })
-    return () => { off(); offUpdate(); offAudit(); offSuper() }
+    return () => { off(); offUpdate(); offAudit(); offSuper(); offSuperSettings() }
   }, [])
 
   const agents: AgentVM[] = useMemo(() => snap.agents.map((a) => ({ ...a })), [snap])
@@ -457,7 +532,13 @@ export function App(): React.JSX.Element {
   }, [])
 
   const pending = useMemo(() => agents.filter((a) => a.status === 'needs_approval'), [agents])
-  const hasPending = pending.length > 0
+  // WP-18 循环审批静默档：quiet 下带 loopRun 的会话审批/计划卡照常进决策队列与分区卡片（仍需你拍板），
+  // 但不驱动注意态——不响铃不弹岛不 urgent（与主进程 store.on 的静默分支同一判定函数）
+  const pendingLoud = useMemo(
+    () => (superCfg.loopApproval === 'quiet' ? pending.filter((a) => !loopApprovalSilent(a.loopRun, 'quiet', 'approval')) : pending),
+    [pending, superCfg.loopApproval]
+  )
+  const hasPending = pendingLoud.length > 0
   // 等待你回复（Agent 反问/需补充信息）—— 也算"需要处理"，同样弹出+响铃
   const waiting = useMemo(() => agents.filter((a) => a.status === 'waiting'), [agents])
   const hasWaiting = waiting.length > 0
@@ -574,20 +655,36 @@ export function App(): React.JSX.Element {
   // 循环分区派生：待拍板的 ask 卡片数（角标/迷你条）。Tab 常显：未装中台时分区内部显示安装引导
   // （v0.8.0 曾做"检测到才显示"，发布日用户反馈主打功能不可见——功能入口不能藏）
   const superAskCount = useMemo(() => (superSnap?.decisions.filter((d) => d.kind === 'ask').length) || 0, [superSnap])
+  // WP-17 统一「需要你」决策队列：前台审批/计划/等待与循环 ask 合流（notice 永不进入）
+  const decisionQueue = useMemo<DecisionQueueItem[]>(() => buildDecisionQueue({
+    pending: pending.map((a) => ({ requestId: a.requestId, id: a.id, command: a.command, isPlan: a.isPlan, proj: a.proj })),
+    waiting: waiting.map((w) => ({ id: w.id, command: w.command, proj: w.proj })),
+    asks: (superSnap?.decisions || []).filter((d) => d.kind === 'ask').map((d) => ({
+      id: d.id, provider: d.provider, cardId: d.cardId, title: d.title, rule: d.rule, lane: d.lane, createdAt: d.createdAt
+    })),
+    now
+  }), [pending, waiting, superSnap, now])
+  const queueHint = useMemo(() => queueBacklogHint(decisionQueue), [decisionQueue])
+  const needsYouCount = decisionQueue.length
+  // WP-18：quiet 的前台审批/计划卡在队列里各占一条（每条 pending 恰好产出一项），
+  // 迷你条「需要你」的 urgent 计数要把这部分扣掉，否则静默档下仍会 urgent
+  const needsYouLoud = needsYouCount - (pending.length - pendingLoud.length)
   const ambientStatus = useMemo(() => deriveAmbientStatus({
-    pending: pending.length,
+    // WP-18：迷你条 urgent 用 loud 口径（quiet 的循环审批卡不算「等待审批」，仍计入 needsYou 统一队列）
+    pending: pendingLoud.length,
     waiting: waiting.length,
     dueTodos: dueCount,
-    loopPending: superAskCount,
+    loopPending: needsYouLoud,
+    frozen: !!superSnap?.freeze?.frozen,
     runningAgents: agents.filter((agent) => agent.status !== 'done').length,
-    project: (pending[0] || waiting[0] || agents.find((agent) => agent.status === 'running'))?.proj,
+    project: (pendingLoud[0] || waiting[0] || agents.find((agent) => agent.status === 'running'))?.proj,
     focusLabel: pomoWorking ? `番茄 ${pomoMMSS}` : focusActive ? focusMMSS : undefined,
     dnd: dndActive
-  }), [pending, waiting, dueCount, superAskCount, agents, pomoWorking, pomoMMSS, focusActive, focusMMSS, dndActive])
+  }), [pendingLoud, waiting, dueCount, needsYouCount, superSnap?.freeze, agents, pomoWorking, pomoMMSS, focusActive, focusMMSS, dndActive])
   // 暂时收起：正在开会等场景，允许把"有待处理"的岛收回去；出现**新的**请求（签名变化）会重新弹出
   const [snoozeSig, setSnoozeSig] = useState('')
   const attentionSig = [
-    ...pending.map((p) => p.requestId || p.id),
+    ...pendingLoud.map((p) => p.requestId || p.id),
     ...waiting.map((w) => w.id),
     ...todos.filter((t) => !t.done && t.due && t.due <= now).map((t) => String(t.id))
   ].join('|')
@@ -712,11 +809,11 @@ export function App(): React.JSX.Element {
       if (focusActive || hasPending) setNow(Date.now())
       if (focusUntil > 0 && Date.now() >= focusUntil) {
         setFocusUntil(0)
-        showToast(pending.length ? `专注结束 · 期间累积 ${pending.length} 个待处理请求` : '专注结束 · 期间无待处理请求')
+        showToast(pendingLoud.length ? `专注结束 · 期间累积 ${pendingLoud.length} 个待处理请求` : '专注结束 · 期间无待处理请求')
       }
     }, 1000)
     return () => clearInterval(t)
-  }, [focusActive, hasPending, focusUntil, pending.length])
+  }, [focusActive, hasPending, focusUntil, pendingLoud.length])
 
   // 番茄钟节拍：逐秒刷新 + 阶段自然结束时切换（专注完成计一次 → 喂复盘/洞察）
   useEffect(() => {
@@ -921,7 +1018,13 @@ export function App(): React.JSX.Element {
 
   // ===== 全局命令面板：热键唤出（展开岛 + 开面板）+ 岛内 Ctrl+K =====
   useEffect(() => island.onPaletteToggle(() => { setRevealed(true); setPaletteOpen(true) }), [])
+  useEffect(() => island.onPromptPanelToggle(() => { setRevealed(true); setTab('prompts') }), [])
   useEffect(() => island.onBrainToggle(() => { setRevealed(true); setBrainOpen(true) }), [])
+  // 每次打开第二大脑都重读记忆文件（规则提炼会随时写入），失败静默降级为无此来源
+  useEffect(() => {
+    if (!brainOpen) return
+    island.superMemoryList().then((r) => setSmem(r.ok && r.items ? r.items : [])).catch(() => setSmem([]))
+  }, [brainOpen])
   // 会议检测态：主进程推送
   useEffect(() => island.onDnd(setMeetingActive), [])
 
@@ -1236,8 +1339,10 @@ export function App(): React.JSX.Element {
       ...(barCfg.customTopics || []).flatMap((t) => aiPools['ct' + t.id] || []),
       ...barCfg.customQuotes
     ]
-    return { quotes: merge('quotes'), exp: merge('exp'), agent: merge('agent'), thermal: merge('thermal'), github: ghItems, custom: customAgg }
-  }, [aiPools, ghItems, barCfg.customTopics, barCfg.customQuotes])
+    const promptPool = (promptLib?.prompts || []).filter((x) => x.pinned && !x.trashed).slice(0, 5)
+      .map((x) => `🔖 ${x.title || '未命名'} — ${(x.summary || x.body).slice(0, 40)}`)
+    return { quotes: merge('quotes'), exp: merge('exp'), agent: merge('agent'), thermal: merge('thermal'), github: ghItems, custom: customAgg, prompts: promptPool }
+  }, [aiPools, ghItems, barCfg.customTopics, barCfg.customQuotes, promptLib])
 
   const ambientBrief = useMemo(() => [
     ...(meetings.filter((meeting) => meeting.start > Date.now()).slice(0, 1).map((meeting) => `⏰ ${new Date(meeting.start).getHours()}:${String(new Date(meeting.start).getMinutes()).padStart(2, '0')} ${meeting.title}（${Math.max(1, Math.round((meeting.start - Date.now()) / 60000))} 分钟后）`)),
@@ -1264,6 +1369,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (!settings.clipWatch) return
     return island.onClipboard((item) => {
+      if (item.kind === 'text' && item.text && isPromptCandidate(item.text) && promptClipCooldown(item.text.slice(0, 120))) {
+        setPromptClip(item.text)
+      }
       setClips((l) => {
         // 去重：文本按内容、图片按 dataUrl
         const dup = l.find((c) => (item.kind === 'text' ? c.text === item.text : c.dataUrl === item.dataUrl))
@@ -1581,8 +1689,8 @@ export function App(): React.JSX.Element {
     const L = llmRef.current
     const cfg = { baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }
     const requestModelLabel = llmModelLabel(L)
-    const answerMethod = key === 'ask' ? answerMethodById(answerMethodId) : undefined
-    const methodInstruction = answerMethodInstruction(answerMethod?.id)
+    const answerMethod = key === 'ask' ? answerMethodById(answerMethodId, answerMethodDefs) : undefined
+    const methodInstruction = answerMethodInstruction(answerMethod?.id, answerMethodDefs)
     const finish = (reply: ChatMessage): void => {
       const patch = (messages: ChatMessage[]): ChatMessage[] => [...messages.filter((message) => !message.typing && !message.live), { ...reply, ts: Date.now() }]
       if (key === 'ask' && branchId !== undefined) patchAskBranchMessages(branchId, patch)
@@ -1625,7 +1733,7 @@ export function App(): React.JSX.Element {
         finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }], modelLabel: requestModelLabel })
       }
     }).catch((error) => finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + String(error) }], modelLabel: requestModelLabel }))
-  }, [patchAskBranchMessages, runAgentStream])
+  }, [answerMethodDefs, patchAskBranchMessages, runAgentStream])
 
   // 知识库检索式作答（RAG）：向量检索 top-k → 只依据命中片段作答 → 末尾附出处。settle 收敛到调用方的气泡。
   const runKbReply = useCallback(async (query: string, deep: boolean, history: { role: 'user' | 'assistant'; content: string }[], instruction: string, settle: (blocks: ChatMessage['blocks']) => void): Promise<void> => {
@@ -1656,7 +1764,7 @@ export function App(): React.JSX.Element {
     const memory = key === 'ask' ? activeAskBranchRef.current.memory || '' : ''
     const history = historyFromThread(currentMessages, 12, memory)
     const llmText = qs.length ? buildQuotedPrompt(qs, text) : text
-    const answerMethod = key === 'ask' ? answerMethodById(answerMethodId) : undefined
+    const answerMethod = key === 'ask' ? answerMethodById(answerMethodId, answerMethodDefs) : undefined
     setThreads((th) => ({ ...th, [key]: [...(th[key] || []), { role: 'user', text, attachments: atts, quotes: qs.length ? qs : undefined, answerMethodId: answerMethod?.id, answerMethodLabel: answerMethod?.label, ts: Date.now() }, { role: 'agent', typing: true }] }))
     setComposers((c) => ({ ...c, [key]: emptyComposer() }))
     if (qs.length) setQuotes((q) => ({ ...q, [key]: [] }))
@@ -1664,13 +1772,13 @@ export function App(): React.JSX.Element {
     if (key === 'ask' && kbModeRef.current && askEngineRef.current === 'llm') {
       const requestModelLabel = llmModelLabel(llmRef.current)
       const settle = (blocks: ChatMessage['blocks']): void => patchAskBranchMessages(branchId!, (messages) => [...messages.filter((message) => !message.typing && !message.live), { role: 'agent', blocks, modelLabel: requestModelLabel, ts: Date.now() }])
-      const methodInstruction = answerMethodInstruction(answerMethod?.id)
+      const methodInstruction = answerMethodInstruction(answerMethod?.id, answerMethodDefs)
       const instruction = [activeAskBranchRef.current.instruction || '', methodInstruction].filter(Boolean).join('\n\n')
       void runKbReply(llmText, deep, history, instruction, settle).catch((error) => settle([{ t: 'note', text: '知识库问答失败：' + String(error) }]))
     } else {
       fetchReply(key, llmText, atts, deep, history, branchId, answerMethod?.id)
     }
-  }, [fetchReply, patchAskBranchMessages, runKbReply, showToast])
+  }, [answerMethodDefs, fetchReply, patchAskBranchMessages, runKbReply, showToast])
 
   // 引用追问：添加/移除待发送引用片段
   const addQuote = useCallback((key: string, q: { text: string; note?: string }): void => {
@@ -2084,6 +2192,7 @@ export function App(): React.JSX.Element {
     onSend: () => sendMessage(key, deep),
     answerMethodId: key === 'ask' ? getComposer(key).answerMethodId : undefined,
     onAnswerMethodChange: key === 'ask' ? (answerMethodId) => patchComposer(key, { answerMethodId }) : undefined,
+    answerMethods: key === 'ask' ? answerMethodDefs : undefined,
     onAttach: (type, payload) => onAttach(key, type, payload),
     onRemoveAtt: (i) => onRemoveAtt(key, i),
     // 引用追问仅问答区开启（框选 AI 回复 → 备注 → 贴入输入区）
@@ -2118,9 +2227,13 @@ export function App(): React.JSX.Element {
     onCouncil: key === 'ask' ? (mode, ids) => runAskCouncil(mode, ids, deep) : undefined,
     onAdoptVariant: key === 'ask' ? adoptAskVariant : undefined,
     onAdvance: key === 'ask' ? (index, action) => advanceAsk(index, action, deep) : undefined,
+    // 气泡「更多」→「存为提示词」：复用问答沉淀 saveAskReplyPrompt（tidyPromptText + 密钥警示 + source:'ask'）。
+    // 它的 const 声明在本 useCallback 之后（不能进 deps——求值即 TDZ）；但其自身仅依赖稳定 showToast，
+    // 闭包捕获无过期风险；convFor 只在下方 JSX 渲染期调用，届时声明已初始化。
+    onSaveAsPrompt: key === 'ask' ? saveAskReplyPrompt : undefined,
     onUseSuggestion: key === 'ask' ? (value) => patchComposer(key, { text: value }) : undefined,
     busy: key === 'ask' ? conversationBusy(threads[key] || []) : undefined
-  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk])
+  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs])
 
   // ===== LLM 设置 =====
   const setLlmField = (f: 'model' | 'baseUrl' | 'apiKey', v: string): void => setLlm((s) => ({
@@ -2715,8 +2828,25 @@ export function App(): React.JSX.Element {
   }, [agents, fireByTrigger])
 
   // 事件触发之二：番茄钟专注结束（在下方番茄钟节拍里调用，见 firePomoEndRef）
+  // 问答回答 → 提示词库条目（spec T1「问答消息一键转条目」）：复用收录排版（tidyPromptText）+ 密钥警示（R9），
+  // source 走 protocol 预留的 'ask' 位（ref 记分支 id 便于回溯出处）。入口在命令面板「把最近 AI 回答存为提示词」。
+  const saveAskReplyPrompt = useCallback((text: string): void => {
+    const body = tidyPromptText(text)
+    if (!body.trim()) return
+    const secrets = detectSecrets(body)
+    const titleHit = body.split('\n').find((l) => /^#{1,3}\s+/.test(l))
+    const item: Prompt = {
+      id: `p-${Date.now()}`, title: titleHit ? titleHit.replace(/^#{1,3}\s+/, '').slice(0, 40) : `问答收录 ${new Date().toLocaleTimeString().slice(0, 5)}`,
+      body, groupId: null, order: 0, kind: 'snippet', tags: [], useCount: 0,
+      createdAt: Date.now(), updatedAt: Date.now(),
+      source: { kind: 'ask', ref: activeAskBranchRef.current?.id !== undefined ? String(activeAskBranchRef.current.id) : undefined }
+    }
+    setPromptLib((l) => ({ ...(l || { version: 1, groups: [], prompts: [], updatedAt: 0 }), prompts: [item, ...(l?.prompts || [])], updatedAt: Date.now() }))
+    showToast(secrets.length ? `已存为提示词，但正文含 ${secrets.length} 处疑似密钥（${secrets[0].kind}），建议检查` : '已存为提示词（提示词分区可查看）')
+  }, [showToast])
   const paletteCommands: Command[] = [
     ...TABS.map((t): Command => ({ id: 'tab:' + t.key, title: '前往 · ' + t.label, hint: '切换到' + t.label + '分区', icon: '📂', group: '分区', keywords: t.key, run: () => goTab(t.key) })),
+    ...(promptLib?.prompts || []).filter((x) => !x.trashed).slice(0, 60).map((item): Command => ({ id: `prompt:${item.id}`, title: `提示词 · ${item.title || "未命名"}`, hint: "复制正文到剪贴板", icon: "🔖", group: "提示词", keywords: `prompt ${item.tags.join(" ")}`, run: () => { void island.clipWriteText(item.body); setPromptLib((l) => l ? { ...l, prompts: l.prompts.map((x) => x.id === item.id ? { ...x, useCount: x.useCount + 1, lastUsedAt: Date.now() } : x) } : l) } })),
     { id: 'act:ask', title: '新提问', hint: '打开问答分区', icon: '💬', group: '动作', keywords: 'ask wenda tiwen', run: () => goTab('ask') },
     { id: 'act:note', title: '新建灵感便签', hint: '新建一张便签并前往', icon: '💡', group: '动作', keywords: 'note bianqian xinjian', run: () => { noteAdd(); goTab('notes') } },
     { id: 'act:studio', title: 'Markdown 工作台', hint: '全屏编辑/阅读 Markdown 文档', icon: '✍️', group: '动作', keywords: 'markdown studio wendang bianji', run: () => { setRevealed(true); setStudio({ id: null, title: '未命名文档', md: '' }) } },
@@ -2724,7 +2854,7 @@ export function App(): React.JSX.Element {
     { id: 'act:calc', title: '工程计算', hint: '逐行计算 · 变量贯穿 · 单位/温度助手', icon: '🧮', group: '动作', keywords: 'calc jisuan gongcheng', run: () => { setRevealed(true); setCalcOpen(true) } },
     { id: 'act:learn', title: '学习中心', hint: '间隔重复复习便签 + 技术雷达', icon: '🎓', group: '动作', keywords: 'learn srs radar fuxi leida', run: () => { setRevealed(true); setLearnOpen(true) } },
     { id: 'act:capsule', title: '闪念胶囊', hint: '唤出快速记录输入框', icon: '⚡', group: '动作', keywords: 'capsule shannian jilu', run: () => { setRevealed(true); setCapsuleOpen(true) } },
-    { id: 'act:brain', title: '第二大脑检索', hint: '跨便签/问答/复盘/资讯/剪贴板搜索', icon: '🧠', group: '动作', keywords: 'brain dinao search sousuo', run: () => { setRevealed(true); setBrainOpen(true) } },
+    { id: 'act:brain', title: '第二大脑检索', hint: '跨便签/问答/复盘/资讯/剪贴板/循环记忆搜索', icon: '🧠', group: '动作', keywords: 'brain dinao search sousuo', run: () => { setRevealed(true); setBrainOpen(true) } },
     { id: 'act:screen', title: '分析当前屏幕', hint: '截整屏交给视觉模型（Ctrl+Alt+A）', icon: '🖥️', group: '动作', keywords: 'screen fenxi pingmu understand', run: () => { void captureScreenNow().then((url) => { if (url) void downscaleDataUrl(url, 1600).then((s) => { setRevealed(true); setShotImg(s) }) }) } },
     { id: 'act:review', title: '今日复盘 / 周报', hint: '前往复盘分区', icon: '📝', group: '动作', keywords: 'review fupan zhoubao', run: () => goTab('review') },
     { id: 'act:daily', title: '今日 AI 日报', hint: '前往资讯分区', icon: '🗞️', group: '动作', keywords: 'daily ribao zixun', run: () => goTab('news') },
@@ -2737,6 +2867,12 @@ export function App(): React.JSX.Element {
     { id: 'act:shot', title: '截图工坊', hint: '无损截图 + 高级边框美化', icon: '📸', group: '动作', keywords: 'screenshot jietu gongfang', run: () => island.triggerScreenshot('studio') },
     { id: 'act:record', title: '录屏工坊', hint: '鼠标跟随运镜 · 高清录制 · AI 后期', icon: '🎥', group: '动作', keywords: 'record screen video luping', run: () => { setRevealed(true); setShotStudioMode('record'); setShotStudio(RECORDING_STUDIO_CONTEXT) } },
     { id: 'act:kb', title: '知识库管理', hint: '接入文件夹/文件/网页 · 本地 RAG', icon: '📚', group: '动作', keywords: 'knowledge zhishiku rag', run: () => { setRevealed(true); setKbOpen(true) } },
+    { id: 'act:ask2prompt', title: '把最近 AI 回答存为提示词', hint: '问答沉淀 · 一键排版后进提示词库', icon: '🔖', group: '动作', keywords: 'ask prompt tishici shoulu chendian save', run: () => {
+      const last = [...(threads['ask'] || [])].reverse().find((m) => m.role === 'agent' && !m.live && !m.typing)
+      const text = last?.text?.trim() || (last ? blocksToText(last.blocks || []).trim() : '')
+      if (!text) { showToast('当前问答还没有可沉淀的回答'); return }
+      saveAskReplyPrompt(text)
+    } },
     // ⚡ 每条快捷指令都可从命令面板直接运行（切到分区后自动执行）
     ...shortcuts.map((s): Command => ({ id: 'sc:' + s.id, title: '⚡ ' + s.name, hint: s.desc || `${s.steps.length} 步快捷指令`, icon: s.icon, group: '快捷指令', keywords: 'shortcut kuaijie zhiling ' + s.name, run: () => { goTab('shortcuts'); setShortcutRunId(s.id) } })),
     { id: 'act:themedesign', title: '主题设计器', hint: '拖动令牌自定义主题', icon: '🎨', group: '动作', keywords: 'theme designer zhuti sheji', run: () => { setRevealed(true); setThemeDesignerOpen(true) } },
@@ -2966,8 +3102,24 @@ export function App(): React.JSX.Element {
             </div>
             {/* 签名分割线：Tab 栏下一道主题渐变光线（岛的"记忆点"） */}
             <div style={{ height: 1, margin: '-5px 6px 10px', background: 'linear-gradient(90deg, transparent 2%, oklch(0.72 var(--accent-c) var(--th) / 0.24) 30%, oklch(0.72 var(--accent2-c) var(--th2) / 0.2) 68%, transparent 98%)', pointerEvents: 'none' }} />
+            {/* WP-17 统一「需要你」决策队列条（前台+循环合流的唯一入口；队列空则不渲染） */}
+            <DecisionQueueBar
+              items={decisionQueue}
+              hint={queueHint}
+              onOpen={(item) => {
+                if (item.source === 'loop') {
+                  setTab('loop'); setRevealed(true)
+                  if (item.cardId) setFocusCardId(`autoloop:${item.cardId}`)
+                } else {
+                  setTab(item.kind === 'plan' ? 'accept' : 'agents')
+                  setRevealed(true)
+                  setFocusCardId(null)
+                }
+              }}
+              onDecide={(requestId, decision) => { if (requestId) island.decide({ requestId, decision }) }}
+            />
           </div>
-          <div className="ai-scroll" style={{ padding: '0 10px 18px 18px', margin: '0 4px 0 0', maxHeight: fullscreen ? 'calc(100vh - 130px)' : settings.largeSize ? 'min(844px, calc(100vh - 175px))' : 500, overflowY: 'auto' }}>
+          <div className="ai-scroll" style={{ padding: '0 10px 18px 18px', margin: '0 4px 0 0', maxHeight: fullscreen ? 'calc(100vh - 130px)' : settings.largeSize ? `min(844px, calc(100vh - ${decisionQueue.length ? 225 : 175}px))` : 500, overflowY: 'auto' }}>
             <div id="main-tab-panel" role="tabpanel" data-main-tab-content>
             {tab === 'agents' && (
               <AgentsTab
@@ -3156,6 +3308,27 @@ export function App(): React.JSX.Element {
                 onToggleBookmark={(r) => setRepoBookmarks((l) => (l.some((b) => b.fullName === r.fullName) ? l.filter((b) => b.fullName !== r.fullName) : [r, ...l]))}
               />
             )}
+            {tab === 'prompts' && (
+              <PromptsTab
+                active={isShown}
+                library={promptLib}
+                onChange={setPromptLib}
+                onSendAsk={(text) => sendPreset('ask', text, askMode === 'deep')}
+                onOpenTerminal={(text) => { void island.clipWriteText(text); goTab('term') }}
+                cfg={{ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }}
+                llmReady={llmReady}
+              />
+            )}
+            {promptClip && isShown && (
+              <div style={{ position: 'fixed', bottom: 84, right: 22, zIndex: 60, display: 'flex', alignItems: 'center', gap: 8, background: 'oklch(0.22 0.02 90 / 0.92)', borderRadius: 13, padding: '8px 12px', border: '0.5px solid oklch(1 0 0 / 0.12)', maxWidth: 380 }}>
+                <span style={{ display: 'flex', color: 'oklch(0.82 0.13 160)' }}><span style={{ display: 'none' }} /></span>
+                <span style={{ fontSize: 12.5, color: 'oklch(0.95 0 0)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {promptClipWarn ? promptClipWarn : '发现候选提示词：' + promptClip.slice(0, 26) + '…'}
+                </span>
+                <button onClick={ingestPromptClip} style={{ background: 'oklch(0.72 0.13 160)', border: 'none', borderRadius: 10, padding: '3px 10px', fontSize: 12, color: 'oklch(0.18 0.02 160)', cursor: 'pointer' }}>收录</button>
+                <button onClick={() => setPromptClip(null)} style={{ background: 'none', border: 'none', color: 'oklch(0.8 0 0)', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}>×</button>
+              </div>
+            )}
             {tab === 'shortcuts' && (
               <ShortcutsTab
                 projects={workbenchProjects} activeProjectId={activeProjectId}
@@ -3191,10 +3364,13 @@ export function App(): React.JSX.Element {
                 snap={superSnap}
                 cfg={superCfg}
                 onCfgChange={setSuperCfg}
-                onOpenStudio={(nav) => {
+                onOpenStudio={(nav, seed) => {
+                  setStudioSeed(seed)
                   setSuperStudioNav(nav || 'rules')
                   setSuperStudioOpen(true)
                 }}
+                focusCardId={focusCardId}
+                onFocusCardDone={() => setFocusCardId(null)}
                 // 岛收起时停掉流水线动画：透明置顶窗口里持续重绘会拖慢整机指针（实测踩过）
                 active={isShown}
               />
@@ -3273,14 +3449,22 @@ export function App(): React.JSX.Element {
       {superStudioOpen && (
         <SuperConfigStudio
           initialNav={superStudioNav}
-          onClose={() => setSuperStudioOpen(false)}
+          initialChain={studioSeed}
+          demo={!!superSnap?.providers.some(p => p.url === 'demo://agent-autoloop')}
+          liveSchedules={superSnap?.rules || []}
+          recentCwds={[...new Set([...repos.map(r => r.path), ...workbenchProjects.map(p => p.repoPath || '')].filter(Boolean))]}
+          profileSide={{ verifyConfigs: superCfg.verifyConfigs, budget: superCfg.budget, trust: superCfg.trust, ruleSettings: superCfg.ruleSettings }}
+          onProfileSave={side => setSuperCfg(v => ({ ...v, verifyConfigs: side.verifyConfigs ?? {}, ruleSettings: side.ruleSettings ?? {},
+            trust: Object.fromEntries(Object.keys(side.trust || {}).map(name => [name, 'suggest' as const])),
+            budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped } }))}
+          onClose={() => { setStudioSeed(undefined); setSuperStudioOpen(false) }}
           onSaved={() => { island.superSnapshot().then(setSuperSnap).catch(() => {}) }}
         />
       )}
       <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
       <BrainSearch
         open={brainOpen}
-        sources={{ notes: notes.filter((n) => !n.trashed), ask: threads['ask'] || [], reviews, feed: feedItems, clips }}
+        sources={{ notes: notes.filter((n) => !n.trashed), ask: threads['ask'] || [], reviews, feed: feedItems, clips, memory: smem }}
         onClose={() => setBrainOpen(false)}
         onGenerate={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
         onJump={(t) => { setRevealed(true); setTab(t) }}

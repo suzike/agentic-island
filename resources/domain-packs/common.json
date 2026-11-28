@@ -1,0 +1,56 @@
+{
+  "id": "common",
+  "label": "通用（日常管理/探索）",
+  "version": 1,
+  "verifyPresets": [
+    { "id": "cc-gates", "label": "C/C++ 门禁", "commands": ["ctest --test-dir build --output-on-failure", "cppcheck --error-exitcode=1 src"] },
+    { "id": "cc-generic", "label": "通用退出码示例", "commands": ["node -e \"process.exit(0)\""] }
+  ],
+  "chainTemplates": [
+    {
+      "id": "cm-alerts",
+      "label": "告警分诊",
+      "desc": "事件来源 alert.* → 交给分诊 Skill",
+      "rule": { "name": "告警分诊", "when": { "source": "local", "types": ["alert.*"] }, "to": "claude", "cwd": "~/code/app", "skill": "triage" },
+      "source": { "id": "local", "def": { "name": "本机" } }
+    },
+    {
+      "id": "cm-site",
+      "label": "网站巡检",
+      "desc": "每 30 分钟 · 发现异常时提问",
+      "rule": { "name": "网站巡检", "when": { "cron": "*/30 * * * *" }, "to": "codex", "cwd": "~/code/site", "prompt": "检查项目配置的网站。记录异常，修复前先提问。" }
+    },
+    {
+      "id": "cm-exp-shift",
+      "label": "实验班次",
+      "desc": "仅手动 · 低打扰档（L1 信任 + 需要时汇报）",
+      "rule": { "name": "实验班次", "when": { "cron": "0 9 * * *" }, "to": "claude", "cwd": "~/", "tell": "needed" }
+    },
+    {
+      "id": "cm-exp-shift-manual",
+      "label": "实验班次（仅手动）",
+      "desc": "保存不试跑；低打扰档",
+      "rule": { "name": "实验班次（手动）", "when": { "cron": "0 9 * * *" }, "to": "claude", "cwd": "~/", "tell": "needed" }
+    },
+    {
+      "id": "cm-briefing",
+      "label": "每日简报",
+      "desc": "工作日早 8 点整理昨日笔记与提交，写今日早报",
+      "rule": { "name": "每日简报", "when": { "cron": "0 8 * * 1-5" }, "to": "claude", "cwd": "~/notes", "prompt": "整理昨天的笔记和提交，写今天的早报。" }
+    },
+    {
+      "id": "cm-inbox",
+      "label": "收件箱分诊",
+      "desc": "收件箱/日程事件 → Agent 分诊 → 岛待办",
+      "rule": { "name": "收件箱分诊", "when": { "source": "local", "types": ["inbox.*"] }, "to": "claude", "cwd": "~/", "prompt": "分诊收件箱条目：待办、日程、待回复；结论写简短摘要。" },
+      "source": { "id": "local", "def": { "name": "本机" } }
+    },
+    {
+      "id": "cm-intel",
+      "label": "情报雷达",
+      "desc": "RSS/资讯源 → Agent 提炼 → 岛资讯/便签",
+      "rule": { "name": "情报雷达", "when": { "source": "local", "types": ["intel.*"] }, "to": "codex", "cwd": "~/", "prompt": "提炼资讯要点，给出值得深读的三条及理由。" },
+      "source": { "id": "local", "def": { "name": "本机" } }
+    }
+  ]
+}

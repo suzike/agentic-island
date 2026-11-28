@@ -1,9 +1,9 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, join, sep } from 'path'
+import { basename, extname, join, normalize, sep } from 'path'
 import { pathToFileURL } from 'url'
 import ffmpegStatic from 'ffmpeg-static'
 import { AgentsStore } from './agents-store'
@@ -34,6 +34,7 @@ import { fetchRss } from './rss'
 import { netFetch, readBodyText } from './http-client'
 import { setPtySink, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll } from './term-pty'
 import { createTerminalWorkspaceStore, terminalWorkspaceExportState } from './terminal-workspace-store'
+import { createPromptLibraryStore } from './prompt-library-store'
 import { inspectTerminalProject } from './terminal-project'
 import { startClipboardWatch } from './clipboard-watch'
 import { readClipboardImageDataUrl, writeClipboardImageDataUrl } from './clipboard-compat'
@@ -52,17 +53,73 @@ import { transcribeRecordingFile } from './recording-transcription'
 import { startLanShare, type LanShareHandle } from './lan-share'
 import { startMjpegServer, type MjpegServerHandle } from './mjpeg-server'
 import { startObsVirtualCamera, stopObsVirtualCamera } from './obs-virtual-camera'
-import { SuperAgentStore, type SuperProvider } from './super-agent'
-import { AutoloopProvider } from './autoloop-provider'
+import { SuperAgentStore, type SuperCardSettled, type SuperProvider } from './super-agent'
+import { AutoloopProvider, installedWorkerName, type VerifyRoute } from './autoloop-provider'
 import { AutoloopRulesStore } from './autoloop-config'
 import { DemoSuperProvider } from './super-demo'
+import { expandCwd, SuperVerifyGate } from './super/verify-gate'
+import { budgetConfig, freezeProvider, SuperFreezeEngine, withDemoPauses } from './super/freeze'
+import { SuperSecretsStore } from './super/secrets'
+import { installedHubBase, isLocalAutoloopHome, runAutoloopCli, SuperEmit } from './super/emit'
+import { SourceKeyVault, withoutSourceKeys } from './super/source-key-vault'
+import { localEventsEndpoint, sourceContract } from '../shared/super-source'
+import { planProviders } from '../shared/super-provider-plan'
+import { SuperDraftStore } from './super/drafts'
+import { UserPresetsStore, type UserPresetWriteResult } from './super/user-presets-store'
+import { DecisionLog } from './super/decision-log'
+import { recordExternalSettle, SuperDecisionDedupe } from './super/external-decisions'
+import { MemoryCadence } from './super/memory-cadence'
+import { SuperMcpServer } from './super/mcp-server'
+import { FactJournal } from './super/fact-journal'
+import { companionActive, RuleHealth } from './super/rule-health'
+import { DomainPackRegistry } from './super/domain-packs'
+import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
+import { WatchEngine, watchLine } from './super/watch'
+import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
 import { homedir } from 'os'
-import type { DecisionMessage, FollowupRequest, LlmRequestConfig, PinnedShotPayload, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState } from '../shared/protocol'
+import type { AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
+import { loopApprovalSilent } from '../shared/super-loop-approval'
 import { isVerificationCommand, type VerificationRules } from '../shared/verification'
 import { recordingWindowHandle } from '../shared/recording-source'
 
 // 允许 WebAudio 无需用户手势即可播放（提示音/试听）
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
+// ===== 冷启动计时标记（npm run audit:startup 解析这些行；普通运行只是几行诊断 stdout）=====
+// t=相对本模块加载（≈进程启动）；epoch 是同机墙钟，供审计脚本把子进程标记与 spawn 时刻对齐。
+const startupT0 = Date.now()
+const startupMark = (name: string): void => {
+  console.log(`[startup] ${name} t=+${Date.now() - startupT0}ms epoch=${Date.now()}`)
+}
+
+// 在任何 store/provider 取路径之前选择隔离 profile。仅 demo 的开发预览也不水合真实配置。
+const auditUserData = process.env.AIISLAND_AUDIT_USER_DATA?.trim()
+const allowAuditInstance = process.env.AIISLAND_ALLOW_AUDIT_INSTANCE === '1' && !!auditUserData
+const isolatedSuper = allowAuditInstance || process.env.AIISLAND_DEMO_SUPER === '1'
+if (isolatedSuper) app.setPath('userData', allowAuditInstance ? auditUserData! : join(app.getPath('userData'), 'demo-profile'))
+const autoloopHome = isolatedSuper ? join(app.getPath('userData'), 'demo-autoloop') : process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-autoloop')
+
+// ===== M5：拍板 MCP 服务（--super-mcp 无头模式）=====
+// 岛以 --super-mcp 启动 = 无头 MCP 进程：不建窗口/托盘，SuperMcpServer 接管 stdin/stdout
+//（每行一条 JSON-RPC，MCP stdio 传输），常驻到 stdin 关闭后退出。判定必须在任何窗口/托盘创建
+// 之前（whenReady 分支早退），且与审计实例参数兼容（审计实例带 --super-mcp 同样成立）。
+const superMcpMode = process.argv.includes('--super-mcp')
+// --mcp-token <值>：可选共享密钥。省略 = 本机信任（stdio 对端即本机用户）；提供 = 除 initialize 外
+// 每个请求必须带相同 params._meta.token（见 SuperMcpServer），与常驻 GUI 并存语义不受影响。
+const superMcpTokenAt = superMcpMode ? process.argv.indexOf('--mcp-token') : -1
+const superMcpToken = superMcpTokenAt > 0 && process.argv[superMcpTokenAt + 1] ? process.argv[superMcpTokenAt + 1] : undefined
+if (superMcpMode) {
+  // stdout 是 MCP 协议通道：该模式下 console.log 静默、warn/error 转 stderr——任何主进程日志
+  // 都不得混进协议帧。stderr 走原样文本（Error 带栈），排障仍可用。
+  const toStderr = (...args: unknown[]): void => {
+    const text = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : String(a))).join(' ')
+    process.stderr.write(`[island] ${text}\n`)
+  }
+  console.log = () => {}
+  console.warn = toStderr
+  console.error = toStderr
+}
 
 // 窗口策略：**常驻铺满当前显示器工作区，永不 resize**。
 // 曾按面板尺寸开窗、覆盖层/尺寸切换时再 resize——透明无边框窗口每次 resize 都会让整岛肉眼可见地抖一下
@@ -103,11 +160,17 @@ const terminalWorkspace = createTerminalWorkspaceStore({
   encrypt: (plain) => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(plain).toString('base64') : plain,
   decrypt: (cipher) => safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(cipher, 'base64')) : cipher
 })
+// 提示词资产层 store（spec prompt-workbench-v1 P1）：独立 prompts.json + DPAPI，不进 config.json
+const promptLibrary = createPromptLibraryStore({
+  filePath: () => join(app.getPath('userData'), 'prompts.json'),
+  encrypt: (plain) => safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(plain).toString('base64') : plain,
+  decrypt: (cipher) => safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(cipher, 'base64')) : cipher
+})
 // 文档截图、安装验证和审计实例必须能隔离 discovery，避免覆盖真实 bridge.json。
 const bridge = new BridgeServer(
   store,
   sessionChanges.summary.bind(sessionChanges),
-  process.env.AIISLAND_BRIDGE_FILE || undefined,
+  isolatedSuper ? join(app.getPath('userData'), 'bridge.json') : process.env.AIISLAND_BRIDGE_FILE || undefined,
   // 审批放行前先把基线拍完：用户可能瞬间批准，基线必须早于 Agent 的任何改动
   (event) => sessionChanges.ready(`${event.backend}:${event.sessionId || event.cwd}`, event.cwd)
 )
@@ -115,42 +178,364 @@ const bridge = new BridgeServer(
 const codexTail = new CodexTail(store, sessionChanges.summary.bind(sessionChanges), undefined, { isVerification })
 // Super-Agent：后台自主循环（agent-autoloop）的监控与拍板。懒启动——板块未启用时零轮询零请求。
 // fetch 走 Node 全局（中台在本机/局域网，系统代理通常不回环，net.fetch 反而连不上 127.0.0.1）。
-// Autoloop CLI 启动器：优先用安装目录的绝对路径。
-// 用户级 PATH 是安装时写的，已在运行的岛（以及由 explorer 启动的进程）拿不到新 PATH，
-// 只按命令名 spawn 会失败；安装目录是确定的，直接用它。
-const autoloopCli = (args: string[]): Promise<{ code: number; stdout: string; stderr: string }> => {
-  const home = process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-autoloop')
-  const binDir = join(home, 'app', 'bin')
-  const abs = process.platform === 'win32' ? join(binDir, 'agent-autoloop.cmd') : join(binDir, 'agent-autoloop')
-  const command = existsSync(abs) ? abs : 'agent-autoloop'
-  return new Promise((resolve) => {
-    try {
-      const child = spawn(command, args, { shell: process.platform === 'win32', windowsHide: true })
-      let stdout = ''
-      let stderr = ''
-      child.stdout?.on('data', (c) => { stdout += c })
-      child.stderr?.on('data', (c) => { stderr += c })
-      child.on('error', () => resolve({ code: -1, stdout, stderr: stderr || 'spawn 失败（未安装？）' }))
-      child.on('close', (code) => resolve({ code: code ?? -1, stdout: stdout.slice(0, 4_000_000), stderr: stderr.slice(0, 20_000) }))
-    } catch {
-      resolve({ code: -1, stdout: '', stderr: 'spawn 抛出异常' })
-    }
-  })
-}
+// 一律使用已安装的 Node 入口，无 shell 或 PATH 后备；隔离实例不运行真实 CLI。
+const autoloopCli = (args: string[]) => isolatedSuper ? Promise.resolve({ code: -1, stdout: '', stderr: '隔离模式不运行 CLI' }) : runAutoloopCli(autoloopHome, args, sourceContract.validSourceId)
 
 const superStore = new SuperAgentStore()
-const autoloop = new AutoloopProvider({
-  fetchImpl: (url, init) => globalThis.fetch(url, init),
-  spawnImpl: autoloopCli
+const autoloop = new AutoloopProvider({ homeDir: autoloopHome, fetchImpl: (url, init) => globalThis.fetch(url, init), spawnImpl: autoloopCli })
+let sourceConnection = { enabled: false, url: '' }
+function configureSuper(s: Partial<SuperAgentSettings>): void {
+  const cfg = {
+    ...(typeof s.enabled === 'boolean' ? { enabled: s.enabled } : {}), ...(typeof s.url === 'string' ? { url: s.url } : {}),
+    ...(typeof s.ownerKey === 'string' ? { ownerKey: s.ownerKey } : {}), ...(typeof s.pollMs === 'number' ? { pollMs: s.pollMs } : {})
+  }
+  const enabled = cfg.enabled ?? sourceConnection.enabled, url = cfg.url ?? sourceConnection.url
+  if (enabled !== sourceConnection.enabled || url !== sourceConnection.url) {
+    lastSuperRules = []; currentlyPausedSuper.clear(); invalidateSuperRulesMeta()
+  }
+  sourceConnection = { enabled, url }
+  if (!isolatedSuper) autoloop.configure(cfg)
+  // WP-10：providers 数组是**额外**实例（不替代单值字段驱动的本机 autoloop）；总开关同步门控
+  if (!isolatedSuper) assembleSuperProviders(s.providers, enabled)
+}
+
+// ---- WP-10 多提供方装配：settings.providers（其他循环运行时）→ 独立 AutoloopProvider 实例 ----
+// 诚实能力边界（UI 同口径）：额外实例只有「监控快照 + 拍板（answer/resolve）+ 规则 pause/resume/run」；
+// 验证门/冻结/预算的现有判定只认本机 autoloop（makeVerifyGate 的 id!==autoloop.id 等，一律不动）。
+// 远程实例不读写本机规则文件（super-rules-* 照既有 mayEditLocalRules/remoteRulesDenied 门控，不受影响）。
+// 两条装配护栏：homeDir 指向独立隔离目录（自动发现/目录监听都不会命中本机 ~/.agent-autoloop）；
+// spawnImpl 恒拒（本机 CLI 只认 ~/.agent-autoloop，远程实例走 CLI 兜底会对错数据）。
+const extraSuper = new Map<string, AutoloopProvider>()
+const extraSuperCliDenied = (): Promise<{ code: number; stdout: string; stderr: string }> =>
+  Promise.resolve({ code: -1, stdout: '', stderr: '额外提供方为远程 HTTP 直连，不做本机 CLI 兜底' })
+
+function assembleSuperProviders(entries: SuperAgentSettings['providers'], masterEnabled: boolean): void {
+  const plan = planProviders(entries)
+  for (const sk of plan.skipped) console.warn(`[super] 额外提供方「${sk.id}」跳过：${sk.reason}`)
+  // 数组变更：注销计划外的实例（stop → 从 store 摘除 → 清引用）
+  for (const [id, inst] of [...extraSuper]) {
+    if (!plan.items.some((it) => it.id === id)) {
+      inst.stop()
+      superStore.unregister(id)
+      extraSuper.delete(id)
+    }
+  }
+  for (const item of plan.items) {
+    let inst = extraSuper.get(item.id)
+    if (!inst) {
+      inst = new AutoloopProvider({
+        id: item.id,
+        label: item.label,
+        homeDir: join(app.getPath('userData'), 'super', 'remote-homes', item.id),
+        fetchImpl: (url, init) => globalThis.fetch(url, init),
+        spawnImpl: extraSuperCliDenied
+      })
+      extraSuper.set(item.id, inst)
+      superStore.register(inst)
+    }
+    inst.configure({ enabled: masterEnabled, url: item.url, ownerKey: item.key, pollMs: item.pollMs })
+  }
+}
+// 未启用时可以起草本机规则；配置显式指向远端时不能读写本机文件。worker-only 配置也不是本机 hub。
+function mayEditLocalRules(): boolean {
+  if (isolatedSuper) return true
+  if (!isLocalAutoloopHome(autoloopHome)) return false
+  const url = sourceConnection.url
+  if (url && !localEventsEndpoint(url)) return false
+  if (!existsSync(join(autoloopHome, 'config.json'))) return url === '' || !!localEventsEndpoint(url)
+  const installed = localEventsEndpoint(installedHubBase(autoloopHome))
+  return !!installed && (url === '' || installed === localEventsEndpoint(url))
+}
+const remoteRulesDenied = (): SuperRulesResult => ({ ok: false, path: '', error: '当前目标不是本机中台，不能读写本机规则文件' })
+
+// ---- WP-2 岛侧验证门 / WP-4 冻结与预算（运行时权威在主进程；持久化经渲染层 saveState 落 DPAPI）----
+const verifyPath = (p: string): string => normalize(expandCwd(p)).toLowerCase() // Windows
+/** WP-18 同仓判定：归一化后同目录、或一方是另一方的子目录（仓库根 vs 子目录同仓）。 */
+const sameRepoDir = (a: string, b: string): boolean => {
+  const na = verifyPath(a), nb = verifyPath(b)
+  return na === nb || na.startsWith(nb + sep) || nb.startsWith(na + sep)
+}
+function makeVerifyGate(generation: number): SuperVerifyGate {
+  return new SuperVerifyGate({
+    capture: captureBaseline, diff: diffSinceBaseline,
+    isTrustedLocal: (id, rule, cwd) => {
+      if (id !== autoloop.id || generation !== autoloop.verifyGeneration) return false
+      const route = verifyRoute(autoloop.status().url, rule)
+      return !!route && verifyPath(route.cwd) === verifyPath(cwd) && autoloop.hasVerifyRoute(rule, route)
+    },
+    contextOf: (_id, run, _rule, cwd) => ({ crossRound: autoloop.verifyResume(run), foregroundActive: store.snapshot().agents.some((a) =>
+      (a.status === 'running' || a.status === 'needs_approval') && !!a.cwd && verifyPath(a.cwd) === verifyPath(cwd)) }),
+    onChange: () => { if (generation === autoloop.verifyGeneration) scheduleSuperPush(false) }
+  })
+}
+let verifyGate = makeVerifyGate(autoloop.verifyGeneration)
+const freezeEngine = new SuperFreezeEngine({
+  ...freezeProvider(() => superStore.find(autoloop.id), () => isolatedSuper || sourceConnection.enabled),
+  onChange: persist => { if (persist) persistFreezeSettings(); scheduleSuperPush(false) }
 })
+const requireDpapi = (): void => {
+  if (process.platform !== 'win32' || !safeStorage.isEncryptionAvailable()) throw new Error('DPAPI 不可用')
+}
+const sourceVault = new SourceKeyVault(join(app.getPath('userData'), 'super', 'source-keys.dpapi'), {
+  encrypt: (s) => { requireDpapi(); return safeStorage.encryptString(s) }, decrypt: (b) => { requireDpapi(); return safeStorage.decryptString(b) }
+}, sourceContract)
+const superEmit = new SuperEmit({
+  contract: sourceContract, simulated: isolatedSuper, settings: () => sourceConnection, installedBase: () => installedHubBase(autoloopHome),
+  readRules: () => mayEditLocalRules() ? getRulesStore().read().rules : undefined,
+  paused: () => isolatedSuper || (sourceConnection.enabled && lastSuperRules.length > 0 && (sourceConnection.url === '' || !!localEventsEndpoint(sourceConnection.url))) ? currentlyPausedSuper : undefined,
+  vault: sourceVault, secrets: new SuperSecretsStore({ homeDir: autoloopHome, validSourceId: sourceContract.validSourceId }),
+  mint: (id) => autoloopCli(['key', 'new', 'source', id]), request: (...args) => globalThis.fetch(...args)
+})
+// 草稿存储：userData/super/drafts.json——userData 路径在审计隔离 setPath 之后才确定，懒初始化
+let draftStore: SuperDraftStore | null = null
+const getDraftStore = (): SuperDraftStore => {
+  if (!draftStore) draftStore = new SuperDraftStore(join(app.getPath('userData'), 'super', 'drafts.json'))
+  return draftStore
+}
+// WP-11 预设管理器：userData/super/user-presets.json——同 drafts 懒初始化；首次访问即 load()（幂等），
+// 之后 list 读内存缓存，add/rename/remove 内部自持久化。
+let userPresetsStore: UserPresetsStore | null = null
+const getUserPresets = (): UserPresetsStore => {
+  if (!userPresetsStore) {
+    userPresetsStore = new UserPresetsStore(join(app.getPath('userData'), 'super', 'user-presets.json'))
+    userPresetsStore.load()
+  }
+  return userPresetsStore
+}
+const superMain: { verifyConfigs?: Record<string, SuperVerifyConfig>; budget?: SuperBudget; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; trustLevels?: Record<string, TrustLevel>; autoPromote?: boolean; nightQuiet?: SuperNightQuiet; loopApproval?: LoopApprovalMode } = {}
+// ===== M3：裁决日志 / 事实黑匣子 / 健康分 / 领域包（userData 路径懒初始化，同 drafts 模式）=====
+let decisionLog: DecisionLog | null = null
+const getDecisionLog = (): DecisionLog => decisionLog ?? (decisionLog = new DecisionLog(join(app.getPath('userData'), 'super', 'decisions.jsonl')))
+// §F.6 记忆回写节奏（默认 off；同目录小文件 memory-cadence.json 持久计数）。提醒借 freezeEngine.signal 横幅通道。
+let memoryCadence: MemoryCadence | null = null
+const getMemoryCadence = (): MemoryCadence => memoryCadence ?? (memoryCadence = new MemoryCadence({
+  file: () => join(app.getPath('userData'), 'super', 'memory-cadence.json'),
+  signal: (id, text) => freezeEngine.signal(id, text)
+}))
+const factJournal = new FactJournal()
+// §F.3 拍板幂等集：岛内 IPC/MCP 拍板与外部通道迁移事件共享判重（同一 cardId 恰入账一行）
+const superDedupe = new SuperDecisionDedupe()
+let ruleHealth: RuleHealth | null = null
+const getRuleHealth = (): RuleHealth => {
+  if (!ruleHealth) {
+    ruleHealth = new RuleHealth(join(app.getPath('userData'), 'super'))
+    void ruleHealth.load()
+  }
+  return ruleHealth
+}
+// ===== M3 WP-6：autoPromote（默认关）——同目录小文件 promote-window.json 持久 5 轮窗口，重启不重复升 =====
+let autoPromoter: AutoPromoter | null = null
+const getAutoPromoter = (): AutoPromoter => {
+  if (!autoPromoter) {
+    autoPromoter = new AutoPromoter({
+      levelOf: (rule) => trustLadder.levelOf(rule),
+      file: () => join(app.getPath('userData'), 'super', 'promote-window.json'),
+      promote: (rule, _from, to, reason) => {
+        // 只改岛侧记录（绝不写 rules.json）：档位 + 持久化 + 裁决日志 action 'trust'；横幅由 AutoPromoter 发
+        const entry = trustLadder.setLevel(rule, to, reason)
+        superMain.trustLevels = { ...superMain.trustLevels, [rule]: entry.level }
+        superMain.trustEntries = { ...superMain.trustEntries, [rule]: entry }
+        pushSuperSettings()
+        void getDecisionLog().append({ provider: '', rule, cardId: 0, action: 'trust', text: reason }).catch(() => {})
+        scheduleSuperPush(false)
+      }
+    })
+    void autoPromoter.load()
+  }
+  return autoPromoter
+}
+let packRegistry: DomainPackRegistry | null = null
+/** 内置包 dev 走仓库 resources/，打包后走 extraResources 的 resourcesPath/domain-packs。 */
+const packsBuiltinDir = (): string => existsSync(join(process.cwd(), 'resources', 'domain-packs'))
+  ? join(process.cwd(), 'resources', 'domain-packs')
+  : join(process.resourcesPath, 'domain-packs')
+const getPackRegistry = (): DomainPackRegistry => packRegistry ?? (packRegistry = new DomainPackRegistry(packsBuiltinDir(), join(app.getPath('userData'), 'domains'), join(app.getPath('userData'), 'super', 'domain-packs.json')))
+const sanitizeRuleFile = (rule: string): string => String(rule || '').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 80)
+// ===== M3 WP-6/13：信任阶梯 / 产物心跳 =====
+const watchStarts = new Map<string, number>()
+const watchLines = new Map<string, string>()
+const trustLadder = new TrustLadder({
+  rules: () => getRulesStore(),
+  levels: () => superMain.trustLevels ?? {},
+  inFlight: (rule) => superStore.snapshot().work.filter((w) => w.rule === rule && w.state === 'claimed').map((w) => ({ provider: w.provider, runId: w.runId }))
+})
+const watchEngine = new WatchEngine({
+  stat: async (p) => { try { return { mtimeMs: statSync(p).mtimeMs } } catch { return null } },
+  settings: (rule) => superMain.ruleSettings?.[rule],
+  runs: () => {
+    const meta = superRuleMeta()
+    const live = new Set<string>()
+    const list = superStore.snapshot().work.filter((w) => w.state === 'claimed').map((w) => {
+      const key = `${w.rule}:${w.runId}`
+      live.add(key)
+      if (!watchStarts.has(key)) watchStarts.set(key, Date.now())
+      const cwd = meta.cwd.get(w.rule)
+      return { rule: w.rule, runId: w.runId, startedAt: watchStarts.get(key) ?? Date.now(), cwd: cwd ? expandCwd(cwd) : undefined }
+    })
+    for (const key of [...watchStarts.keys()]) if (!live.has(key)) watchStarts.delete(key)
+    return list
+  },
+  onState: (rule, state) => {
+    // WatchState 只带 lastModified（epoch ms）；分钟数在这里由 watchStarts（轮领取时刻）与 mtime 现算
+    const now = Date.now()
+    const startedAt = watchStarts.get(`${rule}:${state.runId}`) ?? now
+    const minutesSince = (ms: number | null): number | null => (ms == null ? null : (now - ms) / 60_000)
+    watchLines.set(`${rule}:${state.runId}`, watchLine(state.state, (now - startedAt) / 60_000, minutesSince(state.lastModified)))
+    scheduleSuperPush(false)
+  }
+})
+/** 最近一份快照的规则名与暂停集（冻结动作的目标清单来源） */
+let lastSuperRules: string[] = []
+let currentlyPausedSuper = new Set<string>()
+/** 冻结落盘不依赖 renderer 在线或回送；pendingState 的其他改动优先于磁盘旧副本。 */
+function persistFreezeSettings(budgetEdited = false): void {
+  pendingState = freezeEngine.mergeState(withoutSourceKeys(pendingState ?? loadState()), superMain.budget)
+  flushState()
+  const budget = freezeEngine.budgetWithTrip(superMain.budget)
+  // 自动熔断不能把 renderer 正在导入的阈值或验证配置推回旧版。
+  safeSend('super-settings', { ...(budgetEdited ? { budget } : {}), freeze: freezeEngine.describe(), tripped: budget?.tripped ?? null })
+}
+const pushSuperSettings = (): void => { safeSend('super-settings', { verifyConfigs: superMain.verifyConfigs, ruleSettings: superMain.ruleSettings, trustEntries: superMain.trustEntries }) }
+function checkSuperBudget(): void {
+  void freezeEngine.check(() => {
+    const snap = superStore.snapshot()
+    return { rules: snap.rules, spend: snap.spend, work: snap.work, budget: superMain.budget }
+  }).catch(e => console.error('[super-freeze]', e))
+}
+// 不同于编辑权限，执行必须同时证明：实际 HTTP 提供方、安装的本机 hub、用户在本机配置的 worker。
+const emptyMeta = () => ({ cwd: new Map<string, string>(), access: new Map<string, string>(), routes: new Map<string, VerifyRoute>(), answererless: [] as string[] })
+let superRulesMeta = emptyMeta(), metaStamp = ''
+const superRuleMeta = (): ReturnType<typeof emptyMeta> => {
+  if (!mayEditLocalRules()) return emptyMeta()
+  try {
+    const st = statSync(getRulesStore().path(), { bigint: true }), stamp = `${st.ino}:${st.ctimeNs}:${st.mtimeNs}:${st.size}`
+    if (metaStamp === stamp) return superRulesMeta
+    const meta = emptyMeta(), { rules } = getRulesStore().read(), seen = new Set<string>()
+    // WP-15：飞书族通道且空 answerers，并被 defaultChannels 或任一规则引用 = 任何人可批的拍板口
+    const usedChannels = new Set([...(rules?.defaultChannels ?? []), ...rules?.rules.flatMap((r) => r.channels ?? []) ?? []])
+    for (const [id, def] of Object.entries(rules?.channels ?? {})) {
+      if (!/feishu|lark|飞书/i.test(`${id} ${def?.name ?? ''}`)) continue
+      if (!(def?.answerers ?? []).length && usedChannels.has(id)) meta.answererless.push(def?.name || id)
+    }
+    for (const r of rules?.rules ?? []) {
+      if (!r?.name) continue
+      if (seen.has(r.name)) { meta.routes.delete(r.name); continue } // 重名不是唯一授权
+      seen.add(r.name)
+      const a = rules?.agents && Object.hasOwn(rules.agents, r.to) ? rules.agents[r.to] : undefined
+      if (typeof r.cwd === 'string' && r.cwd) {
+        meta.cwd.set(r.name, r.cwd)
+        if (typeof a?.worker === 'string' && a.worker) meta.routes.set(r.name, { cwd: r.cwd, agent: r.to, worker: a.worker })
+      }
+      if (a) meta.access.set(r.name, a.access || 'edit')
+    }
+    metaStamp = stamp; superRulesMeta = meta
+    return meta
+  } catch { return emptyMeta() }
+}
+const invalidateSuperRulesMeta = (): void => { metaStamp = '' }
+function verifyRoute(base: string | null, rule: string): VerifyRoute | null {
+  if (isolatedSuper || !sourceConnection.enabled || superStore.find(autoloop.id) !== autoloop || !verifyGate.getConfig(rule).enabled) return null
+  const endpoint = localEventsEndpoint(base)
+  if (!endpoint || endpoint !== localEventsEndpoint(installedHubBase(autoloopHome))) return null
+  const route = superRuleMeta().routes.get(rule)
+  return route && route.worker === installedWorkerName(autoloopHome) ? route : null
+}
+autoloop.setVerifyHooks({
+  route: verifyRoute,
+  state: (frame) => { void verifyGate.observe(frame, autoloop.id, (rule) => superRuleMeta().routes.get(rule)?.cwd ?? null) },
+  terminal: (id, rule, kind) => { void verifyGate.finish(autoloop.id, id, rule, kind) },
+  reset: () => {
+    verifyGate = makeVerifyGate(autoloop.verifyGeneration); verifyGate.setConfigs(superMain.verifyConfigs)
+    invalidateSuperRulesMeta()
+  }
+})
+// §F.3/WP-15：外部通道拍板（飞书回答、CLI 链接等岛外 answer/resolve）→ 裁决日志 + 健康分。
+// 岛内拍板路径（IPC/MCP）成功后先 mark 幂等集；SSE 事实 / recentCards 迁移观察到的同一张卡
+// mark 失败即跳过——岛内与岛外恰好各入账一次，谁先到谁入账。
+autoloop.on('card-settled', (s: SuperCardSettled) => {
+  if (!superDedupe.mark(autoloop.id, s.cardId)) return
+  recordExternalSettle({ log: getDecisionLog(), health: getRuleHealth(), cadence: getMemoryCadence() }, autoloop.id, s)
+})
+
+/** 快照装饰：rules 行补知情同意卡元数据、history 行挂验证证据、freeze/warnings 合流 */
+const decorateSuperSnapshot = (snap: SuperAgentSnapshot): SuperAgentSnapshot => {
+  const meta = superRuleMeta()
+  // M3：事实入黑匣子环（provider 私有 seq，去重键补 type+rule 防跨 provider 撞号）
+  for (const f of snap.facts) factJournal.push(`${f.seq}:${f.rule ?? ''}:${f.type}`, f)
+  // M3：终态轮入健康聚合（类内 ready 守卫，重启不重复计数）；新终态轮随后挂完成提醒（WP-13）与 autoPromote 观察（WP-6）
+  const freshTerminal = getRuleHealth().ingest(snap.history)
+  if (superMain.autoPromote && freshTerminal.length) {
+    for (const h of freshTerminal) {
+      const ev = verifyGate.evidenceOf(h.provider, h.runId)
+      getAutoPromoter().observeRound(h.rule, h.outcome, ev ? ev.state : 'none')
+    }
+  }
+  // WP-18：claimed 轮的规则 cwd 与前台活跃会话同仓 → 规则行与该轮标注并行
+  const snapForBusy = store.snapshot()
+  const busyRules = new Set<string>()
+  for (const w of snap.work) {
+    if (w.state !== 'claimed') continue
+    const ruleCwd = meta.cwd.get(w.rule)
+    if (!ruleCwd) continue
+    const busy = snapForBusy.agents.some((a) => (a.status === 'running' || a.status === 'needs_approval') && !!a.cwd && sameRepoDir(a.cwd, ruleCwd))
+    if (busy) { busyRules.add(w.rule); w.foregroundBusy = true }
+  }
+  snap.work = snap.work.map((w) => ({ ...w, watchLine: watchLines.get(`${w.rule}:${w.runId}`) ?? null }))
+  // WP-13：本轮不在 work 键集里的 watchLines 条目立即清掉（轮已终态/被移除），防陈旧文案残留
+  const liveWatchKeys = new Set(snap.work.map((w) => `${w.rule}:${w.runId}`))
+  for (const key of [...watchLines.keys()]) if (!liveWatchKeys.has(key)) watchLines.delete(key)
+  snap.rules = snap.rules.map((r) => {
+    const health = getRuleHealth().score(r.name)
+    // WP-7 恶化沿：A/B/C→D 边沿发一次横幅（基线持久化在 health.json，重启不重响）
+    getRuleHealth().noteGrade(r.name, health)
+    return {
+      ...r,
+      agentAccess: meta.access.get(r.name) || null,
+      cwd: meta.cwd.get(r.name) || null,
+      liveChanges: verifyGate.liveCountOf(r.name, r.provider),
+      trust: superMain.trustEntries?.[r.name]?.level ?? null,
+      health,
+      island: superMain.ruleSettings?.[r.name] ?? null,
+      busyWithForeground: busyRules.has(r.name)
+    }
+  })
+  snap.history = snap.history.map((h) => {
+    const ev = verifyGate.evidenceOf(h.provider, h.runId)
+    return ev ? { ...h, evidence: ev } : h
+  })
+  const fr = freezeEngine.describe()
+  if (fr) snap.freeze = fr
+  // WP-15/§F.3-6：飞书通道空 answerers = 该通道任何人可批——岛本地事实（本机 rules.json）横幅
+  const riskyChannels = superRuleMeta().answererless
+  freezeEngine.signal('feishu-answerers', riskyChannels.length ? `飞书通道「${riskyChannels.join('、')}」未配 answerers，任何人可批；拍板前请补名单` : '')
+  // §F.6 记忆回写节奏：weekly 档每周一首次快照发提醒（off 静默且零成本返回；per20 在裁决追加路径触发）
+  getMemoryCadence().weeklyTick(snap.rules.map((r) => r.name))
+  // WP-4 警示 + WP-7 D 级恶化沿 + WP-6 autoPromote 晋升告知 + WP-15 昨夜战报（同一 SuperSystemWarning 形状合流）
+  snap.warnings = [
+    ...freezeEngine.warningsList().map((w) => ({ id: w.id, tone: w.tone, text: w.text, at: w.at, until: w.until })),
+    ...getRuleHealth().warnings(),
+    ...getAutoPromoter().warnings(),
+    ...nightWarningsList()
+  ]
+  // WP-13 完成提醒：陪伴中的规则 run 到终态 → 响铃 + 弹岛一次（复用循环卡提醒路径）
+  notifySuperCompletions(freshTerminal, !!fr?.frozen)
+  return snap
+}
+
+/** WP-13 完成提醒：本批新终态轮里有陪伴设置（expectedMinutes/watchFiles）的规则 → 弹岛 + 响铃一次。 */
+const notifySuperCompletions = (fresh: SuperAgentSnapshot['history'], frozen: boolean): void => {
+  if (!fresh.length || frozen || dndActive) return
+  if (!fresh.some((h) => companionActive(superMain.ruleSettings?.[h.rule]))) return
+  if (win && !win.isDestroyed()) {
+    if (!externalYield?.isLowered()) win.setAlwaysOnTop(true, 'screen-saver')
+    win.moveTop()
+    win.showInactive() // 显示但不抢键盘焦点
+  }
+  if (soundPref.on) playSound(soundPref.map.approval)
+}
 // 演示实例（docs:capture / 对比度审计 / 开发预览）：演示 provider **顶替**真实拉取（同 id，动作也走演示）
-if (process.env.AIISLAND_DEMO_SUPER === '1') {
-  const demo = new DemoSuperProvider()
-  superStore.register(demo)
-  demo.start() // 启动演示事实流（6s 一条，驱动流水线动画）
-} else superStore.register(autoloop)
-// 可视化编排：读写本机中台的 rules.json（校验走官方 check）。演示实例用隔离 home，不碰真实文件。
-const autoloopHome = process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-autoloop')
+const demoSuper = isolatedSuper ? withDemoPauses(new DemoSuperProvider()) : null
+superStore.register(demoSuper ?? autoloop) // 演示事件流在 app.ready 后启动，此处只注册。
 // 可视化编排的规则存储：**懒初始化**。
 // 必须在 `app.setPath('userData', ...)`（审计隔离，见下方单实例锁段）之后才能取 userData，
 // 否则 demo 环境的 rules.json 会写进真实目录（2026-11-14 自查发现）。
@@ -158,8 +543,8 @@ const autoloopHome = process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-
 let rulesStore: AutoloopRulesStore | null = null
 function getRulesStore(): AutoloopRulesStore {
   if (rulesStore) return rulesStore
-  const demo = process.env.AIISLAND_DEMO_SUPER === '1'
-  const home = demo ? join(app.getPath('userData'), 'demo-autoloop') : (process.env.AGENT_AUTOLOOP_HOME || join(homedir(), '.agent-autoloop'))
+  const demo = isolatedSuper
+  const home = autoloopHome
   if (demo) {
     // 演示环境预置一份 rules.json（与演示快照对应），编排工作台开箱可用；跳过官方 check（机器上没装 CLI）
     try {
@@ -169,11 +554,11 @@ function getRulesStore(): AutoloopRulesStore {
         writeFileSync(demoRulesPath, JSON.stringify({
           timezone: 'Asia/Shanghai',
           askFirst: ['删数据', '停服', '花钱', '对外发消息'],
-          sources: { local: { name: '本机' }, github: { name: 'GitHub' }, shop: { name: '业务系统' } },
+          sources: { local: { name: '本机' }, github: { name: 'GitHub', adapter: 'github' }, shop: { name: '业务系统' } },
           agents: {
-            claude: { name: 'Claude Code', use: 'claude', access: 'edit' },
-            codex: { name: 'Codex', use: 'codex', access: 'edit' },
-            hermes: { name: 'Hermes', use: 'command', command: ['hermes', 'chat', '-Q', '-q', '{prompt}'], access: 'read' }
+            claude: { name: 'Claude Code', worker: 'this-pc', use: 'claude', access: 'edit' },
+            codex: { name: 'Codex', worker: 'this-pc', use: 'codex', access: 'edit' },
+            hermes: { name: 'Hermes', worker: 'this-pc', use: 'command', command: ['hermes', 'chat', '-Q', '-q', '{prompt}'], access: 'read' }
           },
           channels: { desktop: { name: '桌面通知' }, feishu: { name: '飞书' } },
           rules: [
@@ -190,7 +575,12 @@ function getRulesStore(): AutoloopRulesStore {
   rulesStore = new AutoloopRulesStore({
     homeDir: home,
     skipCheck: demo,
-    spawnImpl: autoloopCli
+    spawnImpl: autoloopCli,
+    // P12 弹药库：规则 prompt 的 @prompt:<id> 下发前替换为提示词库正文（R7，永不悬空）
+    promptResolver: (id) => {
+      const hit = promptLibrary.load().prompts.find((x) => x.id === id && !x.trashed)
+      return hit && !hit.locked ? hit.body : null
+    }
   })
   return rulesStore
 }
@@ -236,8 +626,7 @@ function showOwnedOpenDialog(options: Electron.OpenDialogOptions): Promise<Elect
 /**
  * 审计实例的最低门槛：显式放行 + 隔离 userData。所有审计专用旁路都先过这里，正常运行时两边都不成立。
  */
-const isAuditInstance = (): boolean =>
-  process.env['AIISLAND_ALLOW_AUDIT_INSTANCE'] === '1' && Boolean(process.env['AIISLAND_AUDIT_USER_DATA']?.trim())
+const isAuditInstance = (): boolean => allowAuditInstance
 
 /**
  * 审计实例（隔离 userData + 显式放行 + 指定导出目录）里免弹窗直接落盘。
@@ -312,9 +701,36 @@ const forwarderPath = (name: string): string => {
 //   ② hooks（实测：桌面端会触发审批/事件，CLI 不触发）→ 有则获得审批能力，没有也不影响 ①。
 //   notify 在 Windows 被 OpenAI computer-use 独占，不安装。
 function doInstallHooks(): void {
+  if (isolatedSuper) throw new Error('演示或审计实例不安装真实 hooks')
   installClaudeCode(forwarderPath('cc-forward.mjs'))
   installCodex(forwarderPath('codex-forward.mjs'))
   if (process.platform !== 'win32') installCodexNotify(forwarderPath('codex-notify.mjs'))
+}
+
+// hooks 安装延迟路径：渲染层首屏（did-finish-load）或 3s 兜底，先到先用。
+// 取舍：安装要写 ~/.claude/settings.json 与 ~/.codex，杀软实时扫描下可能秒级阻塞——曾把
+// 开机冷启动卡到窗口迟迟不出。延迟的代价是"岛刚启动这几秒内开始的 CLI 会话不监控 ≈ 岛没开"
+// （转发脚本 fail-open，绝不卡住用户 CLI），换窗口立即可用，值得。
+// audit:startup 靠 [startup] hooks-deferred-* 标记断言这条路径真的被调度并执行过。
+let hooksDeferredScheduled = false
+function scheduleDeferredHooks(wanted: boolean): void {
+  if (hooksDeferredScheduled) return
+  hooksDeferredScheduled = true
+  const fire = (): void => {
+    startupMark(wanted ? 'hooks-deferred-fire' : 'hooks-deferred-skip')
+    if (!wanted) return
+    try {
+      doInstallHooks()
+    } catch (err) {
+      console.error('[hooks] install failed:', err)
+    }
+  }
+  const timer = setTimeout(fire, 3000)
+  timer.unref?.()
+  win?.webContents.once('did-finish-load', () => {
+    clearTimeout(timer)
+    fire()
+  })
 }
 
 // 系统托盘：常驻应用的可见入口（窗口不在任务栏，没有托盘就无法正常退出）
@@ -532,6 +948,9 @@ function createWindow(): void {
     webPreferences: appWebPreferences()
   })
   hardenWindow(win)
+  // 首窗可交互的两个时刻标记（audit:startup 断言用；once：reload/activate 重建窗口不重复打点）
+  win.once('show', () => startupMark('window-show'))
+  win.webContents.once('did-finish-load', () => startupMark('did-finish-load'))
 
   win.setAlwaysOnTop(true, 'screen-saver')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
@@ -1007,7 +1426,11 @@ store.on('change', () => {
   const wait = snap.agents.filter((a) => a.status === 'waiting')
   const newPend = pend.filter((a) => a.requestId && !prevPending.has(a.requestId))
   const newWait = wait.filter((a) => !prevWaiting.has(a.id))
-  if ((newPend.length > 0 || newWait.length > 0) && !dndActive) {
+  // WP-18 循环审批静默档（保守默认 normal）：quiet 下带 loopRun 的会话审批/计划卡只入队不打断
+  // （不响铃不弹岛；快照照常推给渲染层进决策队列与分区卡片；等待回复照常提醒；绝不自动放行）
+  const loudPend = newPend.filter((a) => !loopApprovalSilent(a.loopRun, superMain.loopApproval, a.isPlan ? 'plan' : 'approval'))
+  const loudWait = newWait.filter((a) => !loopApprovalSilent(a.loopRun, superMain.loopApproval, 'waiting'))
+  if ((loudPend.length > 0 || loudWait.length > 0) && !dndActive) {
     if (win) {
       if (!externalYield?.isLowered()) win.setAlwaysOnTop(true, 'screen-saver')
       win.moveTop()
@@ -1015,9 +1438,9 @@ store.on('change', () => {
     }
     if (soundPref.on) {
       // 优先级：危险审批 > 一般审批 > 等待回复（同时到达时只响最重要的一声）
-      const key = newPend.some((a) => !a.isPlan && DANGER_RE.test(a.command || ''))
+      const key = loudPend.some((a) => !a.isPlan && DANGER_RE.test(a.command || ''))
         ? soundPref.map.danger
-        : newPend.length > 0
+        : loudPend.length > 0
           ? soundPref.map.approval
           : soundPref.map.waiting
       playSound(key)
@@ -1030,33 +1453,105 @@ store.on('change', () => {
 // Super-Agent 快照推送（事件驱动，渲染层零轮询）。新的待拍板卡片与 Agents 审批同权重提醒：
 // 置顶弹岛（不抢键盘焦点）+ 响铃，与 store.on('change') 的 PreToolUse 行为对齐。
 let prevSuperCards = new Set<string>()
+/** WP-17 通知预算：循环 ask 响铃合并窗（同类 5 分钟至多 1 次） */
+let superBellAt = 0
+// ===== WP-15 夜间静默（默认关，saveState.superAgent.nightQuiet）：静默窗内 ask 卡照常入队，
+// 不响铃不弹岛；出窗瞬间把静默期账本结成一条「昨夜战报」横幅（复用快照 warnings 通道） =====
+let nightLedger: { asks: number; byRule: Record<string, number> } | null = null
+let nightQuietPrev: boolean | null = null
+const nightWarnings = new Map<string, SuperSystemWarning>()
+/** 窗沿检测（每次推送 + 60s 兜底各调一次）：出窗瞬间出一条战报横幅。返回是否新出了战报。 */
+const nightQuietTick = (): boolean => {
+  const q = superMain.nightQuiet
+  if (!q || q.enabled !== true) {
+    nightLedger = null
+    nightQuietPrev = false
+    return false
+  }
+  const now = new Date()
+  const cur = nightQuietActive(q, now)
+  const prev = nightQuietPrev
+  nightQuietPrev = cur
+  if (!cur) {
+    const report = nightLedger
+    nightLedger = null
+    if (prev === true && report && report.asks > 0) {
+      const { fromDay, toDay } = nightReportDays(q, now)
+      const cost = getRuleHealth().costOfDays(Object.keys(report.byRule), fromDay, toDay)
+      const at = now.getTime()
+      nightWarnings.set(`night-report:${toDay}`, {
+        id: `night-report:${toDay}`, tone: 'warn', at, until: at + 4 * 3600_000,
+        text: nightReportText({ asks: report.asks, byRule: report.byRule, from: q.from, to: q.to, costUsd: cost })
+      })
+      return true
+    }
+    return false
+  }
+  nightLedger = nightLedger ?? { asks: 0, byRule: {} }
+  return false
+}
+/** 过期战报清理后合流进快照 warnings（decorateSuperSnapshot 调用）。 */
+const nightWarningsList = (): SuperSystemWarning[] => {
+  const now = Date.now()
+  for (const [id, w] of nightWarnings) if (w.until <= now) nightWarnings.delete(id)
+  return [...nightWarnings.values()]
+}
 /** 推送节流：高频 SSE（几十条/秒）不能把整座 App 重渲染几十次——首次立即推，250ms 内合并 */
 let superPushTrailing: NodeJS.Timeout | null = null
-let superPushPending = false
-const pushSuperSnapshot = (): void => {
-  const snap = superStore.snapshot()
+let superPushPending: 'provider' | 'decoration' | null = null
+const pushSuperSnapshot = (providerChange: boolean): void => {
+  nightQuietTick() // 窗沿检测先行：战报横幅并入本次装饰快照
+  const snap = decorateSuperSnapshot(superStore.snapshot())
   safeSend('super-snapshot', snap)
+  if (!providerChange) return // 证据或 live 数字变化只重画，不 refresh、不跑门、不重做冻结/通知动作
   const askIds = snap.decisions.filter((d) => d.kind === 'ask').map((d) => d.id)
   const newAsk = askIds.filter((id) => !prevSuperCards.has(id))
-  if (newAsk.length > 0 && !dndActive) {
-    if (win) {
-      if (!externalYield?.isLowered()) win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
-      win.showInactive() // 显示但不抢键盘焦点
+  // 冻结期新 ask 卡不响铃不置顶（WP-4）；静默窗内同样只入队（WP-15，账本记战报）；
+  // 重启对账 + 预算熔断/重试风暴检测（异步，结果进下个快照）
+  const frozen = !!snap.freeze
+  const quietNow = nightQuietActive(superMain.nightQuiet, new Date())
+  checkSuperBudget() // 同一串行通道内对账/检查；状态变动只补推装饰，不递归检查
+  lastSuperRules = snap.rules.map((r) => r.name)
+  currentlyPausedSuper = new Set(snap.rules.filter((r) => r.paused).map((r) => r.name))
+  if (newAsk.length > 0 && quietNow) {
+    // WP-15：静默期只记账（ask 数 + 规则分布），不响铃不弹岛；出窗时由 nightQuietTick 结账
+    nightLedger = nightLedger ?? { asks: 0, byRule: {} }
+    for (const id of newAsk) {
+      const d = snap.decisions.find((x) => x.id === id)
+      if (!d) continue
+      nightLedger.asks += 1
+      if (d.rule) nightLedger.byRule[d.rule] = (nightLedger.byRule[d.rule] ?? 0) + 1
     }
-    if (soundPref.on) playSound(soundPref.map.approval)
+  } else if (newAsk.length > 0 && !dndActive && !frozen) {
+    // WP-17 通知预算：同类响铃至多 5 分钟 1 次（窗口仍弹，响铃交给队列条计数吸收）
+    if (Date.now() - superBellAt > 5 * 60_000) {
+      superBellAt = Date.now()
+      if (win) {
+        if (!externalYield?.isLowered()) win.setAlwaysOnTop(true, 'screen-saver')
+        win.moveTop()
+        win.showInactive() // 显示但不抢键盘焦点
+      }
+      if (soundPref.on) playSound(soundPref.map.approval)
+    }
   }
   prevSuperCards = new Set(askIds)
 }
-superStore.on('change', () => {
-  if (superPushTrailing) { superPushPending = true; return }
-  pushSuperSnapshot()
+function scheduleSuperPush(providerChange: boolean): void {
+  if (superPushTrailing) {
+    if (providerChange || !superPushPending) superPushPending = providerChange ? 'provider' : 'decoration'
+    return
+  }
   superPushTrailing = setTimeout(() => {
     superPushTrailing = null
-    if (superPushPending) { superPushPending = false; pushSuperSnapshot() }
+    const pending = superPushPending; superPushPending = null
+    if (pending) scheduleSuperPush(pending === 'provider')
   }, 250)
   superPushTrailing.unref?.()
-})
+  pushSuperSnapshot(providerChange)
+}
+superStore.on('change', () => scheduleSuperPush(true))
+// WP-15 窗沿兜底：夜间无事件推送时也要在出窗（如 08:00 后 1 分钟内）结出战报；空闲时只是一次本地时钟判断
+setInterval(() => { if (nightQuietTick()) scheduleSuperPush(false) }, 60_000).unref?.()
 
 // 抓取网页正文 + <title>（问答附件与知识库共用）；粗提正文，压缩空白，截断上限
 // 外部抓取（网页正文等）响应体上限：慢速流式响应也能在超限后立刻中止，防主进程 OOM
@@ -1379,6 +1874,8 @@ function wireIpc(): void {
   ipcMain.on('pty-kill', (_e, id: string) => ptyKill(String(id)))
   ipcMain.handle('terminal-workspace-load', () => terminalWorkspace.load())
   ipcMain.on('terminal-workspace-save', (_e, state: TerminalWorkspaceState) => terminalWorkspace.save(state))
+  ipcMain.handle('prompts-load', () => promptLibrary.load())
+  ipcMain.on('prompts-save', (_e, lib: PromptLibrary) => promptLibrary.save(lib))
   ipcMain.handle('terminal-workspace-clear-snapshots', () => terminalWorkspace.clearSnapshots())
   ipcMain.handle('terminal-project-inspect', (_e, cwd: string) => inspectTerminalProject(String(cwd || '')))
   ipcMain.handle('terminal-workspace-export', async (_e, state: TerminalWorkspaceState) => {
@@ -1494,7 +1991,7 @@ function wireIpc(): void {
   ipcMain.on('agent-followup-cancel', (_e, runId: string) => cancelFollowup(String(runId || '')))
 
   ipcMain.on('set-autostart', (_e, on: boolean) => {
-    app.setLoginItemSettings({ openAtLogin: on })
+    if (!isolatedSuper) app.setLoginItemSettings({ openAtLogin: on })
   })
 
   ipcMain.on('reposition', (_e, opts: { follow: boolean; monitorIndex: number }) => {
@@ -1542,6 +2039,7 @@ function wireIpc(): void {
   })
 
   ipcMain.handle('uninstall-hooks', () => {
+    if (isolatedSuper) return { ok: false, error: '演示或审计实例不卸载真实 hooks' }
     try {
       uninstallClaudeCode(forwarderPath('cc-forward.mjs'))
       uninstallCodex(forwarderPath('codex-forward.mjs'))
@@ -2030,8 +2528,11 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
       return { ok: true, session: result.manifest, url: pathToFileURL(result.filePath).href }
     } catch (error) { return { ok: false, error: String(error instanceof Error ? error.message : error) } }
   })
-  ipcMain.handle('recording-session-list', () => {
-    try { return { ok: true, sessions: recordingSessions.list() } }
+  ipcMain.handle('recording-session-list', async () => {
+    try {
+      await recordingSessions.whenReady() // 磁盘扫描后台化：就绪前回答，渲染层会把"扫描中"的空表缓存成"没有素材"
+      return { ok: true, sessions: recordingSessions.list() }
+    }
     catch (error) { return { ok: false, error: String(error instanceof Error ? error.message : error) } }
   })
   ipcMain.handle('recording-session-recover', async (_event, id: string) => {
@@ -2050,6 +2551,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     catch (error) { return { ok: false, error: String(error instanceof Error ? error.message : error) } }
   })
   ipcMain.handle('recording-export-session', async (event, id: string, request: RecordingExportRequest) => {
+    await recordingSessions.whenReady()
     const session = recordingSessions.getFile(String(id || ''))
     if (!session) return { ok: false, error: '录制会话不存在或已清理' }
     return exportRecordingPath(event, session.filePath, request)
@@ -2101,6 +2603,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     return stopObsVirtualCamera({ obsUrl: String(options?.obsUrl || ''), password: String(options?.password || '') })
   })
   ipcMain.handle('recording-transcribe-session', async (_event, id: string, cfg: LlmRequestConfig, model: string, language: 'auto' | 'zh' | 'en') => {
+    await recordingSessions.whenReady()
     const session = recordingSessions.getFile(String(id || ''))
     if (!session) return { ok: false, error: '录制会话不存在或已清理' }
     if (!session.manifest.hasAudio) return { ok: false, error: '该录制没有音轨' }
@@ -2111,16 +2614,21 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   })
   ipcMain.handle('recording-project-save', async (_event, input: RecordingProjectSaveInput) => {
     try {
+      await recordingSessions.whenReady()
       if (!recordingSessions.getFile(String(input?.sessionId || ''))) return { ok: false, error: '工程关联的录屏素材不存在或已清理' }
       return { ok: true, project: await recordingProjects.save(input) }
     } catch (error) { return { ok: false, error: String(error instanceof Error ? error.message : error) } }
   })
   ipcMain.handle('recording-project-list', async () => {
-    try { return { ok: true, projects: recordingProjects.list() } }
+    try {
+      await recordingProjects.whenReady()
+      return { ok: true, projects: recordingProjects.list() }
+    }
     catch (error) { return { ok: false, error: String(error instanceof Error ? error.message : error) } }
   })
   ipcMain.handle('recording-project-load', async (_event, id: string) => {
     try {
+      await recordingProjects.whenReady()
       const project = recordingProjects.load(String(id || ''))
       if (!project) return { ok: false, error: '录屏工程不存在' }
       if (!recordingSessions.getFile(project.sessionId)) return { ok: false, error: '工程素材已被清理，无法继续编辑' }
@@ -2280,23 +2788,52 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   ipcMain.handle('kb-sample-chunks', (_e, max?: number, sourceId?: string) => kbGuard(() => kb.sampleChunks(max || 20, sourceId)))
   ipcMain.handle('kb-get-wiki', async () => { try { return await kb.getWiki() } catch { return {} } })
   ipcMain.handle('kb-save-wiki', (_e, key: string, md: string) => kbGuard(() => kb.saveWiki(String(key), String(md), Date.now())))
-  ipcMain.handle('load-state', () => loadState())
+  ipcMain.handle('load-state', () => withoutSourceKeys(loadState()))
   // ===== Super-Agent（后台自主循环）=====
   const superProvider = (id: string): SuperProvider | null => superStore.find(String(id || '')) || null
   ipcMain.handle('super-snapshot', async () => {
     // 手动拉取即触发一次刷新（后台仍由 provider 自己的轮询/目录监听驱动）
     void superStore.refreshAll()
-    return superStore.snapshot()
+    return decorateSuperSnapshot(superStore.snapshot())
   })
   ipcMain.handle('super-answer', (_e, provider: string, cardId: number, choice?: number, text?: string): Promise<SuperActionResult> => {
     const p = superProvider(provider)
     if (!p?.answer) return Promise.resolve({ ok: false, error: '该循环不支持回答卡片' })
-    return p.answer(Number(cardId), typeof choice === 'number' ? choice : undefined, typeof text === 'string' ? text : undefined)
+    const result = p.answer(Number(cardId), typeof choice === 'number' ? choice : undefined, typeof text === 'string' ? text : undefined)
+    void result.then((r) => {
+      if (!r.ok) return
+      // §F.3 幂等：SSE 迁移事件若先到已代为入账（极少见的乱序），这里跳过，不双计
+      if (!superDedupe.mark(String(provider || ''), Number(cardId))) return
+      const card = superStore.snapshot().decisions.find((d) => d.provider === String(provider || '') && d.id === `${String(provider || '')}:${Number(cardId)}`)
+      void getDecisionLog().append({
+        provider: String(provider || ''), rule: card?.rule ?? '', lane: card?.lane ?? null, cardId: Number(cardId),
+        action: 'answer', choice: typeof choice === 'number' ? choice : undefined,
+        choiceText: typeof choice === 'number' ? card?.options?.[choice] : undefined,
+        text: typeof text === 'string' && text ? text : undefined,
+        latencyMs: card?.createdAt ? Date.now() - card.createdAt : undefined
+      }).then(() => { void getMemoryCadence().observeDecision(card?.rule ?? ''); return getRuleHealth().decide(card?.rule ?? '', 'answer') }).catch(() => {})
+      // WP-6 autoPromote：干净签收（无自由文本）计一笔；带文本是打回/有保留，由观察器重置连击
+      if (superMain.autoPromote) getAutoPromoter().observeAnswer(card?.rule ?? '', typeof text === 'string' && text ? text : undefined)
+    })
+    return result
   })
   ipcMain.handle('super-resolve', (_e, provider: string, cardId: number, reason: string): Promise<SuperActionResult> => {
     const p = superProvider(provider)
     if (!p?.resolve) return Promise.resolve({ ok: false, error: '该循环不支持结案卡片' })
-    return p.resolve(Number(cardId), String(reason || '无需决定'))
+    const result = p.resolve(Number(cardId), String(reason || '无需决定'))
+    void result.then((r) => {
+      if (!r.ok) return
+      // §F.3 幂等：同上，与外部迁移事件共享判重
+      if (!superDedupe.mark(String(provider || ''), Number(cardId))) return
+      const card = superStore.snapshot().decisions.find((d) => d.provider === String(provider || '') && d.id === `${String(provider || '')}:${Number(cardId)}`)
+      void getDecisionLog().append({
+        provider: String(provider || ''), rule: card?.rule ?? '', lane: card?.lane ?? null, cardId: Number(cardId),
+        action: 'resolve', text: String(reason || '')
+      }).then(() => { void getMemoryCadence().observeDecision(card?.rule ?? ''); return getRuleHealth().decide(card?.rule ?? '', 'resolve') }).catch(() => {})
+      // WP-6 autoPromote：resolve（无需决定）不是签收，打断连击
+      if (superMain.autoPromote) getAutoPromoter().observeResolve(card?.rule ?? '')
+    })
+    return result
   })
   ipcMain.handle('super-stop-run', (_e, provider: string, runId: number): Promise<SuperActionResult> => {
     const p = superProvider(provider)
@@ -2324,17 +2861,21 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     return p.why(Number(runId))
   })
   // 可视化编排：rules.json 读取 / 官方 check 校验 / 备份式保存
-  ipcMain.handle('super-rules-read', (): SuperRulesResult => getRulesStore().read())
-  ipcMain.handle('super-rules-validate', (_e, json: string) => getRulesStore().validate(String(json || '')))
-  ipcMain.handle('super-rules-create', (): SuperRulesResult => getRulesStore().createTemplate())
-  ipcMain.handle('super-rules-save', async (_e, json: string): Promise<SuperRulesResult> => {
-    const r = await getRulesStore().save(String(json || ''))
-    // 刷新已注册的 provider（演示模式只有 demo provider，别去戳未启动的真实拉取）
-    if (r.ok) void superStore.refreshAll()
+  ipcMain.handle('super-rules-read', (): SuperRulesResult => mayEditLocalRules() ? getRulesStore().read() : remoteRulesDenied())
+  ipcMain.handle('super-rules-validate', (_e, json: string) => mayEditLocalRules() ? getRulesStore().validate(json) : remoteRulesDenied())
+  ipcMain.handle('super-rules-create', (): SuperRulesResult => mayEditLocalRules() ? getRulesStore().createTemplate() : remoteRulesDenied())
+  wireSuperGuardIpc()
+  ipcMain.handle('super-rules-save', async (_e, superJson: string): Promise<SuperRulesResult> => {
+    if (!mayEditLocalRules()) return remoteRulesDenied()
+    const r = await getRulesStore().save(superJson)
+    if (r.ok) {
+      invalidateSuperRulesMeta()
+      void superStore.refreshAll()
+    }
     return r
   })
   ipcMain.on('save-state', (_e, state: Record<string, unknown>) => {
-    scheduleSave(state)
+    if (!win || _e.sender !== win.webContents || _e.senderFrame !== win.webContents.mainFrame) return
     // 同步主进程的提示音偏好（按类型的声效映射）—— 即时生效，不随防抖延迟
     const s = state as { settings?: { sound?: boolean; clipWatch?: boolean }; soundMap?: Record<string, string>; approvalPolicy?: Parameters<typeof setApprovalPolicy>[0]; verificationRules?: VerificationRules; superAgent?: Partial<SuperAgentSettings> }
     if (typeof s.settings?.sound === 'boolean') soundPref.on = s.settings.sound
@@ -2342,13 +2883,38 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     if (s.soundMap && typeof s.soundMap === 'object') Object.assign(soundPref.map, s.soundMap)
     // Super-Agent 连接配置（密钥随 config.json 整体 DPAPI 加密落盘）—— enabled 变化即时启停轮询
     if (s.superAgent && typeof s.superAgent === 'object') {
-      autoloop.configure({
-        ...(typeof s.superAgent.enabled === 'boolean' ? { enabled: s.superAgent.enabled } : {}),
-        ...(typeof s.superAgent.url === 'string' ? { url: s.superAgent.url } : {}),
-        ...(typeof s.superAgent.ownerKey === 'string' ? { ownerKey: s.superAgent.ownerKey } : {}),
-        ...(typeof s.superAgent.pollMs === 'number' ? { pollMs: s.superAgent.pollMs } : {})
-      })
+      configureSuper(s.superAgent)
     }
+    // WP-2/4：验证门配置、预算与冻结状态随 save-state 同步主进程（主进程是运行时权威）
+    if (s.superAgent && typeof s.superAgent === 'object') {
+      const sup = s.superAgent
+      if (sup.verifyConfigs !== undefined) { superMain.verifyConfigs = sup.verifyConfigs; verifyGate.setConfigs(sup.verifyConfigs) }
+      const b = budgetConfig(sup.budget) // 接受 Profile / 编辑器的阈值，忽略 renderer 的 tripped、freeze 与确认水位
+      if (b && JSON.stringify(b) !== JSON.stringify(superMain.budget)) { superMain.budget = b; checkSuperBudget() }
+      // M3：陪伴设置与信任等级随 save-state 水合主进程缓存（主进程是运行时权威）
+      if (sup.ruleSettings && typeof sup.ruleSettings === 'object') superMain.ruleSettings = sup.ruleSettings
+      // WP-15 夜间静默开关即时生效（渲染层一旦渲染开关行就始终携带该字段，enabled:false 即关闭）
+      if (sup.nightQuiet !== undefined) superMain.nightQuiet = sup.nightQuiet
+      // WP-18 循环审批静默档即时生效（同 nightQuiet：渲染层 Segmented 一渲染就始终携带该字段）
+      if (sup.loopApproval === 'normal' || sup.loopApproval === 'quiet') superMain.loopApproval = sup.loopApproval
+      // §F.6 记忆回写节奏即时生效（同 loopApproval：渲染层 Segmented 一渲染就始终携带该字段）
+      if (sup.memoryCadence !== undefined) getMemoryCadence().setMode(sup.memoryCadence)
+      // WP-6 autoPromote（默认关）：字段不在 protocol 类型里，随 saveState.superAgent 整体落盘（渲染层信任面板开关）
+      if (typeof (sup as Partial<SuperAgentSettings> & { autoPromote?: unknown }).autoPromote === 'boolean') {
+        superMain.autoPromote = (sup as Partial<SuperAgentSettings> & { autoPromote?: boolean }).autoPromote
+      }
+      if (sup.trust && typeof sup.trust === 'object') {
+        superMain.trustLevels = sup.trust
+        for (const [rule, level] of Object.entries(sup.trust)) {
+          if (level !== 'shadow' && level !== 'suggest' && level !== 'bounded' && level !== 'auto') continue
+          const prev = superMain.trustEntries?.[rule]
+          if (!prev || prev.level !== level) {
+            superMain.trustEntries = { ...superMain.trustEntries, [rule]: { provider: prev?.provider ?? '', rule, level, since: prev?.since ?? Date.now(), reason: prev?.reason ?? '从持久化恢复' } }
+          }
+        }
+      }
+    }
+    scheduleSave(freezeEngine.mergeState(withoutSourceKeys(state), superMain.budget))
     // 审批策略随 save-state 全量同步（主进程为强制执行方）
     if (s.approvalPolicy && typeof s.approvalPolicy === 'object') setApprovalPolicy(s.approvalPolicy)
     // 验收规则随 save-state 同步：命令结果要不要留作证据，主进程说了算
@@ -2363,10 +2929,351 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   ipcMain.on('approval-session-allow', (_e, agentId: string, command: string) => approvalSessionAllow(String(agentId), String(command)))
 }
 
+/** WP-2/4 的 IPC：验证门配置读写、证据查询、冻结与预算（挂接在 wireIpc 内调用） */
+function wireSuperGuardIpc(): void {
+  ipcMain.handle('super-verify-get', (_e, rule: string) => verifyGate.getConfig(String(rule || '')))
+  ipcMain.handle('super-verify-set', (_e, rule: string, cfg: SuperVerifyConfig): { ok: boolean } => {
+    const name = String(rule || '').trim()
+    if (!name) return { ok: false }
+    const next = { ...superMain.verifyConfigs, [name]: cfg }
+    superMain.verifyConfigs = next
+    verifyGate.setConfigs(next)
+    pushSuperSettings()
+    return { ok: true }
+  })
+  ipcMain.handle('super-evidence', (_e, provider: string, runId: number) => {
+    const ev = verifyGate.evidenceOf(String(provider || ''), Number(runId))
+    return ev
+      ? { ok: true, evidence: { ...ev, rule: undefined } as never }
+      : { ok: false, error: '该轮没有验证证据（规则未启用验证门，或岛离线时错过窗口）' }
+  })
+  ipcMain.handle('super-freeze', () => freezeEngine.describe())
+  const guardOwner = (e: Electron.IpcMainInvokeEvent) => win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame
+  ipcMain.handle('super-freeze-set', async (e, frozen: boolean, reason?: string) => {
+    if (!guardOwner(e) || typeof frozen !== 'boolean') return { ok: false, error: '仅主窗口可以冻结或解冻' }
+    return frozen ? freezeEngine.freeze(undefined, 'manual', typeof reason === 'string' ? reason : undefined) : freezeEngine.thaw()
+  })
+  ipcMain.handle('super-budget-get', () => freezeEngine.budgetWithTrip(superMain.budget) ?? { enabled: false })
+  ipcMain.handle('super-budget-set', (e, raw: SuperBudget): { ok: boolean } => {
+    const b = budgetConfig(raw)
+    if (!guardOwner(e) || !b) return { ok: false }
+    superMain.budget = b
+    persistFreezeSettings(true); checkSuperBudget()
+    return { ok: true }
+  })
+  // ===== WP-11/12：secrets.env 验签密钥 / 来源密钥 / 事件发射 / 链路草稿 =====
+  const sourceIpc = <A extends unknown[], R>(channel: string, action: (...args: A) => R): void => {
+    ipcMain.handle(channel, (event, ...args: A) => win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame
+      ? action(...args) : { ok: false, exists: false, error: '仅主窗口可以操作来源' })
+  }
+  sourceIpc('super-secrets-status', superEmit.webhookStatus.bind(superEmit))
+  sourceIpc('super-secrets-set', superEmit.webhookSet.bind(superEmit))
+  sourceIpc('super-source-key-status', superEmit.status.bind(superEmit))
+  sourceIpc('super-source-key-new', superEmit.keyNew.bind(superEmit))
+  sourceIpc('super-source-key-reveal', superEmit.reveal.bind(superEmit))
+  sourceIpc('super-emit-preview', superEmit.preview.bind(superEmit))
+  sourceIpc('super-emit-test', superEmit.emitTest.bind(superEmit))
+  ipcMain.handle('super-draft-get', () => getDraftStore().get())
+  ipcMain.handle('super-draft-set', (_e, draft: Record<string, unknown> | null) => getDraftStore().set(draft))
+  // ===== M3：裁决日志 / 记忆 / 健康分 / 黑匣子 / 陪伴 / 领域包 =====
+  ipcMain.handle('super-decisions', (_e, rule?: string, limit?: number) =>
+    getDecisionLog().page(rule ? String(rule) : undefined, Math.min(Number(limit) || 50, 200)).then((items) => ({ ok: true as const, items })).catch((e) => ({ ok: false as const, error: String(e instanceof Error ? e.message : e) })))
+  ipcMain.handle('super-memory-write', (_e, rule: string, md: string): { ok: boolean; path?: string; error?: string } => {
+    const name = sanitizeRuleFile(rule)
+    if (!name) return { ok: false, error: '缺少规则名' }
+    if (typeof md !== 'string' || !md.trim()) return { ok: false, error: '记忆内容为空' }
+    if (md.length > 65536) return { ok: false, error: '记忆内容过长' }
+    try {
+      const dir = join(app.getPath('userData'), 'super', 'memory')
+      mkdirSync(dir, { recursive: true })
+      const file = join(dir, `${name}.md`)
+      writeFileSync(file, md, 'utf8')
+      // §F.6：记录「提炼发生」——weekly 档以「上次提醒后是否写过记忆」免打扰已提炼过的规则
+      void getMemoryCadence().noteMemoryWrite(String(rule || '').trim())
+      return { ok: true, path: file }
+    } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) } }
+  })
+  // §F.6 记忆导出/共享的读取面：只读记忆 md（decisions.jsonl 原始日志绝不从这里出去）
+  ipcMain.handle('super-memory-read', (_e, rule: string): { ok: boolean; md?: string; error?: string } => {
+    const name = sanitizeRuleFile(rule)
+    if (!name) return { ok: false, error: '缺少规则名' }
+    try {
+      return { ok: true, md: readFileSync(join(app.getPath('userData'), 'super', 'memory', `${name}.md`), 'utf8') }
+    } catch { return { ok: true, md: '' } // 无记忆文件 = 空记忆，不是错误
+    }
+  })
+  ipcMain.handle('super-memory-list', (): { ok: boolean; items?: { rule: string; md: string }[]; error?: string } => {
+    try {
+      const dir = join(app.getPath('userData'), 'super', 'memory')
+      const items = readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => ({ rule: f.slice(0, -3), md: readFileSync(join(dir, f), 'utf8') }))
+      return { ok: true, items }
+    } catch { return { ok: true, items: [] } }
+  })
+  ipcMain.handle('super-health', () => {
+    try {
+      const rh = getRuleHealth()
+      const rules = superStore.snapshot().rules
+      const items = rules.map((r) => ({ rule: r.name, health: rh.score(r.name) }))
+      // WP-7 周回顾：按规则聚合的周桶（与 items 同序；渲染层「本周回顾」折叠块数据源）
+      const weekly = rules.map((r) => ({ rule: r.name, weeks: rh.weeklyOf(r.name) }))
+      return { ok: true, items, weekly }
+    } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) } }
+  })
+  ipcMain.handle('super-facts', (_e, q: { types?: string[]; rule?: string; limit?: number }) => ({ ok: true, items: factJournal.query(q ?? {}) }))
+  ipcMain.handle('super-rule-island-get', (_e, rule: string) => superMain.ruleSettings?.[String(rule || '')] ?? {})
+  ipcMain.handle('super-rule-island-set', (_e, rule: string, s: SuperRuleIslandSettings): { ok: boolean } => {
+    const name = String(rule || '').trim()
+    if (!name) return { ok: false }
+    const clean: SuperRuleIslandSettings = {
+      ...(Number.isFinite(s?.expectedMinutes) && (s.expectedMinutes as number) > 0 ? { expectedMinutes: Number(s.expectedMinutes) } : {}),
+      ...(Array.isArray(s?.watchFiles) && { watchFiles: s.watchFiles.map((f) => String(f).slice(0, 200)).filter(Boolean).slice(0, 12) }),
+      ...(Array.isArray(s?.requiredTools) && { requiredTools: s.requiredTools.map((f) => String(f).slice(0, 40)).filter(Boolean).slice(0, 8) })
+    }
+    superMain.ruleSettings = { ...superMain.ruleSettings, [name]: clean }
+    pushSuperSettings()
+    return { ok: true }
+  })
+  ipcMain.handle('super-domain-packs', async () => {
+    try {
+      const registry = getPackRegistry()
+      const packs = await registry.list()
+      return { ok: true, packs: registry.enabled(packs) }
+    } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) } }
+  })
+  ipcMain.handle('super-domain-pack-set', async (_e, id: string, enabled: boolean) => {
+    if (!String(id || '')) return { ok: false, error: '缺少包 id' }
+    await getPackRegistry().setEnabled(String(id), enabled !== false)
+    return { ok: true }
+  })
+  // ===== WP-11 预设管理器：用户验证门预设（guardOwner 语义照邻近 handler；store 永不抛错，失败走 {ok:false,error}）=====
+  ipcMain.handle('super-user-presets', (e): { ok: boolean; presets?: UserVerifyPreset[]; error?: string } => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取验证预设' }
+    return { ok: true, presets: getUserPresets().list() }
+  })
+  ipcMain.handle('super-user-preset-add', (e, label: string, commands: string[]): UserPresetWriteResult => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以保存验证预设' }
+    return getUserPresets().add({ label, commands })
+  })
+  ipcMain.handle('super-user-preset-rename', (e, id: string, label: string): UserPresetWriteResult => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以改名验证预设' }
+    return getUserPresets().rename(id, label)
+  })
+  ipcMain.handle('super-user-preset-remove', (e, id: string): UserPresetWriteResult => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以删除验证预设' }
+    return getUserPresets().remove(id)
+  })
+  // ===== WP-6 信任阶梯：查档 / 设档（降影子两段确认；晋升逐级；普通降级走速率闸）=====
+  const TRUST_LEVELS: TrustLevel[] = ['shadow', 'suggest', 'bounded', 'auto']
+  const superProvider = (id: string): SuperProvider | null => superStore.find(String(id || '')) || null
+  ipcMain.handle('super-trust-get', (_e, rule: string): SuperTrustEntry | null => {
+    const name = String(rule || '').trim()
+    const hit = trustLadder.entry(name)
+    if (hit) return hit
+    const saved = superMain.trustLevels?.[name]
+    return saved === 'shadow' || saved === 'suggest' || saved === 'bounded' || saved === 'auto'
+      ? { provider: '', rule: name, level: saved, since: 0, reason: '从持久化恢复' }
+      : null
+  })
+  ipcMain.handle('super-trust-set', async (e, _provider: string, rule: string, level: TrustLevel, opts?: { confirmed?: boolean; reason?: string }): Promise<{ ok: boolean; plan?: SuperTrustPlan; entry?: SuperTrustEntry; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以调整信任档位' }
+    if (level !== 'shadow' && level !== 'suggest' && level !== 'bounded' && level !== 'auto') return { ok: false, error: `未知信任档位：${String(level)}` }
+    const name = String(rule || '').trim()
+    if (!name) return { ok: false, error: '缺少规则名' }
+    const reason = typeof opts?.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : '人工在岛内调整'
+    const confirmed = opts?.confirmed === true
+    const current = trustLadder.levelOf(name)
+    if (current === level) return { ok: true, entry: trustLadder.entry(name) ?? undefined } // 同档位幂等返回
+    const rankOf = (l: TrustLevel): number => TRUST_LEVELS.indexOf(l)
+    const step = rankOf(level) - rankOf(current)
+    if (Math.abs(step) !== 1) return { ok: false, error: `信任只能逐级调整（当前 ${LEVEL_LABEL[current]}），请先调到相邻档` }
+    const fail = (err: unknown): { ok: false; error: string } => ({ ok: false, error: String(err instanceof Error ? err.message : err) })
+    const readRulesOrError = (): { rules?: AutoloopRules; error?: string } => {
+      if (!mayEditLocalRules()) return { error: '当前目标不是本机中台，不能改写本机规则文件' }
+      const r = getRulesStore().read()
+      return r.ok && r.rules ? { rules: r.rules } : { error: r.error || '读不到 rules.json，无法生成信任计划' }
+    }
+    const persistTrust = (entry: SuperTrustEntry): void => {
+      superMain.trustLevels = { ...superMain.trustLevels, [name]: entry.level }
+      superMain.trustEntries = { ...superMain.trustEntries, [name]: entry }
+      pushSuperSettings()
+      void getDecisionLog().append({ provider: '', rule: name, cardId: 0, action: 'trust', text: reason }).catch(() => {})
+    }
+    if (step === 1) {
+      // 晋升：先出计划给人确认；L0→L1 的计划要恢复真实 Agent（shadowAgentId 非空 → rules.json 落盘），L1→L2/L2→L3 只改岛侧记录
+      const got = readRulesOrError()
+      if (!got.rules) return { ok: false, error: got.error ?? '读不到 rules.json，无法生成晋升计划' }
+      let plan: SuperTrustPlan
+      try { plan = promotePlan(got.rules, name, current, level, Date.now()) } catch (err) { return fail(err) }
+      if (!confirmed) return { ok: true, plan }
+      if (plan.shadowAgentId !== '') {
+        try {
+          const saved = await getRulesStore().save(JSON.stringify(applyPromotePlan(got.rules, name), null, 2) + '\n')
+          if (!saved.ok) return { ok: false, error: saved.error || 'rules.json 保存被拒绝（官方 check 未通过）' }
+          invalidateSuperRulesMeta(); void superStore.refreshAll()
+        } catch (err) { return fail(err) }
+      }
+      const entry = trustLadder.setLevel(name, level, reason)
+      persistTrust(entry)
+      return { ok: true, entry, plan }
+    }
+    if (level === 'shadow') {
+      // 降到 L0 影子：两段式——未确认只出计划；确认后改写 rules.json（影子只读）并建议停掉在途轮次
+      const got = readRulesOrError()
+      if (!got.rules) return { ok: false, error: got.error ?? '读不到 rules.json，无法生成影子计划' }
+      let plan: SuperTrustPlan
+      try { plan = planShadowLevel(got.rules, name, Date.now()) } catch (err) { return fail(err) }
+      if (!confirmed) return { ok: true, plan }
+      let nextRules: AutoloopRules
+      try { nextRules = applyShadowPlan(structuredClone(got.rules), name, plan) } catch (err) { return fail(err) }
+      try {
+        const saved = await getRulesStore().save(JSON.stringify(nextRules, null, 2) + '\n')
+        if (!saved.ok) return { ok: false, error: saved.error || 'rules.json 保存被拒绝（官方 check 未通过）' }
+      } catch (err) { return fail(err) }
+      const entry = trustLadder.setLevel(name, 'shadow', reason)
+      invalidateSuperRulesMeta(); void superStore.refreshAll()
+      for (const run of trustLadder.inFlightAdvice(name).runs) {
+        try { void superProvider(run.provider)?.stopRun?.(run.runId)?.catch(() => {}) } catch { /* 提供方不在/已停：不阻断落档 */ }
+      }
+      persistTrust(entry)
+      return { ok: true, entry, plan }
+    }
+    // 普通降级（auto→bounded / bounded→suggest）：走阶梯，尊重 needConfirm 速率闸
+    const res = await trustLadder.downgrade(name, reason, Date.now(), { confirmed }).catch(fail)
+    if (!res.ok) return { ok: false, error: res.error }
+    persistTrust(res.entry)
+    return { ok: true, entry: res.entry, plan: res.plan }
+  })
+  // ===== WP-14 工具能力矩阵：best-effort 只读扫描 + 人工标注（userData/super/capability-manual.json）=====
+  let capabilityManualCache: Record<string, Record<string, boolean>> | null = null
+  const capabilityManualPath = (): string => join(app.getPath('userData'), 'super', 'capability-manual.json')
+  const capabilityManualMap = (): Record<string, Record<string, boolean>> => {
+    if (capabilityManualCache) return capabilityManualCache
+    try {
+      const parsed = JSON.parse(readFileSync(capabilityManualPath(), 'utf8')) as unknown
+      capabilityManualCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as Record<string, Record<string, boolean>>
+        : {}
+    } catch { capabilityManualCache = {} }
+    return capabilityManualCache
+  }
+  ipcMain.handle('super-capabilities', async (): Promise<{ ok: boolean; matrix?: SuperCapabilityMatrix; error?: string }> => {
+    try {
+      const home = homedir()
+      const claudeScan = await scanHome(home, ['claude'])
+      const codexScan = await scanHome(home, ['codex'])
+      const scanned: Record<string, Set<ToolFamily>> = { claude: claudeScan, codex: codexScan }
+      const rulesAgents: { id: string; label: string }[] = []
+      if (mayEditLocalRules()) {
+        const r = getRulesStore().read()
+        if (r.ok && r.rules) {
+          for (const [id, def] of Object.entries(r.rules.agents)) {
+            rulesAgents.push({ id, label: def?.name || id })
+            const use = String(def?.use ?? '').trim().toLowerCase()
+            if (use === 'claude') scanned[id] = claudeScan
+            else if (use === 'codex') scanned[id] = codexScan
+          }
+        }
+      }
+      return { ok: true, matrix: buildMatrix(scanned, capabilityManualMap(), rulesAgents) }
+    } catch (err) { return { ok: false, error: String(err instanceof Error ? err.message : err) } }
+  })
+  ipcMain.handle('super-capability-annotate', (_e, agent: string, tool: string, ok: boolean): { ok: boolean; error?: string } => {
+    const id = String(agent || '').trim()
+    const family = String(tool || '').trim()
+    if (!id || !family) return { ok: false, error: '缺少 agent 或工具族名' }
+    const next = { ...capabilityManualMap(), [id]: { ...capabilityManualMap()[id], [family]: ok !== false } }
+    try {
+      mkdirSync(join(app.getPath('userData'), 'super'), { recursive: true })
+      writeFileSync(capabilityManualPath(), JSON.stringify(next, null, 2) + '\n', 'utf8')
+    } catch (err) { return { ok: false, error: String(err instanceof Error ? err.message : err) } }
+    capabilityManualCache = next
+    return { ok: true }
+  })
+}
+
+// ===== M5：拍板 MCP 服务（--super-mcp）接线 =====
+// 复用 GUI 路径的同一套提供方与配置通道（superStore + configureSuper），**不复制第二套轮询逻辑**：
+// 水合 loadState().superAgent → configureSuper（enabled/url/ownerKey/pollMs 即时启停既有轮询，
+// isolatedSuper/审计护栏语义照旧：隔离实例由 demoSuper 顶替真实拉取，configureSuper 不碰 autoloop）。
+// decisions 每次调用拉当前快照（连接启用时先手动刷新一次，与 IPC super-snapshot 同语义）；
+// answer/resolve 按完整卡片 id（'provider:编号'）拆出提供方直达能力，缺能力/找不到卡片返回业务错误
+//（{ ok:false, error } 由 MCP 层转 -32000 错误帧）。裁决照常进 decision-log 与健康分（与 IPC 拍板一致）。
+function splitSuperCard(fullId: string): { provider: SuperProvider | null; cardId: number } {
+  const i = fullId.lastIndexOf(':')
+  const num = Number(fullId.slice(i + 1))
+  return { provider: i > 0 ? superStore.find(fullId.slice(0, i)) ?? null : null, cardId: Number.isInteger(num) ? num : NaN }
+}
+
+function logSuperMcpAction(fullId: string, cardId: number, action: 'answer' | 'resolve', fields: { choice?: number; text?: string }): void {
+  const card = superStore.snapshot().decisions.find((d) => d.id === fullId)
+  const prov = card?.provider ?? fullId.slice(0, Math.max(0, fullId.lastIndexOf(':')))
+  // §F.3 幂等：MCP 拍板与岛内 IPC、外部通道迁移事件共享判重（同一 cardId 恰一行）
+  if (!superDedupe.mark(prov, cardId)) return
+  void getDecisionLog().append({
+    provider: prov,
+    rule: card?.rule ?? '', lane: card?.lane ?? null, cardId,
+    action,
+    ...(typeof fields.choice === 'number' ? { choice: fields.choice, choiceText: card?.options?.[fields.choice] } : {}),
+    ...(typeof fields.text === 'string' && fields.text ? { text: fields.text } : {}),
+    latencyMs: card?.createdAt ? Date.now() - card.createdAt : undefined
+  }).then(() => { void getMemoryCadence().observeDecision(card?.rule ?? ''); return getRuleHealth().decide(card?.rule ?? '', action) }).catch(() => {})
+}
+
+let quittingMcp = false
+async function runSuperMcpHeadless(): Promise<void> {
+  soundPref.on = false // 无头进程不响铃不弹岛：提示与通知归常驻 GUI 岛管
+  // Windows 实测：Electron 主进程的 process.stdin 是不接 fd 0 的空壳——管道字节永远到不了
+  //（data 事件不发、缓冲数据被丢，只剩 EOF）；必须用 fs 直连 fd 0 才读得到 MCP 客户端的请求行。
+  const stdinPipe = createReadStream('', { fd: 0 }) // 给了 fd 时 path 被忽略；fd 0 = MCP 客户端的管道
+  try {
+  const sup = (loadState() as { superAgent?: Partial<SuperAgentSettings> } | null)?.superAgent
+  if (sup && typeof sup === 'object') configureSuper(sup) // DPAPI 读取照常；isolatedSuper 时不触碰真实连接
+  // §F.6：MCP 拍板也进裁决计数（与 GUI 同一份 memory-cadence.json；off 档照常静默）
+  if (sup?.memoryCadence !== undefined) getMemoryCadence().setMode(sup.memoryCadence)
+  void getMemoryCadence().load()
+  } catch { /* 水合失败按未配置处理：MCP 照常服务（decisions 返回空列表） */ }
+  demoSuper?.start() // 隔离实例（审计/演示）在 ready 后才允许访问 demo 目录（与 GUI 路径同时机）
+  const mcp = new SuperMcpServer({
+    serverInfo: { name: 'agentic-island', version: app.getVersion() },
+    decisions: async (limit): Promise<SuperDecision[]> => {
+      if (sourceConnection.enabled) await superStore.refreshAll().catch(() => {})
+      return superStore.snapshot().decisions.slice(0, Math.max(0, Math.floor(limit)))
+    },
+    answer: async (fullId, choice, text) => {
+      const { provider: p, cardId } = splitSuperCard(fullId)
+      if (!p) return { ok: false, error: `找不到卡片对应的循环提供方（未启用或 id 无效）：${fullId}` }
+      if (!p.answer) return { ok: false, error: '该循环不支持回答卡片' }
+      if (!Number.isInteger(cardId)) return { ok: false, error: `卡片 id 无效：${fullId}` }
+      const r = await p.answer(cardId, choice, text)
+      if (r.ok) logSuperMcpAction(fullId, cardId, 'answer', choice !== undefined ? { choice } : { text: text ?? '' })
+      return r
+    },
+    resolve: async (fullId, reason) => {
+      const { provider: p, cardId } = splitSuperCard(fullId)
+      if (!p) return { ok: false, error: `找不到卡片对应的循环提供方（未启用或 id 无效）：${fullId}` }
+      if (!p.resolve) return { ok: false, error: '该循环不支持结案卡片' }
+      if (!Number.isInteger(cardId)) return { ok: false, error: `卡片 id 无效：${fullId}` }
+      const r = await p.resolve(cardId, reason)
+      if (r.ok) logSuperMcpAction(fullId, cardId, 'resolve', { text: reason })
+      return r
+    }
+  }, superMcpToken ? { token: superMcpToken } : undefined)
+  // stdout 侧已知边界（Electron 上游，应用层无解）：Windows 上 Electron 以子进程方式启动时，
+  // electron_main_delegate.cc 会在任何应用代码之前往 stdout 写一对 \r\n（electron/electron#28072，
+  // v41 仍复现）。那 2 个字节不属于本岛；本岛自身保证除它之外 stdout 只有协议帧——
+  // console.* 已重定向，官方 MCP SDK（TS/Python）对解析失败的行按错误跳过后继续，不影响握手。
+  mcp.attach(stdinPipe, process.stdout)
+  // Agent 客户端关闭 stdin（或管道出错）→ 进程随之退出，不留僵尸进程
+  const quit = (): void => { if (!quittingMcp) { quittingMcp = true; app.quit() } }
+  stdinPipe.once('end', quit)
+  stdinPipe.once('close', quit)
+  stdinPipe.once('error', quit)
+}
+
 // 单实例锁：隔离运行审计可显式放行多实例，但生产环境始终保持单实例。
-const auditUserData = process.env['AIISLAND_AUDIT_USER_DATA']?.trim()
-const allowAuditInstance = process.env['AIISLAND_ALLOW_AUDIT_INSTANCE'] === '1' && Boolean(auditUserData)
-if (allowAuditInstance) app.setPath('userData', auditUserData!)
+// 隔离 profile 已在构造任何 store/provider 前设置。
+// MCP 模式必须跳过锁：它是随 Agent 客户端按需拉起的无头 stdio 进程，要与常驻 GUI 岛共存——
+// 抢锁会让后到的一方直接退出（GUI 在跑则 MCP 进程秒退拿不到工具；MCP 先占锁则把 GUI 挤下线），两头都坏。
 
 // Chromium 的 GPU/代码缓存跨 Electron 升级后偶发损坏，会在创建透明窗口前直接 FATAL。
 // 只清理可重建的 Chromium 缓存，保留 config、录屏、附件、终端现场和知识库。
@@ -2384,89 +3291,134 @@ function prepareChromiumCacheForVersion(userData: string, version: string): void
 }
 prepareChromiumCacheForVersion(app.getPath('userData'), app.getVersion())
 
-if (!allowAuditInstance && !app.requestSingleInstanceLock()) {
+if (!superMcpMode && !allowAuditInstance && !app.requestSingleInstanceLock()) {
   app.quit()
-} else if (!allowAuditInstance) {
+} else if (!superMcpMode && !allowAuditInstance) {
   app.on('second-instance', () => {
     if (win) { if (!externalYield?.isLowered()) win.setAlwaysOnTop(true, 'screen-saver'); win.moveTop(); win.showInactive() }
   })
 }
 
 app.whenReady().then(async () => {
-  try {
-    await bridge.start()
-  } catch (err) {
-    // 桥起失败（端口被占等）不能中断后续初始化，否则无窗无托盘成为僵尸进程；岛仍可用，仅 hook 转发不可达
-    console.error('[bridge] start failed:', err)
+  if (superMcpMode) {
+    // 无头 MCP 模式早退：不建窗口/托盘/热键，也不起 bridge/codexTail/更新器/录屏库/剪贴板——
+    // 协议进程副作用最小化（MCP 模式不需要 bridge，跳过可少一份端口/token/自愈写盘）；
+    // 所需的持久化读取（DPAPI → configureSuper）在 runSuperMcpHeadless 内照常。
+    await runSuperMcpHeadless()
+    return
   }
-  codexTail.start() // Codex 实时接入：跟随 rollout 日志
+  startupMark('main-ready')
+  // ===== 冷启动顺序（重排后）：交互先可用，重活全部后台化 =====
+  // 旧顺序 bridge.start → 录屏两存储磁盘扫描 → hooks 安装全部 await 完才 createWindow，
+  // 开机自启时要等十几秒岛才能操作。新顺序里唯一的同步前提是 loadState（DPAPI 读，毫秒级，
+  // 且 follow/monitorIndex 要在首次 positionWindow 之前生效，否则固定显示器偏好首帧就错位）。
+  let hooksWanted = false
+  try {
+    wireIpc() // 同步注册 IPC 通道：渲染层一旦加载就能调用，不必等任何后台初始化
+
+    // 应用持久化的开机自启与显示器偏好（同步、快、行为前提）
+    try {
+      const st = loadState() as
+        | { settings?: { autostart?: boolean; multiMonitor?: boolean; autoConnect?: boolean; sound?: boolean; largeSize?: boolean; clipWatch?: boolean }; activeMonitor?: number; selectedSound?: string; approvalPolicy?: Parameters<typeof setApprovalPolicy>[0] }
+        | null
+      if (st?.settings) {
+        if (!isolatedSuper && typeof st.settings.autostart === 'boolean') app.setLoginItemSettings({ openAtLogin: st.settings.autostart })
+        if (typeof st.settings.multiMonitor === 'boolean') follow = st.settings.multiMonitor
+        if (typeof st.settings.sound === 'boolean') soundPref.on = st.settings.sound
+        if (typeof st.settings.clipWatch === 'boolean') clipWatchEnabled = st.settings.clipWatch
+      }
+      // 审批策略启动即生效（渲染层首帧前主进程就要能自动放行）
+      if (st?.approvalPolicy && typeof st.approvalPolicy === 'object') setApprovalPolicy(st.approvalPolicy)
+      // Super-Agent 板块：启动即按持久化配置懒启动（enabled 才开始轮询）
+      const sup = (st as { superAgent?: Partial<SuperAgentSettings> } | null)?.superAgent
+      if (sup && typeof sup === 'object') {
+        configureSuper(sup)
+      }
+      // WP-2/4：验证门配置、预算与冻结状态启动装载（冻结清单重启后与 /v1/state pauses 对账）
+      if (sup && typeof sup === 'object') {
+        if (sup.verifyConfigs && typeof sup.verifyConfigs === 'object') {
+          verifyGate.setConfigs(sup.verifyConfigs)
+          superMain.verifyConfigs = sup.verifyConfigs
+        }
+        superMain.budget = budgetConfig(sup.budget)
+        freezeEngine.load(sup, superStore.find(autoloop.id)?.status().url ?? '') // 只从本机存档装载一次
+        if (sup.freeze || superMain.budget?.enabled) checkSuperBudget()
+        // WP-15 夜间静默：启动即生效（渲染层未改动前主进程是权威）
+        if (sup.nightQuiet && typeof sup.nightQuiet === 'object') superMain.nightQuiet = sup.nightQuiet
+        // WP-18 循环审批静默档：启动即生效（新出现的新待审批卡在首帧前就要按档位判定）
+        if (sup.loopApproval === 'normal' || sup.loopApproval === 'quiet') superMain.loopApproval = sup.loopApproval
+        // §F.6 记忆回写节奏：启动即生效（渲染层未改动前主进程是权威；计数控随 load() 异步就绪）
+        if (sup.memoryCadence !== undefined) getMemoryCadence().setMode(sup.memoryCadence)
+      }
+      if (typeof st?.activeMonitor === 'number') monitorIndex = Math.max(0, st.activeMonitor - 1)
+      const stm = (st as { soundMap?: Record<string, string> } | null)?.soundMap
+      if (stm && typeof stm === 'object') Object.assign(soundPref.map, stm)
+
+      // 全局自动接入：默认开启（未显式关闭即安装）。AIISLAND_SKIP_HOOKS=1 可跳过（开发用）。
+      // 安装动作本身延迟到窗口首屏之后（见 scheduleDeferredHooks），这里只决定装不装。
+      hooksWanted = !isolatedSuper && st?.settings?.autoConnect !== false && !process.env['AIISLAND_SKIP_HOOKS']
+    } catch {
+      /* 忽略 */
+    }
+
+    createWindow()
+    createTray()
+    startFollowLoop()
+    // 显示器热插拔 / 分辨率 / DPI 变化 → 全部岛系窗口重定位
+    screen.on('display-added', onDisplayChange)
+    screen.on('display-removed', onDisplayChange)
+    screen.on('display-metrics-changed', onDisplayChange)
+    // 全局热键：命令面板 Ctrl+Alt+K · 闪念胶囊 Ctrl+Alt+Space · 截图并美化 Ctrl+Alt+S（注册失败不影响其它功能）
+    try { globalShortcut.register('CommandOrControl+Alt+K', openPalette) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+P', () => { win?.show(); win?.focus(); safeSend('prompt-panel-toggle') }) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+F', openBrain) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+Space', openCapsule) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+S', () => void openScreenshot('studio')) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+A', () => void openScreenAnalyze()) } catch { /* 热键被占用 */ }
+    try { globalShortcut.register('CommandOrControl+Alt+R', () => { if (win) { win.show(); win.moveTop(); safeSend('open-recorder') } }) } catch { /* 热键被占用 */ }
+    // 剪贴板助手：clipWatch 关闭时主进程也停止读取系统剪贴板
+    setClipboardWatch(clipWatchEnabled)
+    // 会议检测：麦克风/摄像头占用变化推给渲染层（渲染层结合"自动勿扰"开关决定是否静默）
+    startDndWatch((active) => safeSend('dnd-state', active))
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  } catch (err) {
+    // 窗口/托盘装配失败要留痕，但绝不能变成无窗僵尸进程——后续后台初始化照常执行
+    console.error('[startup] window bootstrap failed:', err)
+  }
+
+  // ===== 重活后台化（不阻塞窗口可用；均不 await）=====
+  // 本地桥不等待：hooks 在桥起来前到达的事件本就丢（转发脚本 fail-open，语义 ≈ 岛没开，不变）；
+  // 桥起失败（端口被占等）也不能中断——岛仍可用，仅 hook 转发不可达。
+  void bridge.start()
+    .then(() => startupMark('bridge-ready'))
+    .catch((err) => console.error('[bridge] start failed:', err))
+  watchEngine.start() // WP-13 产物心跳巡检：claimed 轮每 30s 看一次 watchFiles（无陪伴设置时空转，零 IO）
+  void getMemoryCadence().load() // §F.6：计数控就绪前裁决不计数（ready 门，重启不丢段）
+  if (!isolatedSuper) codexTail.start() // 隔离实例不跟随真实会话日志。
+  demoSuper?.start() // profile 与发现文件已经隔离，此时才允许演示快照访问 demo 目录。
   initUpdater((s) => safeSend('update-state', s)) // 自动更新：设置页可检查/安装
   setApprovalAuditSink((entry) => safeSend('approval-audit', entry)) // 审批策略审计流水推送
   kb.initKb(app.getPath('userData')) // 知识库索引存放于 userData/kb-index.json
+  // 录屏两存储：磁盘扫描后台化。写操作由 store 内就绪门排队（未就绪新建会话可能被扫描误判
+  // interrupted）；IPC 读路径先 await whenReady()，避免渲染层把"扫描中"的空表缓存成"没有素材"。
   recordingSessions = new RecordingSessionStore(join(app.getPath('userData'), 'recordings'))
-  await recordingSessions.initialize()
+  void recordingSessions.initialize().catch((err) => console.error('[recording] session store init failed:', err))
   recordingProjects = new RecordingProjectStore(join(app.getPath('userData'), 'recording-projects'))
-  await recordingProjects.initialize()
-  wireIpc()
+  void recordingProjects.initialize().catch((err) => console.error('[recording] project store init failed:', err))
+  startupMark('background-kicked')
 
-  // 应用持久化的开机自启与显示器偏好，并按需自动接入所有 CLI/终端
-  try {
-    const st = loadState() as
-      | { settings?: { autostart?: boolean; multiMonitor?: boolean; autoConnect?: boolean; sound?: boolean; largeSize?: boolean; clipWatch?: boolean }; activeMonitor?: number; selectedSound?: string; approvalPolicy?: Parameters<typeof setApprovalPolicy>[0] }
-      | null
-    if (st?.settings) {
-      if (typeof st.settings.autostart === 'boolean') app.setLoginItemSettings({ openAtLogin: st.settings.autostart })
-      if (typeof st.settings.multiMonitor === 'boolean') follow = st.settings.multiMonitor
-      if (typeof st.settings.sound === 'boolean') soundPref.on = st.settings.sound
-      if (typeof st.settings.clipWatch === 'boolean') clipWatchEnabled = st.settings.clipWatch
-    }
-    // 审批策略启动即生效（渲染层首帧前主进程就要能自动放行）
-    if (st?.approvalPolicy && typeof st.approvalPolicy === 'object') setApprovalPolicy(st.approvalPolicy)
-    // Super-Agent 板块：启动即按持久化配置懒启动（enabled 才开始轮询）
-    const sup = (st as { superAgent?: Partial<SuperAgentSettings> } | null)?.superAgent
-    if (sup && typeof sup === 'object') {
-      autoloop.configure({
-        ...(typeof sup.enabled === 'boolean' ? { enabled: sup.enabled } : {}),
-        ...(typeof sup.url === 'string' ? { url: sup.url } : {}),
-        ...(typeof sup.ownerKey === 'string' ? { ownerKey: sup.ownerKey } : {}),
-        ...(typeof sup.pollMs === 'number' ? { pollMs: sup.pollMs } : {})
-      })
-    }
-    if (typeof st?.activeMonitor === 'number') monitorIndex = Math.max(0, st.activeMonitor - 1)
-    const stm = (st as { soundMap?: Record<string, string> } | null)?.soundMap
-    if (stm && typeof stm === 'object') Object.assign(soundPref.map, stm)
+  // hooks 安装延迟：等渲染层首屏或 3s 兜底（先到先用）再动 ~/.claude、~/.codex
+  scheduleDeferredHooks(hooksWanted)
 
-    // 全局自动接入：默认开启（未显式关闭即安装）。AIISLAND_SKIP_HOOKS=1 可跳过（开发用）。
-    const autoConnect = st?.settings?.autoConnect !== false
-    if (autoConnect && !process.env['AIISLAND_SKIP_HOOKS']) {
-      doInstallHooks()
-    }
-  } catch {
-    /* 忽略 */
-  }
-
-  createWindow()
-  createTray()
-  startFollowLoop()
-  // 显示器热插拔 / 分辨率 / DPI 变化 → 全部岛系窗口重定位
-  screen.on('display-added', onDisplayChange)
-  screen.on('display-removed', onDisplayChange)
-  screen.on('display-metrics-changed', onDisplayChange)
-  // 全局热键：命令面板 Ctrl+Alt+K · 闪念胶囊 Ctrl+Alt+Space · 截图并美化 Ctrl+Alt+S（注册失败不影响其它功能）
-  try { globalShortcut.register('CommandOrControl+Alt+K', openPalette) } catch { /* 热键被占用 */ }
-  try { globalShortcut.register('CommandOrControl+Alt+F', openBrain) } catch { /* 热键被占用 */ }
-  try { globalShortcut.register('CommandOrControl+Alt+Space', openCapsule) } catch { /* 热键被占用 */ }
-  try { globalShortcut.register('CommandOrControl+Alt+S', () => void openScreenshot('studio')) } catch { /* 热键被占用 */ }
-  try { globalShortcut.register('CommandOrControl+Alt+A', () => void openScreenAnalyze()) } catch { /* 热键被占用 */ }
-  try { globalShortcut.register('CommandOrControl+Alt+R', () => { if (win) { win.show(); win.moveTop(); safeSend('open-recorder') } }) } catch { /* 热键被占用 */ }
-  // 剪贴板助手：clipWatch 关闭时主进程也停止读取系统剪贴板
-  setClipboardWatch(clipWatchEnabled)
-  // 会议检测：麦克风/摄像头占用变化推给渲染层（渲染层结合"自动勿扰"开关决定是否静默）
-  startDndWatch((active) => safeSend('dnd-state', active))
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
+  // 提示词回收站 30 天惰性清理（spec R2）：store 一直有 gcTrashed 但从未接线——挂在启动后台段一次调用。
+  // 自带 load→filter→save（坏文件回默认不抛错、DPAPI 透明解密），审计/演示实例同样安全（userData 已隔离）；unref 不拖退出。
+  const promptGcTimer = setTimeout(() => {
+    try { promptLibrary.gcTrashed() } catch (err) { console.error('[prompts] gcTrashed failed:', err) }
+  }, 6000)
+  promptGcTimer.unref?.()
 })
 
 app.on('window-all-closed', () => {

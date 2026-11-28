@@ -1,0 +1,68 @@
+/* 只排助手正文。标题、列表和代码既可来自协议块，也可来自 Markdown。 */
+.ask-prose {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 76ch);
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ask-prose > * { margin: 0; }
+.ask-prose > * + * { margin-block-start: .65em; }
+.ask-prose :where(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.38;
+  letter-spacing: -.018em;
+  font-weight: 680;
+  text-wrap: pretty;
+}
+.ask-prose h1 { font-size: 1.42em; }
+.ask-prose h2 { font-size: 1.24em; }
+.ask-prose :is(h3, h4, h5, h6) { font-size: 1.09em; }
+.ask-prose > * + :is(h1, h2, h3, h4, h5, h6) { margin-block-start: 1.15em; }
+.ask-prose > :is(h1, h2, h3, h4, h5, h6) + * { margin-block-start: .34em; }
+.ask-prose :is(ul, ol) { padding-inline-start: 1.55em; }
+.ask-prose li { padding-inline-start: .2em; }
+.ask-prose li + li { margin-block-start: .25em; }
+.ask-prose li::marker { color: var(--ask-accent); font-size: .9em; font-weight: 650; }
+.ask-prose blockquote { border-inline-start: 2px solid var(--ask-accent); padding-inline-start: .85em; color: var(--ask-secondary); }
+.ask-prose hr { border: 0; border-block-start: .5px solid var(--ask-rule); }
+.ask-prose :not(pre) > code {
+  font: .9em/1.45 var(--ask-mono);
+  color: var(--ask-accent);
+  background: var(--ask-fill);
+  padding: .08em .34em;
+  border-radius: 4px;
+  box-decoration-break: clone;
+}
+.ask-prose .ask-note {
+  display: flex; align-items: flex-start; gap: 8px;
+  background: var(--ask-tint);
+  border-radius: var(--ask-radius);
+  padding: 8px 10px;
+  font-size: .95em; line-height: 1.6;
+  white-space: pre-line;
+}
+.ask-note > svg { flex: none; margin-top: .22em; color: var(--ask-accent); }
+.ask-code {
+  min-width: 0; max-width: 100%; overflow: hidden;
+  background: var(--ask-well); border-radius: var(--ask-radius);
+}
+.ask-code-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 3px 6px 3px 12px; background: var(--ask-fill);
+  color: var(--ask-secondary); font: 600 11px/1.4 var(--ask-mono); user-select: none;
+}
+.ask-code-bar > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.ask-code-bar svg { flex: none; }
+.ask-code-copy {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 24px;
+  padding: 2px 7px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--ask-accent); font: inherit; cursor: pointer;
+}
+.ask-code-copy:hover { background: var(--ask-fill); }
+.ask-code :focus-visible { outline: 2px solid var(--ask-accent); outline-offset: -2px; }
+.ask-code pre {
+  box-sizing: border-box; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+  margin: 0; padding: 10px 12px 12px; tab-size: 4;
+  font: 12.5px/1.65 var(--ask-mono); white-space: pre; overflow-wrap: normal; word-break: normal;
+}
+.ask-code pre code { font: inherit; }

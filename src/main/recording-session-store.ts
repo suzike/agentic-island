@@ -13,11 +13,25 @@ export class RecordingSessionStore {
   private readonly root: string
   private manifests = new Map<string, RecordingSessionManifest>()
   private queues = new Map<string, Promise<void>>()
+  // 冷启动后台化：initialize 的磁盘扫描改为 fire-and-forget 后，就绪前的调用由这扇门兜住
+  private readyPromise: Promise<void> | null = null
 
   constructor(root: string) { this.root = root }
 
   private manifestPath(id: string): string { return join(this.root, `${id}.json`) }
   private mediaPath(manifest: RecordingSessionManifest): string { return join(this.root, manifest.fileName) }
+
+  /** 就绪门：扫描进行中写操作必须排队——否则 readdir 撞上新建的活跃 .part，会把录制中的会话误标成 interrupted */
+  private gate(): Promise<void> { return this.readyPromise ?? Promise.resolve() }
+
+  /** 供 IPC 读路径等待扫描完成（未就绪时 list/getFile 会短暂返回空表/miss） */
+  whenReady(): Promise<void> { return this.gate() }
+
+  /** 幂等：重复调用返回同一份扫描 promise（index.ts 后台化调用 + 测试显式 await 共用） */
+  initialize(): Promise<void> {
+    if (!this.readyPromise) this.readyPromise = this.scanRoot()
+    return this.readyPromise
+  }
 
   /** 同会话磁盘操作串行化：finalize/discard 的 rename/rm 也必须与 append 同队列，否则队列排空后新到的分片会按旧路径重建孤儿文件 */
   private enqueue<T>(id: string, task: () => Promise<T>): Promise<T> {
@@ -34,7 +48,8 @@ export class RecordingSessionStore {
     await rename(temporary, target)
   }
 
-  async initialize(): Promise<void> {
+  /** 磁盘扫描：把既有会话清单装进内存，并给"录制中"的残留标记 interrupted（上次进程被杀的恢复入口） */
+  private async scanRoot(): Promise<void> {
     await mkdir(this.root, { recursive: true })
     const files = await readdir(this.root).catch(() => [])
     for (const file of files.filter((name) => name.endsWith('.json'))) {
@@ -52,6 +67,7 @@ export class RecordingSessionStore {
   }
 
   async create(input: RecordingSessionCreateInput): Promise<RecordingSessionManifest> {
+    await this.gate()
     await mkdir(this.root, { recursive: true })
     const id = `recording-${Date.now()}-${randomUUID().slice(0, 8)}`
     const now = Date.now()
@@ -94,6 +110,7 @@ export class RecordingSessionStore {
   }
 
   async append(id: string, chunkIndex: number, data: ArrayBuffer | Uint8Array): Promise<RecordingSessionManifest> {
+    await this.gate()
     const manifest = this.manifests.get(id)
     if (!manifest || manifest.status !== 'recording') throw new Error('录制会话不存在或已结束')
     if (chunkIndex !== manifest.chunks) throw new Error(`录制分片顺序异常：期望 ${manifest.chunks}，收到 ${chunkIndex}`)
@@ -113,6 +130,7 @@ export class RecordingSessionStore {
   }
 
   async finalize(id: string, durationMs: number): Promise<{ manifest: RecordingSessionManifest; filePath: string }> {
+    await this.gate()
     const manifest = this.manifests.get(id)
     if (!manifest) throw new Error('录制会话不存在')
     return this.enqueue(id, async () => {
@@ -157,6 +175,7 @@ export class RecordingSessionStore {
   }
 
   async discard(id: string): Promise<void> {
+    await this.gate()
     const manifest = this.manifests.get(id)
     if (!manifest) return
     await this.enqueue(id, async () => {

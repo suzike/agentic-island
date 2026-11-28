@@ -1,6 +1,7 @@
 // 渲染层内部数据模型（聊天/附件/富文本块）。移植自原型的 threads/composers/blocks 结构。
 
 import type { AgentState, Backend, ChangeSummary, CommandRun } from '../../shared/protocol'
+import type { AnswerMethodDefinition } from './logic/methodologies'
 
 /** 岛内 Agent 视图模型：真实快照 + demo 演示态统一表示 */
 export interface AgentVM extends AgentState {
@@ -185,10 +186,12 @@ export interface ChatMessage {
   answerMethodLabel?: string
 }
 
-export type AnswerMethodId =
-  | 'pyramid' | 'mece' | 'first-principles' | 'feynman' | 'socratic-answer'
-  | 'decision-matrix' | 'systems-thinking' | 'scientific-method' | 'scenario-planning'
-  | 'six-thinking-hats' | 'jobs-to-be-done' | 'design-thinking' | 'triz' | 'ooda' | 'rfc-adr'
+/**
+ * 回答方法 id：P13 方法目录数据化后已开放为动态 id——与提示词库 kind='method' 条目 id 同一空间（R11，
+ * id 稳定即可，改标题不破坏）。出厂种子集（15 种）见 logic/methodologies.ts 的 ANSWER_METHODS；
+ * 用户在提示词工作台新建的方法条目（任意 id）会经 answerMethodsFromLibrary 摄取进问答选择器。
+ */
+export type AnswerMethodId = string
 
 export type AnswerAnalysisAction =
   | 'critique' | 'assumptions' | 'alternatives' | 'decompose' | 'socratic' | 'ground' | 'suggest'
@@ -488,6 +491,8 @@ export interface ChatProps {
   onSend: () => void
   answerMethodId?: AnswerMethodId
   onAnswerMethodChange?: (methodId?: AnswerMethodId) => void
+  /** 回答方法目录（读库）：由提示词库 kind='method' 条目摄取（spec §F.5.4）；缺省回退出厂目录 */
+  answerMethods?: AnswerMethodDefinition[]
   onAttach: (type: 'screenshot' | 'file', payload?: { name?: string; thumb?: string; content?: string; dataUrl?: string }) => void
   onRecord?: (v: boolean) => void
   onRemoveAtt: (i: number) => void
@@ -527,6 +532,8 @@ export interface ChatProps {
   onAdoptVariant?: (msgIndex: number, variantId: string) => void
   /** 基于某条回答继续推进，不修改原回答。 */
   onAdvance?: (msgIndex: number, action: Exclude<AnswerAnalysisAction, 'council'>) => void | Promise<void>
+  /** 气泡「更多」→「存为提示词」：走问答沉淀同语义（tidyPromptText + 密钥警示 + source:'ask'）。未提供则入口不渲染。 */
+  onSaveAsPrompt?: (text: string) => void
   onUseSuggestion?: (text: string) => void
   /** 当前分支存在尚未完成的主回答或气泡追问；用于阻止问题与回答错配。 */
   busy?: boolean

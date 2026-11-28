@@ -22,6 +22,7 @@ import type {
   SuperSkippedEvent,
   SuperSpend,
   SuperTimer,
+  SuperUnroutedEvent,
   SuperWhyLine,
   SuperWork
 } from '../shared/protocol'
@@ -41,8 +42,37 @@ export interface SuperProviderData {
   skipped: SuperSkippedEvent[]
   /** 托管在别处的定时任务 */
   elsewhere: SuperElsewhere[]
+  /** 无规则接住的事件（WP-12 排错回路；最多 20 条） */
+  unrouted: SuperUnroutedEvent[]
   /** 最近真实事实（按 seq 升序，最多 12 条）：驱动流水线的流动动画 */
   facts: SuperFactPulse[]
+}
+
+/** §F.3 外部通道拍板的可观察事件：卡片在岛外被 answer/resolve。判定依据实现（以 .research/autoloop-live/app 为准）：
+ *  SSE fact {type:'answer'|'resolve', changes:[{table:'cards', row}]} 的 cards 行终态迁移（decided/closed），
+ *  或轮询 /v1/state 时 recentCards 里出现"上次还 open"的卡片。上游不持久化通道 id（answer 的 channel
+ *  只用于鉴权），只有卡片行上的 by（飞书 operator_id / '本人' / '链接'）——channel 恒记 'external'，不虚构。 */
+export interface SuperCardSettled {
+  cardId: number
+  rule: string | null
+  lane: string | null
+  /** 上游输入类型映射：answer（ask→decided / notice→closed·已处理）| resolve（→closed，仅 owner 密钥可调） */
+  action: 'answer' | 'resolve'
+  /** 卡片终态（decided/closed） */
+  state: string | null
+  /** 回答人/通道身份（上游卡片行 by）；事实里没有该字段时 null */
+  by: string | null
+  /** 上游不持久化通道 id：岛外拍板统一记 'external' */
+  channel: 'external'
+  /** 选中的选项下标（ask 有） */
+  choice?: number
+  choiceText?: string
+  /** 自由文本回答 / 处理说明（answer→卡片 answer，resolve→卡片 result） */
+  text?: string
+  /** 事件时间（fact.at 或观察时刻，epoch ms） */
+  at: number
+  /** 卡片创建时间（可得时用于 latencyMs） */
+  createdAt?: number | null
 }
 
 /** Super-Agent 提供方接口（实现方用 EventEmitter 发 'change'）。动作为可选：只读提供方可以不支持。 */
@@ -79,16 +109,28 @@ const EMPTY_PIPELINE: SuperPipeline = {
 
 const EMPTY_DATA: SuperProviderData = {
   decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [],
-  pipeline: EMPTY_PIPELINE, skipped: [], elsewhere: [], facts: []
+  pipeline: EMPTY_PIPELINE, skipped: [], elsewhere: [], unrouted: [], facts: []
 }
 
 /** 聚合各提供方 → 唯一快照。index.ts 监听 'change' 后 safeSend 推送渲染层。 */
 export class SuperAgentStore extends EventEmitter {
   private providers: SuperProvider[] = []
+  /** 稳定的转发引用：register/unregister 成对增删（匿名闭包无法 removeListener） */
+  private forwardChange = (): void => { this.emit('change') }
 
   register(provider: SuperProvider): void {
+    if (this.providers.some((p) => p.id === provider.id)) return
     this.providers.push(provider)
-    provider.on('change', () => this.emit('change'))
+    provider.on('change', this.forwardChange)
+  }
+
+  /** 注销提供方（WP-10 多提供方装配：数组变更时移除多余实例）。幂等；不存在的 id 是空操作。 */
+  unregister(providerId: string): void {
+    const i = this.providers.findIndex((p) => p.id === providerId)
+    if (i < 0) return
+    const [p] = this.providers.splice(i, 1)
+    p.removeListener('change', this.forwardChange)
+    this.emit('change')
   }
 
   snapshot(): SuperAgentSnapshot {
@@ -101,6 +143,7 @@ export class SuperAgentStore extends EventEmitter {
     const facts: SuperFactPulse[] = []
     const skipped: SuperSkippedEvent[] = []
     const elsewhere: SuperElsewhere[] = []
+    const unrouted: SuperUnroutedEvent[] = []
     let spend: SuperSpend | null = null
     // 多提供方时计数相加（Phase 1 只有一个；聚合规则与其它列表一致）
     const pipeline: SuperPipeline = { sources: 0, rules: 0, pausedRules: 0, queued: 0, retrying: 0, running: 0, unknown: 0, doneToday: 0, nothingToday: 0, attention: 0, timers: 0 }
@@ -115,6 +158,7 @@ export class SuperAgentStore extends EventEmitter {
       facts.push(...data.facts)
       skipped.push(...data.skipped)
       elsewhere.push(...data.elsewhere)
+      unrouted.push(...data.unrouted || [])
       if (data.spend) spend = data.spend
       for (const k of Object.keys(pipeline) as (keyof SuperPipeline)[]) pipeline[k] += data.pipeline[k] || 0
     }
@@ -132,6 +176,7 @@ export class SuperAgentStore extends EventEmitter {
       pipeline,
       skipped: skipped.sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 20),
       elsewhere,
+      unrouted: unrouted.slice(0, 20),
       facts: facts.slice(-12),
       updatedAt: Date.now()
     }
@@ -143,6 +188,11 @@ export class SuperAgentStore extends EventEmitter {
 
   find(providerId: string): SuperProvider | undefined {
     return this.providers.find((p) => p.id === providerId)
+  }
+
+  /** 全部已注册提供方（验证门按提供方喂数据用；只读副本） */
+  list(): SuperProvider[] {
+    return [...this.providers]
   }
 
   /** 板块整体空数据（未注册任何提供方时渲染层也能拿到合法形状） */

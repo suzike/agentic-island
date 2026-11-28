@@ -18,13 +18,13 @@ import { EventEmitter } from 'events'
 import { existsSync, readFileSync, watch } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
-import type { SuperActionResult, SuperAgentSettings, SuperComponent, SuperDecision, SuperElsewhere, SuperFactPulse, SuperHistoryItem, SuperPipeline, SuperProviderStatus, SuperRule, SuperSkippedEvent, SuperSpend, SuperTimer, SuperWhyLine, SuperWork } from '../shared/protocol'
-import type { SuperProvider, SuperProviderData } from './super-agent'
+import type { SuperActionResult, SuperAgentSettings, SuperComponent, SuperDecision, SuperElsewhere, SuperFactPulse, SuperHistoryItem, SuperPipeline, SuperProviderStatus, SuperRule, SuperSkippedEvent, SuperSpend, SuperTimer, SuperUnroutedEvent, SuperWhyLine, SuperWork } from '../shared/protocol'
+import type { SuperCardSettled, SuperProvider, SuperProviderData } from './super-agent'
 
 // ---- 注入面（index.ts / 测试提供实现） ----
 
 /** 最小 fetch 形状（标准 fetch Response 满足；测试可直接传包装函数。body 供 SSE 读流） */
-export type SuperFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) =>
+export type SuperFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'error' }) =>
   Promise<{ ok: boolean; status: number; text: () => Promise<string>; body?: ReadableStream<Uint8Array> | null }>
 
 /** 子进程执行（CLI 兜底用；args 只会是简单 token，绝不含用户自由文本） */
@@ -35,6 +35,10 @@ export interface AutoloopProviderOptions {
   spawnImpl: SuperSpawn
   /** 覆盖发现根目录（测试用）；默认 $AGENT_AUTOLOOP_HOME 或 ~/.agent-autoloop */
   homeDir?: string
+  /** WP-10：覆盖提供方 id（额外循环运行时实例必须用各自 id 注册；默认 'autoloop'） */
+  id?: string
+  /** WP-10：覆盖显示名（默认 'Agent Autoloop'） */
+  label?: string
 }
 
 // ---- 防御式取值（协议允许新增字段，这里只取文档写明的键） ----
@@ -99,7 +103,7 @@ const normalizeBase = (raw: string): string | null => {
  *  描述定时而非 when.cron、sources 无 online（只有事件计数）。防御式兼容旧文档形态作回退。 */
 export function normalizeAutoloopState(raw: unknown, now: number): SuperProviderData {
   const root = asObj(raw)
-  if (!root) return { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], facts: [] }
+  if (!root) return { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], unrouted: [], facts: [] }
 
   // agents: id → 显示名（runs/lines 里的 agent 字段是 id，不是名字）
   const agentName = new Map<string, string>()
@@ -324,6 +328,17 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     })
   }
 
+  // 无规则接住的事件（WP-12 排错回路）：events 表 routed=[] 的行，防御式取值
+  const unrouted: SuperUnroutedEvent[] = []
+  for (const u of asArr(root.unrouted)) {
+    const o = asObj(u)
+    const id = num(o?.id)
+    const type = str(o?.type)
+    const source = str(o?.source)
+    if (!o || id === null || !type || !source) continue
+    unrouted.push({ id, source, type, subject: str(o?.subject), summary: str(o?.summary), at: ts(o?.receivedAt) ?? ts(o?.received_at) ?? ts(o?.at) })
+  }
+
   // 部件在线状态：Agent 接单程序 / 通道（online=心跳 2 分钟）/ 事件源（无心跳，online=null + 事件计数）
   const components: SuperComponent[] = []
   const pushComponents = (v: unknown, kind: SuperComponent['kind']): void => {
@@ -370,7 +385,7 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     timers: timers.length
   }
 
-  return { decisions, work, rules, history, timers, spend, components, pipeline, skipped, elsewhere, facts: [] }
+  return { decisions, work, rules, history, timers, spend, components, pipeline, skipped, elsewhere, unrouted, facts: [] }
 }
 
 /** why 事实 → 时间线行（形状防御：只挑常见可读字段，其余紧凑 JSON） */
@@ -390,17 +405,98 @@ export function normalizeAutoloopWhy(raw: unknown): SuperWhyLine[] {
   return lines.slice(0, 60)
 }
 
+// 仅主进程消费，不进 collect()/IPC。worker 身份取本机安装配置的 worker.name，不是 hostname/展示名。
+export function installedWorkerName(home: string): string | null {
+  try { return str(asObj(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')).worker)?.name) } catch { return null }
+}
+export interface VerifyRoute { agent: string; worker: string; cwd: string }
+interface LeasedRoute extends VerifyRoute { version: number; resume: boolean }
+export interface AutoloopVerifyHooks {
+  route: (base: string, rule: string) => VerifyRoute | null
+  state: (data: SuperProviderData) => void
+  terminal: (id: number, rule: string, type: 'finish' | 'cancel') => void
+  reset: () => void
+}
+const sameRoute = (a: VerifyRoute | null, b: VerifyRoute): boolean => !!a && a.agent === b.agent && a.worker === b.worker && a.cwd === b.cwd
+const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+interface VerifyClaim { id: number; rule: string; agent: string; at: number }
+// state 的 agents 是「当前」配置；上游 workerOf(view, run) 查领取时的 rules_version。
+// why 包含该轮的 claimNext 和它引用的 rules fact。只提取身份，不保留 fact/claim token/文本。
+function leasedRoute(raw: unknown, c: VerifyClaim, stateSeq: number): LeasedRoute | null {
+  const facts = asArr(asObj(raw)?.facts ?? raw).map(asObj)
+  let version: number | null = null, resume = false
+  for (const f of facts) {
+    if (f?.type !== 'claimNext' || !positive(f.seq) || f.seq > stateSeq) continue
+    for (const change of asArr(f.changes)) {
+      const x = asObj(change), r = asObj(x?.row)
+      if (x?.table !== 'runs' || x.key !== String(c.id) || r?.id !== c.id || r.state !== 'claimed' || ts(r.claimed_at) !== c.at) continue
+      if (r.rule !== c.rule || r.agent !== c.agent || !positive(r.rules_version) || r.rules_version > f.seq || (version !== null && version !== r.rules_version)) return null
+      version = r.rules_version; resume = !!str(r.resume)
+    }
+  }
+  if (!version) return null
+  const configs = facts.filter((f) => f?.type === 'rules' && f.seq === version)
+  if (configs.length !== 1) return null
+  const row = asObj(asArr(configs[0]?.changes).map(asObj).find((x) => x?.table === 'config' && x.key === 'rules')?.row)
+  if (row?.version !== version) return null
+  const rules = asObj(row.value), agents = asObj(rules?.agents)
+  const matches = asArr(rules?.rules).map(asObj).filter((r) => r?.name === c.rule)
+  const cwd = str(matches[0]?.cwd), worker = agents && Object.hasOwn(agents, c.agent) ? str(asObj(agents[c.agent])?.worker) : null
+  return matches.length === 1 && matches[0]?.to === c.agent && cwd && worker ? { cwd, worker, agent: c.agent, version, resume } : null
+}
+
+/** §F.3 外部拍板事实 → 可入账的卡片结案迁移（纯函数，测试直测）。
+ *  上游实现（kernel/decide.ts）：answer 把 ask 卡置 decided（row 带 choice/answer/by）、把 notice 卡
+ *  closeCard（result='已处理'、说明在 answer）；resolve 把卡 closeCard（原因在 result，仅 owner 密钥）。
+ *  事实里没有 channel 字段（不虚构）；by 是唯一通道身份。防御式：畸形事实返回空数组、永不抛错。 */
+export function settlesOfFact(fact: Record<string, unknown> | null | undefined): SuperCardSettled[] {
+  const type = str(asObj(fact)?.type)
+  if (type !== 'answer' && type !== 'resolve') return []
+  const out: SuperCardSettled[] = []
+  for (const ch of asArr(asObj(fact)?.changes)) {
+    const o = asObj(ch), row = asObj(o?.row)
+    if (!o || !row || o.table !== 'cards') continue
+    const cardId = num(row.id)
+    const state = str(row.state)
+    if (cardId === null || (state !== 'decided' && state !== 'closed')) continue
+    const choice = num(row.choice)
+    let options: string[] = []
+    try {
+      const raw = row.options
+      if (Array.isArray(raw)) options = raw.map((x) => String(x))
+      else if (typeof raw === 'string') options = (JSON.parse(raw) as unknown[]).map((x) => String(x))
+    } catch { /* options 解析失败保留空（choiceText 缺省） */ }
+    const text = type === 'resolve' ? str(row.result) : str(row.answer)
+    out.push({
+      cardId,
+      rule: str(row.rule),
+      lane: str(row.lane),
+      action: type,
+      state,
+      by: str(row.by),
+      channel: 'external',
+      ...(choice !== null ? { choice } : {}),
+      ...(choice !== null && options[choice] ? { choiceText: options[choice] } : {}),
+      ...(text ? { text } : {}),
+      at: ts(asObj(fact)?.at) ?? ts(row.decided_at) ?? ts(row.closed_at) ?? Date.now(),
+      createdAt: ts(row.created_at) ?? ts(row.createdAt)
+    })
+  }
+  return out
+}
+
 // ---- Provider ----
 
 export class AutoloopProvider extends EventEmitter implements SuperProvider {
-  readonly id = 'autoloop'
-  readonly label = 'Agent Autoloop'
+  /** id 是 store 分发与动作路由的键：本机实例恒为 'autoloop'，额外实例用配置项 id（WP-10） */
+  readonly id: string
+  readonly label: string
 
   private cfg: SuperAgentSettings = { enabled: false, url: '', ownerKey: '', pollMs: 15 }
   private fetchImpl: SuperFetch
   private spawnImpl: SuperSpawn
   private home: string
-  private data: SuperProviderData = { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], facts: [] }
+  private data: SuperProviderData = { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], unrouted: [], facts: [] }
   /** 真实事实环形队列（最近 12 条），随快照交给渲染层播放流动动画 */
   private facts: SuperFactPulse[] = []
   private connected = false
@@ -425,32 +521,95 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   private streamRetry = 0
   private refreshDeb: NodeJS.Timeout | null = null
   private tickCount = 0
+  private generation = 0
+  private verify?: AutoloopVerifyHooks
+  private leases = new Map<number, { at: number; rule: string; route: LeasedRoute }>()
+  // §F.3 外部拍板观察：已入账的 cardId 幂等集（SSE 事实与 recentCards 迁移两条路径共享，
+  // 防同一张卡被两条链路重复上报）+ 上次快照里 open 的卡片集（迁移检测基准）
+  private settledSeen = new Set<number>()
+  private prevOpen = new Set<number>()
+
+  setVerifyHooks(hooks: AutoloopVerifyHooks): void { this.verify = hooks }
+  get verifyGeneration(): number { return this.generation }
+  verifyResume(id: number): boolean { return this.leases.get(id)?.route.resume === true }
+  hasVerifyRoute(rule: string, route: VerifyRoute): boolean {
+    for (const l of this.leases.values()) if (l.rule === rule && sameRoute(route, l.route)) return true
+    return false
+  }
+  private invalidateTarget(): void {
+    this.generation++; this.inFlight = null; this.leases.clear(); this.seq = null; this.nextBefore = null
+    this.streamSeq = 0; this.facts = []; this.connected = false; this.updatedAt = null; this.mode = 'off'; this.detail = null
+    this.settledSeen.clear(); this.prevOpen.clear()
+    this.data = normalizeAutoloopState(null, Date.now()); this.verify?.reset()
+  }
+
+  /** §F.3 结案事件广播（每卡一次：幂等集去重，环形封顶防长期膨胀）。 */
+  private emitSettled(s: SuperCardSettled): void {
+    if (this.settledSeen.has(s.cardId)) return
+    this.settledSeen.add(s.cardId)
+    if (this.settledSeen.size > 500) {
+      let drop = 100
+      for (const k of this.settledSeen) { this.settledSeen.delete(k); if (--drop <= 0) break }
+    }
+    this.emit('card-settled', s)
+  }
+
+  /** §F.3 轮询兜底：上次快照 open 的卡片这次出现在 recentCards（终态）→ 岛外发生了拍板。
+   *  SSE 在线时事实流是权威（实时、带输入类型），此路径不启用，避免同一迁移双报。
+   *  只认"亲眼看过它 open"的卡片——岛离线期间的迁移不回溯补账（与事实黑匣子同语义）。 */
+  private observeRecentSettles(root: Record<string, unknown>, data: SuperProviderData): void {
+    const prev = this.prevOpen
+    this.prevOpen = new Set(data.decisions.map((d) => d.cardId))
+    if (this.streamLive) return
+    for (const c of asArr(root.recentCards)) {
+      const o = asObj(c)
+      const cardId = num(o?.id)
+      if (cardId === null || !prev.has(cardId)) continue
+      const state = str(o?.state)
+      const raw = state === 'decided' ? 'answer' : state === 'closed' ? 'resolve' : null
+      if (!raw) continue
+      const by = str(o?.by)
+      // 上游 resolve 端点仅 owner 密钥可调（kernel/http.ts）：closed 但 by 是通道身份 → 实为通道 answer（notice）
+      const action = raw === 'resolve' && by !== null && by !== '本人' ? 'answer' : raw
+      let options: string[] = Array.isArray(o?.options) ? (o!.options as unknown[]).map((x) => String(x)) : []
+      const choice = num(o?.choice)
+      const text = action === 'resolve' ? str(o?.result) : str(o?.answer)
+      this.emitSettled({
+        cardId,
+        rule: str(o?.rule),
+        lane: str(o?.lane),
+        action,
+        state,
+        by,
+        channel: 'external',
+        ...(choice !== null ? { choice } : {}),
+        ...(choice !== null && options[choice] ? { choiceText: options[choice] } : {}),
+        ...(text ? { text } : {}),
+        at: ts(o?.decidedAt) ?? Date.now(),
+        createdAt: ts(o?.createdAt)
+      })
+    }
+  }
 
   constructor(opts: AutoloopProviderOptions) {
     super()
     this.fetchImpl = opts.fetchImpl
     this.spawnImpl = opts.spawnImpl
     this.home = opts.homeDir || AUTOLOOP_HOME()
+    this.id = opts.id || 'autoloop'
+    this.label = opts.label || 'Agent Autoloop'
   }
 
   /** 配置更新（save-state / 启动装载）。enabled 变化即时启停；地址/密钥变化重建流。 */
   configure(cfg: Partial<SuperAgentSettings>): void {
-    const prevEnabled = this.cfg.enabled
-    const prevTarget = `${this.cfg.url}|${this.cfg.ownerKey}`
-    const prevPoll = this.cfg.pollMs
-    this.cfg = { ...this.cfg, ...cfg }
-    this.resolveBase()
-    if (this.cfg.enabled && !prevEnabled) this.start()
-    if (!this.cfg.enabled && prevEnabled) this.stop()
-    // pollMs 变化时重建轮询定时器（start 有幂等守卫，不重排就永远是旧间隔——实测踩过）
-    if (this.timer && this.cfg.pollMs !== prevPoll) {
-      clearInterval(this.timer)
-      this.armInterval()
-    }
-    const nextTarget = `${this.cfg.url}|${this.cfg.ownerKey}`
-    if (prevTarget !== nextTarget && this.cfg.enabled && this.timer) {
-      this.teardownStream()
-      void this.connectStream()
+    const prev = this.cfg, oldBase = this.base
+    this.cfg = { ...prev, ...cfg }
+    this.base = this.resolveBase()
+    const changed = oldBase !== this.base || prev.url !== this.cfg.url || prev.ownerKey !== this.cfg.ownerKey || prev.enabled !== this.cfg.enabled
+    if (changed) this.stop() // 同步撤销旧代（包括尚未读完 body 的 HTTP、CLI、SSE、why）
+    if (this.cfg.enabled && changed) this.start()
+    else if (this.timer && this.cfg.pollMs !== prev.pollMs) {
+      clearInterval(this.timer); this.armInterval()
     }
   }
 
@@ -463,8 +622,8 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.timer.unref?.()
   }
 
-  private resolveBase(): void {
-    this.base = normalizeBase(this.cfg.url) || normalizeBase(discoverAutoloopUrl(this.home) || '')
+  private resolveBase(): string | null {
+    return normalizeBase(this.cfg.url) || normalizeBase(discoverAutoloopUrl(this.home) || '')
   }
 
   status(): SuperProviderStatus {
@@ -504,6 +663,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.watcher?.close()
     this.watcher = null
     this.teardownStream()
+    this.invalidateTarget()
   }
 
   /** 供测试：直接跑一次拉取（跳过定时器） */
@@ -533,16 +693,18 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   /** 连接增量流。fact 到达只当"变更信号"（去抖后拉全量 state）——不做增量应用，简单且不会算错。 */
   private async connectStream(): Promise<void> {
     if (!this.base || !this.cfg.ownerKey) return
-    const ac = new AbortController()
+    const ac = new AbortController(), gen = this.generation
     this.streamAbort = ac
+    const current = () => gen === this.generation && this.streamAbort === ac && !ac.signal.aborted
     // after=0 会全量重放历史事实：给 2 秒追赶窗口，期间只推进水位不触发刷新。
     // 本地/局域网中台重放毫秒级；极端大历史下多出的几次 refresh 无害（refresh 本就是幂等全量拉取）。
     const catchupUntil = Date.now() + 2000
     try {
       const res = await this.fetchImpl(`${this.base}/v1/stream?after=${this.streamSeq}`, {
         headers: { Authorization: `Bearer ${this.cfg.ownerKey}` },
-        signal: ac.signal
+        signal: ac.signal, redirect: 'error'
       })
+      if (!current()) return
       if (!res.ok || !res.body) { this.scheduleStreamRetry(); return }
       this.streamLive = true
       this.streamRetry = 0
@@ -552,10 +714,11 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
       let buf = ''
       for (;;) {
         const { done, value } = await reader.read()
+        if (!current()) { void reader.cancel().catch(() => {}); return }
         if (done) break
-        buf += dec.decode(value, { stream: true })
+        buf = (buf + dec.decode(value, { stream: true })).replace(/\r\n/g, '\n')
         let idx: number
-        while ((idx = buf.indexOf('\n\n')) >= 0) {
+        while (current() && (idx = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, idx)
           buf = buf.slice(idx + 2)
           this.handleStreamBlock(block, catchupUntil)
@@ -572,6 +735,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   }
 
   private handleStreamBlock(block: string, catchupUntil: number): void {
+    const water = this.streamSeq
     let seq = 0
     let data = ''
     for (const line of block.split('\n')) {
@@ -584,12 +748,18 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
       }
     }
     // 追赶窗口（after=0 的历史重放）只推进水位：不播动画、不触发刷新
-    if (Date.now() < catchupUntil) return
+    const catchingUp = Date.now() < catchupUntil
     // 真实事实 → 动画脉冲。Fact 形状：{ version, seq, at, type, changes }（type 是上游输入类型）
     if (data && seq > 0) {
-      let fact: { type?: unknown; changes?: unknown } | null = null
-      try { fact = JSON.parse(data) as { type?: unknown; changes?: unknown } } catch { /* 非 JSON 事实只当变更信号 */ }
-      const type = fact ? String(fact.type || '') : ''
+      let fact: Record<string, unknown> | null = null
+      try { fact = asObj(JSON.parse(data)) } catch { /* 非 JSON 事实只当变更信号 */ }
+      const type = str(fact?.type) || ''
+      if ((type === 'finish' || type === 'cancel') && fact && fact.seq === seq && seq > water && this.seq !== null && seq > this.seq && this.connected) {
+        this.verifyTerminal(fact, type)
+      }
+      if (catchingUp) return // 终态有独立 state.seq 水位；动画追赶策略不影响已证明的新终态
+      // §F.3 外部拍板观察：answer/resolve 事实里的 cards 行终态迁移 → 结案事件（追赶重放不触发）
+      if (type === 'answer' || type === 'resolve') for (const s of settlesOfFact(fact)) this.emitSettled(s)
       if (type) {
         const last = this.facts[this.facts.length - 1]
         if (!last || seq > last.seq) {
@@ -616,9 +786,25 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
       }
     }
     // 去抖 200ms 合并成一次全量拉取（动画靠上面的 facts，刷新只为更新计数/列表）
-    if (this.refreshDeb) return
+    if (catchingUp || this.refreshDeb) return
     this.refreshDeb = setTimeout(() => { this.refreshDeb = null; void this.refresh() }, 200)
     this.refreshDeb.unref?.()
+  }
+
+  private verifyTerminal(fact: Record<string, unknown>, type: 'finish' | 'cancel'): void {
+    const now = Date.now(), at = ts(fact.at)
+    if (!this.verify || !this.base || !this.cfg.enabled || at === null || at > now || now - at > 60_000) return
+    // put 是整行且一条事实可多次写同一轮；只认最终行。cancel_at、finish 后重排 queued 都不是终态。
+    const rows = new Map<string, Record<string, unknown> | null>()
+    for (const ch of asArr(fact.changes).map(asObj)) if (ch?.table === 'runs' && typeof ch.key === 'string') rows.set(ch.key, asObj(ch.row))
+    for (const [key, r] of rows) {
+      if (!r || !positive(r.id) || key !== String(r.id) || ts(r.finished_at) !== at) continue
+      const lease = this.leases.get(r.id)
+      if (!lease || lease.rule !== r.rule || lease.at !== ts(r.claimed_at) || lease.route.agent !== r.agent || lease.route.version !== r.rules_version) continue
+      if (!sameRoute(this.verify.route(this.base, lease.rule), lease.route)) continue
+      if (r.state === 'cancelled') this.verify.terminal(r.id, lease.rule, 'cancel')
+      else if (type === 'finish' && (r.state === 'done' || r.state === 'nothing')) this.verify.terminal(r.id, lease.rule, 'finish')
+    }
   }
 
   /** 断线重连：1s 起指数退避、上限 30s；连上即归零（stop 后不再排程） */
@@ -642,25 +828,24 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
 
   async refresh(): Promise<void> {
     // 并发调用（定时器/目录触发/手动刷新撞车）共享同一次拉取：手动刷新绝不能被静默吞掉
+    const base = this.resolveBase()
+    if (base !== this.base) { // 自动发现的地址也可能换掉，不能仅比较 configure 入参
+      this.base = base; this.teardownStream(); this.invalidateTarget()
+      if (this.timer) void this.connectStream()
+    }
     if (this.inFlight) return this.inFlight
-    const p = this.doRefresh().finally(() => { this.inFlight = null })
+    const gen = this.generation
+    const job = this.base && this.cfg.ownerKey ? this.refreshHttp(gen, this.base, this.cfg.ownerKey) : this.refreshCli(gen)
+    const p = job.finally(() => { if (this.inFlight === p) this.inFlight = null })
     this.inFlight = p
     return p
   }
 
-  private async doRefresh(): Promise<void> {
-    this.resolveBase()
-    if (this.base && this.cfg.ownerKey) {
-      await this.refreshHttp()
-    } else {
-      await this.refreshCli()
-    }
-  }
-
-  private async refreshHttp(): Promise<void> {
+  private async refreshHttp(gen: number, base: string, key: string): Promise<void> {
     this.mode = 'http'
     try {
-      const res = await this.fetchImpl(`${this.base}/v1/state`, { headers: { Authorization: `Bearer ${this.cfg.ownerKey}` } })
+      const res = await this.fetchImpl(`${base}/v1/state`, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error' })
+      if (gen !== this.generation) return
       if (res.status === 401 || res.status === 403) {
         this.setOffline(`本人密钥被拒绝（${res.status}）——请检查设置里的密钥`)
         return
@@ -670,15 +855,17 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
         return
       }
       const raw = JSON.parse(await res.text()) as unknown
-      this.applyState(raw, `本人密钥直连${this.seq !== null ? ` · seq ${this.seq}` : ''}`)
+      await this.applyState(raw, '本人密钥直连', gen, { base, key })
     } catch (e) {
+      if (gen !== this.generation) return
       // 网络失败时降级尝试 CLI（本机装了且没配密钥的场景已在 refresh 分流；这里只兜"配了密钥但中台搬家"）
       this.setOffline(`连不上中台：${String((e as Error)?.message || e).slice(0, 120)}`)
     }
   }
 
-  private async refreshCli(): Promise<void> {
+  private async refreshCli(gen: number): Promise<void> {
     const available = await this.probeCli()
+    if (gen !== this.generation) return
     if (!available) {
       this.mode = 'off'
       if (this.base) {
@@ -691,6 +878,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.mode = 'cli'
     try {
       const r = await this.spawnImpl(['status', '--json'])
+      if (gen !== this.generation) return
       if (r.code !== 0) {
         this.setOffline(`agent-autoloop status 退出码 ${r.code}${r.stderr ? `：${r.stderr.slice(0, 120)}` : ''}`)
         return
@@ -703,22 +891,57 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
         return
       }
       const raw = JSON.parse(text.slice(start, end + 1)) as unknown
-      this.applyState(raw, '命令行只读（配置本人密钥后可拍板）')
+      await this.applyState(raw, '命令行只读（配置本人密钥后可拍板）', gen)
     } catch (e) {
+      if (gen !== this.generation) return
       this.setOffline(`CLI 拉取失败：${String((e as Error)?.message || e).slice(0, 120)}`)
     }
   }
 
-  private applyState(raw: unknown, modeLabel: string): void {
-    this.data = normalizeAutoloopState(raw, Date.now())
-    const seq = num(asObj(raw)?.seq)
-    this.seq = seq
-    this.nextBefore = num(asObj(raw)?.nextBefore)
-    this.connected = true
-    this.detail = `${modeLabel}${this.streamLive ? ' · 实时流' : ''}`
-    this.updatedAt = Date.now()
-    this.emit('change')
+  private async applyState(raw: unknown, modeLabel: string, gen: number, http?: { base: string; key: string }): Promise<void> {
+    if (gen !== this.generation) return
+    const root = asObj(raw), seq = num(root?.seq), data = normalizeAutoloopState(raw, Date.now())
+    if (http && seq !== null && this.seq !== null && seq < this.seq) return
+    this.data = data; this.seq = seq; this.nextBefore = num(root?.nextBefore)
+    this.connected = true; this.updatedAt = Date.now()
+    this.detail = `${modeLabel}${http && seq !== null ? ` · seq ${seq}` : ''}${this.streamLive ? ' · 实时流' : ''}`
+    const verification = http && this.verify && this.cfg.enabled && positive(seq) ? this.observeVerified(data, root!, seq, gen, http) : undefined
+    // §F.3 轮询兜底：SSE 缺席时从 recentCards 状态迁移观察外部拍板（每次快照都更新 open 基准集）
+    if (http) this.observeRecentSettles(root!, data)
+    this.emit('change') // 取 worker 证明不拖慢状态展示；命令执行也不阻塞下一次拉取
+    await verification
   }
+
+  private async observeVerified(data: SuperProviderData, root: Record<string, unknown>, seq: number, gen: number, http: { base: string; key: string }): Promise<void> {
+    const hooks = this.verify!
+    const rows = new Map<number, Record<string, unknown> | null>()
+    for (const r of asArr(root.runs).map(asObj)) if (r && positive(r.id)) rows.set(r.id, rows.has(r.id) ? null : r)
+    const allowed = new Set<number>()
+    for (const x of [...data.work, ...data.history]) {
+      const r = rows.get(x.runId), at = ts(r?.claimedAt), agent = str(r?.agent)
+      if (!r || at === null || !agent || !this.currentTarget(gen)) continue
+      const route = hooks.route(http.base, x.rule)
+      const workers = asArr(root.agents).map(asObj).filter((a) => a?.id === agent)
+      if (!route || route.agent !== agent || workers.length !== 1 || workers[0]?.worker !== route.worker) continue
+      let lease = this.leases.get(x.runId)
+      if (!lease && r.state === 'claimed') {
+        try {
+          const res = await this.fetchImpl(`${http.base}/v1/runs/${x.runId}/why`, { headers: { Authorization: `Bearer ${http.key}` }, redirect: 'error', signal: AbortSignal.timeout(5000) })
+          if (!this.currentTarget(gen)) return
+          if (!res.ok) continue
+          const proof = leasedRoute(JSON.parse(await res.text()), { id: x.runId, rule: x.rule, agent, at }, seq)
+          if (!this.currentTarget(gen)) return
+          if (!proof || !sameRoute(hooks.route(http.base, x.rule), proof)) continue
+          lease = { at, rule: x.rule, route: proof }; this.leases.set(x.runId, lease)
+        } catch { continue } // 没拿到领取版本就不采集、不执行；下一份状态可重试
+      }
+      if (lease?.rule === x.rule && lease.at === at && sameRoute(route, lease.route)) allowed.add(x.runId)
+    }
+    if (!this.currentTarget(gen)) return
+    for (const id of this.leases.keys()) if (!allowed.has(id)) this.leases.delete(id)
+    hooks.state({ ...data, work: data.work.filter((x) => allowed.has(x.runId)), history: data.history.filter((x) => allowed.has(x.runId)) })
+  }
+  private currentTarget(gen: number): boolean { return this.generation === gen && this.cfg.enabled && !!this.timer && this.connected }
 
   private setOffline(detail: string | null): void {
     const wasConnected = this.connected

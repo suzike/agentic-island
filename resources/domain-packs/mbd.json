@@ -1,0 +1,114 @@
+{
+  "id": "mbd",
+  "label": "MATLAB/MBD（R2023b）",
+  "version": 1,
+  "verifyPresets": [
+    {
+      "id": "mbd-regression",
+      "label": "Simulink/MBD 回归（R2023b）",
+      "commands": [
+        "& 'C:/Program Files/MATLAB/R2023b/bin/matlab.exe' -batch \"sltest.testmanager.load(fullfile(pwd,'tests','Regression.mldatx')); r=sltest.testmanager.run; assert(~isempty(r) && all([r.NumFailed]==0) && sum([r.NumPassed])>0)\""
+      ]
+    },
+    {
+      "id": "mbd-coverage",
+      "label": "覆盖率门（R2023b）",
+      "commands": [
+        "& 'C:/Program Files/MATLAB/R2023b/bin/matlab.exe' -batch \"run(fullfile(pwd,'tests','checkCoverage.m'))\""
+      ]
+    },
+    {
+      "id": "mbd-canoe",
+      "label": "CANoe/HIL（替换为项目报告检查脚本）",
+      "commands": ["& ./tests/Check-HilReport.ps1"]
+    }
+  ],
+  "chainTemplates": [
+    {
+      "id": "mbd-regression-night",
+      "label": "模型回归守夜",
+      "desc": "每晚 22:00 · MATLAB 许可证串行 · R2023b 验证预设",
+      "rule": {
+        "name": "模型回归",
+        "when": { "cron": "0 22 * * *" },
+        "to": "claude",
+        "cwd": "~/sim/project",
+        "group": "matlab",
+        "prompt": "按项目说明加载测试并回归。整理失败日志，修改前先提问。"
+      },
+      "verify": {
+        "enabled": false,
+        "commands": [
+          "& 'C:/Program Files/MATLAB/R2023b/bin/matlab.exe' -batch \"sltest.testmanager.load(fullfile(pwd,'tests','Regression.mldatx')); r=sltest.testmanager.run; assert(~isempty(r) && all([r.NumFailed]==0) && sum([r.NumPassed])>0)\""
+        ]
+      }
+    },
+    {
+      "id": "mbd-polarion-radar",
+      "label": "Polarion 需求变更雷达",
+      "desc": "工作日早上 8:30 经 Polarion MCP 查询 systemrequirement 最近变更，以 ask 卡逐行汇报（岛解析成需求标）",
+      "rule": {
+        "name": "需求雷达",
+        "when": { "cron": "30 8 * * 1-5" },
+        "to": "claude",
+        "cwd": "~/sim/project",
+        "prompt": "用 Polarion MCP 查询 SPE23_LP1_TM_001 的 systemrequirement 最近变更；只读，不要修改任何工作项。查完后必须用你被允许的回问/汇报通道提交一张 ask 卡收口本轮（这是变更清单送达本人的唯一正式通道）：卡片正文就是清单，每行一条、不要加序号或项目符号，格式 `LPTM-<id>｜<标题>｜<变更摘要>`；没有变更就交「今日无变更」。进阶（可选，二者取其一即可）：接入 emits 通道的项目可对每条变更另发 `polarion.changed <需求ID> <标题>` 事件。"
+      }
+    },
+    {
+      "id": "mbd-polarion-delivery",
+      "label": "Polarion 需求交付闭环",
+      "desc": "回写事件 polarion.write.* → 读需求 → 实现 → 回写 targetVersion + Review → 读回核验。读回命令可用岛的 readbackScript 生成器生成 polarion-readback.mjs 模板（退出码 0=字段符合预期）；命令只来自用户配置",
+      "rule": {
+        "name": "需求交付闭环",
+        "when": { "source": "local", "types": ["polarion.write.*"] },
+        "to": "claude",
+        "cwd": "~/sim/project",
+        "prompt": "按事件携带的需求 ID 经 Polarion MCP 读取需求详情，实现/修改对应模型或代码；写 targetVersion 前，先经 MCP `polarion_list_custom_field_definitions` 读该字段的合法枚举，取值必须来自枚举（岛不缓存枚举，以你当场读到的为准）；完成后用 MCP 把该需求 targetVersion 设为指定版本并执行 Review 动作，最后读回并输出 `polarion.done <需求ID> <新状态>`；任何写失败立即报告，不要重试。"
+      },
+      "source": { "id": "local", "def": { "name": "本机" } },
+      "verify": {
+        "enabled": false,
+        "commands": ["node .\\polarion-readback.mjs LPTM-{id}"],
+        "requirementIdPattern": "LPTM-\\d+"
+      }
+    },
+    {
+      "id": "mbd-sim-fail",
+      "label": "仿真失败分诊",
+      "desc": "来源事件 sim.* → 读日志分析 → 出卡",
+      "rule": {
+        "name": "仿真失败分诊",
+        "when": { "source": "local", "types": ["sim.*"] },
+        "to": "claude",
+        "cwd": "~/sim/project",
+        "prompt": "读取失败日志，定位原因；修改前先提问。"
+      },
+      "source": { "id": "local", "def": { "name": "本机" } }
+    },
+    {
+      "id": "mbd-hil-loop",
+      "label": "CANoe/HIL 台架循环",
+      "desc": "台架在另一台机器 → HIL 完成/失败 HTTP 事件 → Agent 分析报告",
+      "rule": {
+        "name": "HIL 台架循环",
+        "when": { "source": "hil", "types": ["hil.*"] },
+        "to": "claude",
+        "cwd": "~/sim/project",
+        "prompt": "读取台架报告，分析结果；修改测试前先提问。"
+      },
+      "source": { "id": "hil", "def": { "name": "HIL 台架" } }
+    }
+  ],
+  "emitters": [
+    {
+      "id": "matlab-fail-report",
+      "label": "MATLAB 回归失败上报（粘进失败分支）",
+      "language": "matlab",
+      "snippet": "k = getenv('AUTOLOOP_KEY'); assert(~isempty(k));\nbody = struct('id', char(java.util.UUID.randomUUID()), 'type', 'sim.fail', 'subject', \"<测试名>\");\nopt = weboptions('MediaType','application/json','HeaderFields',{'Authorization',['Bearer ' k]},'Timeout',6);\nwebwrite('<本机中台根地址>', body, opt);"
+    }
+  ],
+  "companions": [
+    { "id": "mbd-regression", "label": "回归轮次（30 分钟级）", "expectedMinutes": 45, "watchFiles": ["results/*.mat"] }
+  ]
+}

@@ -9,7 +9,6 @@ const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const outputDir = process.env.AIISLAND_CAPTURE_DIR || join(root, 'screenshots')
 const captureOnly = process.env.AIISLAND_CAPTURE_ONLY || ''
 const profile = await mkdtemp(join(tmpdir(), 'agentic-island-docs-'))
-const port = 9337
 // 截图文件名带版本后缀（README 引用同一批名字）：从 package.json 派生，发版时不会再漏改
 const versionTag = 'v' + JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version.split('.').join('')
 
@@ -147,12 +146,24 @@ class Cdp {
     })
   }
 
-  send(method, params = {}) {
+  async send(method, params = {}) {
     const id = ++this.seq
     return new Promise((resolveSend, reject) => {
       this.pending.set(id, { resolve: resolveSend, reject })
       this.ws.send(JSON.stringify({ id, method, params }))
     })
+  }
+
+  /** 页面重载会瞬时销毁执行上下文（Runtime.evaluate 报 "Execution context was destroyed"）；
+      这类瞬时错误重试两次——真实逻辑错误（如语法错）不在此列，会以不同消息直接抛出。 */
+  async eval(expression) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { return await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }) }
+      catch (err) {
+        if (String(err?.message || '').includes('Execution context was destroyed') && attempt < 2) { await sleep(400); continue }
+        throw err
+      }
+    }
   }
 
   close() { this.ws.close() }
@@ -163,8 +174,10 @@ const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)
 async function waitForTarget() {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
-      const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json())
-      const target = targets.find((item) => item.type === 'page' && item.title === 'Agentic-Island')
+      const port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0])
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) throw Error('等待隔离调试端口')
+      const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) }).then((r) => r.json())
+      const target = targets.find((item) => item.type === 'page' && item.url.startsWith('file:') && resolve(fileURLToPath(item.url)) === join(root, 'out', 'renderer', 'index.html') && !new URL(item.url).hash)
       if (target) return target
     } catch { /* app is still starting */ }
     await sleep(250)
@@ -172,7 +185,9 @@ async function waitForTarget() {
   throw new Error('Timed out waiting for the Electron renderer target')
 }
 
-const child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], {
+// 在启动前写入全新临时 profile：不与运行中 App 的 trailing save 争抢最后写入者。
+await writeFile(join(profile, 'config.json'), JSON.stringify(demoState), { flag: 'wx' })
+const child = spawn(electron, [root, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`], {
   cwd: root,
   env: {
     ...process.env,
@@ -201,29 +216,24 @@ try {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
 
   const evaluate = async (expression, awaitPromise = true) => {
-    const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise, returnByValue: true })
+    // 经 cdp.eval 走瞬时上下文销毁重试；exceptionDetails 是页面里的真实异常，原样抛出。
+    const result = await cdp.eval(expression)
+    if (!awaitPromise) { /* eval 固定 awaitPromise:true——此参数仅为兼容旧调用形状 */ }
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
     return result.result?.value
   }
 
-  await evaluate(`window.island.saveState(${JSON.stringify(demoState)}); true`)
-  // save-state 是 send（单向）+ 主进程 700ms trailing 防抖 + DPAPI 加密落盘：
-  // 固定 sleep 不够（实测表现为演示主题退回默认深色、面板宽度退回默认——截图全废）。
-  // 改为轮询 loadState 直到目标主题真的读回来，再 reload。
-  const persisted = await evaluate(`(async () => {
-    const want = ${JSON.stringify(demoState.theme)};
-    let last = null;
-    for (let i = 0; i < 60; i += 1) {
-      const s = await window.island.loadState();
-      if (s && s.theme === want) return { ok: true };
-      last = s ? { theme: s.theme, width: s.islandWidth, keys: Object.keys(s).length } : null;
-      await new Promise((r) => setTimeout(r, 100));
+  const ready = await evaluate(`(async () => {
+    for (let i = 0; i < 60; i++) {
+      if (window.island && document.querySelector('[data-main-tab="ask"]') && getComputedStyle(document.documentElement).getPropertyValue('--accent-text-max-l').trim() === '0.40') {
+        const s = await window.island.loadState(), r = await window.island.superRulesRead();
+        return s?.theme === ${JSON.stringify(demoState.theme)} && s?.islandWidth === ${demoState.islandWidth} && r.path === ${JSON.stringify(join(profile, 'demo-autoloop', 'rules.json'))};
+      }
+      await new Promise(r => setTimeout(r, 100));
     }
-    return { ok: false, last };
+    return false;
   })()`)
-  if (!persisted?.ok) throw new Error(`演示状态未在 6s 内落盘（loadState 读不回目标主题；最后读回 ${JSON.stringify(persisted?.last)}）`)
-  await cdp.send('Page.reload', { ignoreCache: true })
-  await sleep(1_200)
+  if (!ready) throw new Error('未确认隔离演示 profile 和目标主题，拒绝采集截图')
   await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: '`', ctrlKey: true, bubbles: true })); true")
   await sleep(700)
   await evaluate(`[...document.querySelectorAll('[title="贴住 / 取消贴住"]')][0]?.click(); true`)
@@ -298,6 +308,63 @@ try {
     })
     await writeFile(join(outputDir, filename), Buffer.from(shot.data, 'base64'))
     process.stdout.write(`captured ${filename}\n`)
+    if (tab === '循环') {
+      const clickText = async (scope, text) => {
+        for (let n = 0; n < 40; n++) {
+          if (await evaluate(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(x => x.textContent.trim() === ${JSON.stringify(text)} && !x.disabled); if (!b) return false; b.click(); return true })()`)) return
+          await sleep(100)
+        }
+        throw Error(`找不到演示控件：${text}`)
+      }
+      const saveView = async (name, selector, witness, clip) => {
+        for (let n = 0; n < 40; n++) {
+          if (await evaluate(`document.querySelector(${JSON.stringify(selector)})?.innerText.includes(${JSON.stringify(witness)})`)) {
+            await sleep(180)
+            const image = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false, clip: { ...clip, scale: 1 } })
+            await writeFile(join(outputDir, `${name}-${versionTag}.png`), Buffer.from(image.data, 'base64'))
+            process.stdout.write(`captured ${name}-${versionTag}.png\n`); return
+          }
+          await sleep(100)
+        }
+        throw Error(`演示界面缺少「${witness}」`)
+      }
+      const saveRectView = async (name, rectExpr, witness) => {
+        for (let n = 0; n < 40; n++) {
+          const box = await evaluate(rectExpr)
+          if (box && await evaluate(`document.body.innerText.includes(${JSON.stringify(witness)})`)) {
+            await sleep(180)
+            const clip = { x: Math.max(0, box.x - 6), y: Math.max(0, box.y - 6), width: box.width + 12, height: box.height + 12, scale: 1 }
+            const image = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false, clip })
+            await writeFile(join(outputDir, `${name}-${versionTag}.png`), Buffer.from(image.data, 'base64'))
+            process.stdout.write(`captured ${name}-${versionTag}.png\n`); return
+          }
+          await sleep(100)
+        }
+        throw Error(`演示界面缺少「${witness}」`)
+      }
+      await clickText('#main-tab-panel', '近况')
+      await clickText('#main-tab-panel', '验证通过详情')
+      await evaluate(`document.querySelector('button[title^="岛侧验证门证据"]')?.scrollIntoView({ block: 'center', behavior: 'instant' }); true`)
+      await saveView('loop-evidence', '#main-tab-panel', '未运行命令', rect)
+      // M3 信任面板：规则行信任徽章 → 面板矩形截图（路径与 audit:contrast 同源）。
+      await clickText('#main-tab-panel', '规则')
+      await evaluate(`document.querySelector('#main-tab-panel button[title^="信任档位："]')?.scrollIntoView({ block: 'center', behavior: 'instant' }); true`)
+      await evaluate(`document.querySelector('#main-tab-panel button[title^="信任档位："]')?.click(); true`)
+      await saveRectView('loop-trust', `(() => { const b = document.querySelector('[data-super-trust]'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`, '中台无分级执行原语')
+      await evaluate(`[...document.querySelectorAll('[data-super-trust] button')].find(x => x.textContent.trim() === '关闭')?.click(); true`)
+      await clickText('#main-tab-panel', '可视化编排')
+      await clickText('[data-config-studio]', '从域模板新建')
+      await clickText('[data-config-studio]', '模型回归守夜每晚 22:00 · MATLAB 许可证串行 · R2023b 验证预设')
+      await clickText('[data-chain-composer] nav', '5 · 后续')
+      // 从中间裁去宽屏留白，但保留整个可视高度：底栏上的审查按钮是这张图的一部分。
+      const height = await evaluate('window.innerHeight')
+      await saveView('loop-composer', '[data-chain-composer]', '验证命令', { x: 324, y: 0, width: 792, height, scale: 1 })
+      await clickText('[data-chain-composer]', '关闭向导')
+      // M3 工具矩阵：studio nav → 等扫描回填 → 容器矩形截图（点击方式与 audit:contrast 同源）。
+      await clickText('[data-config-studio]', '工具矩阵')
+      await saveRectView('loop-matrix', `(() => { const s = [...document.querySelectorAll('[data-config-studio] span')].find(x => x.textContent.trim() === '工具矩阵'); const m = s?.parentElement?.parentElement; if (!m) return null; const r = m.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`, '从不代改')
+      await clickText('[data-config-studio]', '关闭')
+    }
   }
 
   // captureOnly：只重截一个分区（迭代调样式用）。键 = 分区中文名的小写英文别名。

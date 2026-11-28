@@ -17,6 +17,8 @@ import type { AutoloopRules, SuperRulesResult } from '../shared/protocol'
 export type RulesSpawn = (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>
 
 export interface RulesConfigOptions {
+  /** P12：规则 prompt 的 @prompt:<id> → 提示词库正文解析器（缺省不替换） */
+  promptResolver?: (id: string) => string | null
   /** 中台 home（测试注入）；默认 $AGENT_AUTOLOOP_HOME 或 ~/.agent-autoloop */
   homeDir: string
   spawnImpl: RulesSpawn
@@ -37,6 +39,34 @@ const tidyCheckError = (out: string): string => {
 }
 
 /** 严格解析 + 人话报错。返回 null 表示解析失败。 */
+/**
+ * P12 循环规则引用（R7）：规则 prompt 里的 `@prompt:<id>` 在写盘前替换为提示词库条目正文。
+ * 条目不存在时保留原样并计入 unresolved（调用方提示），永不悬空——库文本即快照，删除条目只影响后续下发。
+ */
+export function resolvePromptRefs(rules: AutoloopRules, resolver: (id: string) => string | null): { rules: AutoloopRules; unresolved: string[] } {
+  const unresolved: string[] = []
+  const walk = (value: unknown): unknown => {
+    if (typeof value === 'string') {
+      const m = value.match(/^@prompt:([A-Za-z0-9_-]+)$/)
+      if (m) {
+        const body = resolver(m[1])
+        if (typeof body === 'string' && body.length > 0) return body
+        unresolved.push(m[1])
+        return value
+      }
+      return value
+    }
+    if (Array.isArray(value)) return value.map(walk)
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, v] of Object.entries(value)) out[k] = walk(v)
+      return out
+    }
+    return value
+  }
+  return { rules: walk(rules) as AutoloopRules, unresolved }
+}
+
 export function parseRulesText(text: string): { ok: true; rules: AutoloopRules } | { ok: false; error: string } {
   const trimmed = text.trim()
   if (!trimmed) return { ok: false, error: '规则文件是空的' }
@@ -60,12 +90,14 @@ export class AutoloopRulesStore {
   private spawnImpl: RulesSpawn
   private now: () => number
   private skipCheck: boolean
+  private promptResolver: ((id: string) => string | null) | null
 
   constructor(opts: RulesConfigOptions) {
     this.homeDir = opts.homeDir
     this.spawnImpl = opts.spawnImpl
     this.now = opts.now || Date.now
     this.skipCheck = opts.skipCheck === true
+    this.promptResolver = typeof opts.promptResolver === 'function' ? opts.promptResolver : null
   }
 
   path(): string {
@@ -97,15 +129,15 @@ export class AutoloopRulesStore {
       askFirst: ['删数据', '停服', '花钱', '对外发消息'],
       sources: { local: { name: '本机' } },
       agents: {
-        claude: { name: 'Claude Code', use: 'claude', access: 'edit' },
-        codex: { name: 'Codex', use: 'codex', access: 'edit' }
+        claude: { name: 'Claude Code', use: 'claude', worker: 'this-pc', access: 'edit' },
+        codex: { name: 'Codex', use: 'codex', worker: 'this-pc', access: 'edit' }
       },
       channels: { desktop: { name: '桌面通知' } },
       rules: [{
         name: '试一下',
         when: { source: 'local', types: ['try.*'] },
         to: 'claude',
-        cwd: '~',
+        cwd: '~/',
         prompt: '读资料文件；没事可做就交「没事可做：原因」。'
       }],
       elsewhere: []
@@ -145,6 +177,10 @@ export class AutoloopRulesStore {
     const path = this.path()
     const parsed = parseRulesText(json)
     if (!parsed.ok) return { ok: false, path, error: parsed.error }
+    if (this.promptResolver) {
+      const resolved = resolvePromptRefs(parsed.rules, this.promptResolver)
+      parsed.rules = resolved.rules
+    }
     if (!existsSync(path)) {
       return { ok: false, path, error: `找不到 ${path}——先在「测试连通」里确认中台位置，或手动建好 rules.json` }
     }

@@ -2,21 +2,43 @@
 // 用于计划审阅、Agent 提问等上下文内容，替代生肉 Markdown 文本。
 // 另含 Collapsible：长内容默认折叠，可展开/收起。
 
-import { createContext, memo, useContext, useRef, useState, useLayoutEffect } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState, useLayoutEffect } from 'react'
+import { Check, Code2, Copy } from 'lucide-react'
 import { island } from '../bridge'
 import { safeUrl } from '../logic/mdHtml'
-import { accent, accentText, fill, gradient, hairline, ink, surface } from '../ui/tokens'
+import { accent, accentText, fill, hairline, ink, R, semBg, surface, text as typeStyle } from '../ui/tokens'
+import './AskProse.css'
 
 // 双向链接跳转回调（便签用）：Markdown 提供，Inline 消费；不提供时 [[..]] 按普通文字渲染
 const WikiCtx = createContext<((title: string) => void) | null>(null)
 // 明暗：light=true 时改用深色文字（配浅色背景，Markdown 工作台明色主题用）
 const LightCtx = createContext(false)
+// 仅助手气泡启用阅读排版；同一上下文也阻止回复中的远程图片自动加载。
+const AnswerCtx = createContext(false)
+const proseTokens = {
+  ...typeStyle.body(), fontSize: 14,
+  '--ask-secondary': ink(2), '--ask-accent': accentText(), '--ask-tint': semBg(accent(), .1),
+  '--ask-fill': fill(2), '--ask-rule': hairline(.14), '--ask-well': surface.inset().background,
+  '--ask-radius': `${R.md}px`, '--ask-mono': typeStyle.mono().fontFamily,
+} as React.CSSProperties
+
+export function AnswerProse({ children }: { children: React.ReactNode }): React.JSX.Element {
+  return <AnswerCtx.Provider value><div className="ask-prose" style={proseTokens}>{children}</div></AnswerCtx.Provider>
+}
+
+// 不设置外部 href/src，只有明确点击（或键盘 Enter）才把 http(s) 交给主进程。
+function ExternalLink({ url, label }: { url: string; label: string }): React.JSX.Element {
+  return <a role="link" tabIndex={0} title="在浏览器打开" onClick={() => void island.openExternal(url)} onKeyDown={(event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void island.openExternal(url) }
+  }} style={{ color: accentText(.78), textDecoration: 'underline', textUnderlineOffset: '0.16em', cursor: 'pointer', overflowWrap: 'anywhere' }}>{label}</a>
+}
 
 /* ---------- 行内：`code`、**bold**、可点击链接、[[双链]] ---------- */
-function Inline({ text }: { text: string }): React.JSX.Element {
+export function Inline({ text }: { text: string }): React.JSX.Element {
   const onWiki = useContext(WikiCtx)
   const lt = useContext(LightCtx)
-  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\((?:https?:\/\/|data:)[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+)/g).filter(Boolean)
+  const answer = useContext(AnswerCtx)
+  const parts = text.split(/(`[^`\n]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+)/g).filter(Boolean)
   return (
     <>
       {parts.map((p, i) => {
@@ -24,36 +46,28 @@ function Inline({ text }: { text: string }): React.JSX.Element {
           return <s key={i} style={{ opacity: 0.65 }}>{p.slice(2, -2)}</s>
         if (p.startsWith('*') && p.endsWith('*') && !p.startsWith('**'))
           return <i key={i}>{p.slice(1, -1)}</i>
-        // [文字](链接)
-        {
-          const md = p.match(/^\[([^\]]+)\]\(((?:https?:\/\/|data:)[^)\s]+)\)$/)
-          if (md) return <span key={i} onClick={() => island.openExternal(md[2])} title="在浏览器打开" style={{ color: accentText(.76), textDecoration: 'underline', cursor: 'pointer' }}>{md[1]}</span>
-        }
-        if (p.startsWith('[[') && p.endsWith(']]')) {
+        const md = p.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/)
+        const url = safeUrl(md ? md[2] : p)
+        if (url) return <ExternalLink key={i} url={url} label={md ? md[1] : p} />
+        if (onWiki && p.startsWith('[[') && p.endsWith(']]')) {
           const title = p.slice(2, -2).trim()
           return (
-            <span key={i} onClick={() => onWiki?.(title)} title={onWiki ? '跳到该便签' : undefined} style={{ color: accentText(.76), background: fill(3), padding: '0 5px', borderRadius: 5, cursor: onWiki ? 'pointer' : 'default', fontWeight: 600, fontSize: '0.94em' }}>
+            <span key={i} onClick={() => onWiki(title)} title="跳到该便签" style={{ color: accentText(.76), background: fill(3), padding: '0 5px', borderRadius: 5, cursor: 'pointer', fontWeight: 600, fontSize: '0.94em' }}>
               🔗 {title}
             </span>
           )
         }
         if (p.startsWith('`') && p.endsWith('`'))
           return (
-            <code key={i} style={{ fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: '0.94em', color: lt ? '#b02a5b' : accent(.74), background: lt ? 'rgba(0,0,0,.06)' : surface.inset().background, padding: '1px 5px', borderRadius: 4 }}>
+            <code key={i} style={answer ? undefined : { fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: '0.94em', color: lt ? '#b02a5b' : accentText(.74), background: lt ? 'rgba(0,0,0,.06)' : surface.inset().background, padding: '1px 5px', borderRadius: 4 }}>
               {p.slice(1, -1)}
             </code>
           )
         if (p.startsWith('**') && p.endsWith('**'))
           return (
-            <b key={i} style={{ color: lt ? '#111' : ink(1), fontWeight: 700 }}>
+            <strong key={i} style={{ color: lt ? '#111' : ink(1), fontWeight: 700 }}>
               {p.slice(2, -2)}
-            </b>
-          )
-        if (/^https?:\/\//.test(p))
-          return (
-            <span key={i} onClick={() => island.openExternal(p)} title="在浏览器打开" style={{ color: accentText(.76), textDecoration: 'underline', cursor: 'pointer', wordBreak: 'break-all' }}>
-              {p}
-            </span>
+            </strong>
           )
         return <span key={i}>{p}</span>
       })}
@@ -62,26 +76,29 @@ function Inline({ text }: { text: string }): React.JSX.Element {
 }
 
 /* ---------- 围栏代码块：带一键复制 ---------- */
-function CodeBlock({ code }: { code: string }): React.JSX.Element {
-  const [copied, setCopied] = useState(false)
+export function CodeBlock({ code, language }: { code: string; language?: string }): React.JSX.Element {
+  const answer = useContext(AnswerCtx)
   const lt = useContext(LightCtx)
+  const [status, setStatus] = useState('')
+  useEffect(() => {
+    if (!status) return
+    const timer = setTimeout(() => setStatus(''), 1800)
+    return () => clearTimeout(timer)
+  }, [status])
+  const copy = async (): Promise<void> => {
+    try { await navigator.clipboard.writeText(code); setStatus('已复制') }
+    catch { setStatus('复制失败') }
+  }
+  const Icon = status === '已复制' ? Check : Copy
+  const button = <button type="button" className={answer ? 'ask-code-copy' : 'code-copy'} aria-label="复制代码" title={status || '复制这段代码'} onClick={copy}
+    style={answer ? undefined : { position: 'absolute', top: 5, right: 6, display: 'grid', placeItems: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: lt ? 'rgba(0,0,0,.06)' : fill(3), color: lt ? '#2f3b47' : ink(2), cursor: 'pointer' }}>
+    <Icon size={12} aria-hidden />{answer && <span aria-live="polite">{status || '复制'}</span>}
+  </button>
   return (
-    <div className="code-block" style={{ position: 'relative', margin: '4px 0' }}>
-      <div className="ai-scroll" style={{ fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: 11.5, lineHeight: 1.6, color: lt ? '#2f3b47' : ink(2), background: lt ? 'rgba(0,0,0,.05)' : surface.inset().background, border: lt ? 'none' : `0.5px solid ${hairline(.05)}`, padding: '8px 10px', paddingRight: 30, borderRadius: 7, overflowX: 'auto', whiteSpace: 'pre' }}>
-        {code}
-      </div>
-      {/* 复制按钮：默认隐藏，悬停/键盘聚焦浮现（见 index.html .code-copy）。
-          用真实 <button> —— div 不可聚焦，:focus-within 无从生效，键盘用户会被挡在外面。 */}
-      <button
-        type="button"
-        className="code-copy"
-        title={copied ? '已复制' : '复制这段代码'}
-        aria-label="复制代码"
-        onClick={() => { navigator.clipboard?.writeText(code).catch(() => {}); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
-        style={{ position: 'absolute', top: 5, right: 6, display: 'grid', placeItems: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: lt ? 'rgba(0,0,0,.06)' : fill(3), color: copied ? accent(.76) : ink(3), fontSize: 11, lineHeight: 1, cursor: 'pointer' }}
-      >
-        {copied ? '✓' : '⧉'}
-      </button>
+    <div className={answer ? 'ask-code' : 'code-block'} style={answer ? undefined : { position: 'relative', margin: '4px 0' }}>
+      {answer && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{language || '代码'}</span>{button}</div>}
+      <pre className="ai-scroll" tabIndex={answer ? 0 : undefined} aria-label={answer ? '代码内容' : undefined} style={answer ? undefined : { ...typeStyle.mono(11.5), margin: 0, lineHeight: 1.6, color: lt ? '#2f3b47' : ink(2), background: lt ? 'rgba(0,0,0,.05)' : surface.inset().background, padding: '8px 30px 8px 10px', borderRadius: R.sm, overflowX: 'auto' }}><code>{code}</code></pre>
+      {!answer && button}
     </div>
   )
 }
@@ -91,7 +108,8 @@ const splitRow = (line: string): string[] =>
 
 /* ---------- 块级解析（支持标题1-6 / 列表·任务清单·缩进 / 表格 / 引用 / 代码 / 分割线 / 图片）---------- */
 function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean }): React.JSX.Element {
-  const lines = (text || '').replace(/\r\n/g, '\n').split('\n')
+  const answer = useContext(AnswerCtx)
+  const lines = (text || '').replace(/\r\n?/g, '\n').split('\n')
   const out: React.JSX.Element[] = []
   let i = 0
   let key = 0
@@ -112,19 +130,27 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
   while (i < lines.length) {
     const line = lines[i]
 
-    // 围栏代码块
-    if (/^```/.test(line)) {
+    // 同类、至少等长且独占一行的围栏才闭合：四反引号中的三反引号仍是代码。
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/)
+    if (fence) {
+      const end = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}[ \\t]*$`)
       const buf: string[] = []
       i++
-      while (i < lines.length && !/^```/.test(lines[i])) { buf.push(lines[i]); i++ }
-      i++
+      while (i < lines.length && !end.test(lines[i])) buf.push(lines[i++])
+      if (i < lines.length) i++
+      out.push(<CodeBlock key={key++} language={fence[2].trim().split(/\s/)[0]} code={buf.join('\n')} />)
+      continue
+    }
+    if (answer && /^(?: {4}|\t)/.test(line) && line.trim()) {
+      const buf: string[] = []
+      while (i < lines.length && /^(?: {4}|\t)/.test(lines[i])) buf.push(lines[i++].replace(/^(?: {4}|\t)/, ''))
       out.push(<CodeBlock key={key++} code={buf.join('\n')} />)
       continue
     }
 
     // 分割线
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
-      out.push(<hr key={key++} style={{ border: 'none', borderTop: '1px solid oklch(0.6 0.02 var(--th) / .22)', margin: reader ? '20px 0' : '8px 0' }} />)
+      out.push(<hr key={key++} style={answer ? undefined : { border: 'none', borderTop: `1px solid ${hairline(.18)}`, margin: reader ? '20px 0' : '8px 0' }} />)
       i++
       continue
     }
@@ -158,7 +184,11 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
     const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/)
     if (img) {
       const src = safeUrl(img[2], true)
-      if (src) out.push(<img key={key++} src={src} alt={img[1]} loading="lazy" style={{ maxWidth: '100%', borderRadius: 10, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />)
+      if (answer && src && /^https?:/i.test(src)) {
+        out.push(<p key={key++}><ExternalLink url={src} label={img[1] || '查看图片'} /></p>)
+      } else if (src) {
+        out.push(<img key={key++} src={src} alt={img[1]} loading="lazy" style={{ maxWidth: '100%', borderRadius: R.md, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />)
+      } else if (answer) out.push(<p key={key++}>{line}</p>)
       i++
       continue
     }
@@ -168,9 +198,9 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
       const buf2: string[] = []
       while (i < lines.length && /^>\s?/.test(lines[i])) { buf2.push(lines[i].replace(/^>\s?/, '')); i++ }
       out.push(
-        <div key={key++} style={{ borderLeft: '3px solid oklch(0.7 calc(0.12 * var(--cs, 1)) var(--th) / .5)', paddingLeft: reader ? 14 : 9, margin: reader ? '12px 0' : '3px 0', color: cQuote, fontStyle: 'italic', lineHeight: lh, fontSize: bodyFz }}>
+        <blockquote key={key++} style={answer ? undefined : { borderLeft: `3px solid ${accent(.7, .5)}`, paddingLeft: reader ? 14 : 9, margin: reader ? '12px 0' : '3px 0', color: cQuote, fontStyle: 'italic', lineHeight: lh, fontSize: bodyFz }}>
           {buf2.map((b, j) => <div key={j}><Inline text={b} /></div>)}
-        </div>
+        </blockquote>
       )
       continue
     }
@@ -179,65 +209,54 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
     const h = line.match(/^(#{1,6})\s+(.*)/)
     if (h) {
       const lv = h[1].length
+      const Heading = `h${lv}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
       out.push(
-        <div key={key++} data-mdh={hIdx++} style={{ color: cHead, fontWeight: lv <= 2 ? 800 : 700, fontSize: hFz(lv), lineHeight: 1.3, margin: hMargin, borderBottom: reader && lv === 1 ? `1px solid ${light ? 'rgba(0,0,0,.12)' : 'oklch(0.6 0.02 var(--th) / .2)'}` : undefined, paddingBottom: reader && lv === 1 ? 6 : undefined }}>
+        <Heading key={key++} data-mdh={hIdx++} style={answer ? undefined : { color: cHead, fontWeight: lv <= 2 ? 800 : 700, fontSize: hFz(lv), lineHeight: 1.3, margin: hMargin, borderBottom: reader && lv === 1 ? `1px solid ${light ? 'rgba(0,0,0,.12)' : hairline(.2)}` : undefined, paddingBottom: reader && lv === 1 ? 6 : undefined }}>
           <Inline text={h[2]} />
-        </div>
+        </Heading>
       )
       i++
       continue
     }
 
     // 列表（有序/无序/任务清单，按缩进分级）
-    const li = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)/)
+    const listItem = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
+    const li = line.match(listItem)
     if (li) {
-      const items: { indent: number; task: 0 | 1 | 2; text: string }[] = []
+      const ordered = /^\d/.test(li[2])
+      const List = ordered ? 'ol' : 'ul'
+      const items: React.JSX.Element[] = []
       while (i < lines.length) {
-        const m = lines[i].match(/^(\s*)(?:[-*+]|\d+[.)])\s+(.*)/)
-        if (!m) break
-        const indent = Math.floor(m[1].replace(/\t/g, '  ').length / 2)
-        const t = m[2]
-        const tk = /^\[ \]\s+/.test(t) ? 1 : /^\[[xX]\]\s+/.test(t) ? 2 : 0
-        items.push({ indent, task: tk as 0 | 1 | 2, text: tk ? t.replace(/^\[[ xX]\]\s+/, '') : t })
-        i++
+        const m = lines[i].match(listItem)
+        if (!m || /^\d/.test(m[2]) !== ordered) break
+        const task = m[3].match(/^\[([ xX])\]\s+(.*)/)
+        const done = !!task && task[1] !== ' '
+        items.push(<li key={i++} style={{ marginInlineStart: Math.min(6, Math.floor(m[1].replace(/\t/g, '  ').length / 2)) * 14, listStyle: task ? 'none' : undefined, textDecoration: done ? 'line-through' : undefined }}>
+          {task && <span aria-label={done ? '已完成' : '未完成'} style={{ color: accentText(), marginInlineEnd: 6 }}>{done ? '☑' : '☐'}</span>}
+          <Inline text={task ? task[2] : m[3]} />
+        </li>)
       }
-      out.push(
-        <div key={key++} style={{ display: 'flex', flexDirection: 'column', gap: reader ? 5 : 3, margin: reader ? '8px 0' : '2px 0' }}>
-          {items.map((it, j) => (
-            <div key={j} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', paddingLeft: it.indent * (reader ? 20 : 14) }}>
-              {it.task ? (
-                <span style={{ flex: 'none', width: reader ? 15 : 13, height: reader ? 15 : 13, marginTop: reader ? 3 : 2, borderRadius: 4, border: `1.5px solid ${accent(.7, .6)}`, background: it.task === 2 ? accent(.72) : 'transparent', color: gradient.onPrimary(), fontSize: reader ? 11 : 9, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900 }}>{it.task === 2 ? '✓' : ''}</span>
-              ) : (
-                <span style={{ color: 'oklch(0.78 calc(0.16 * var(--cs, 1)) var(--th))', lineHeight: lh, flex: 'none' }}>•</span>
-              )}
-              <span style={{ lineHeight: lh, fontSize: bodyFz, textDecoration: it.task === 2 ? 'line-through' : undefined, opacity: it.task === 2 ? 0.6 : 1 }}><Inline text={it.text} /></span>
-            </div>
-          ))}
-        </div>
-      )
+      out.push(<List key={key++} start={ordered ? parseInt(li[2], 10) : undefined} style={answer ? undefined : { paddingInlineStart: '1.5em', margin: reader ? '8px 0' : '2px 0', lineHeight: lh }}>{items}</List>)
       continue
     }
 
     // 空行
     if (!line.trim()) { i++; continue }
 
-    // 段落
-    const buf: string[] = []
-    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|>\s?|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\2{2,}\s*$|\s*\|.*\|\s*$)/.test(lines[i])) {
-      buf.push(lines[i].trim())
-      i++
+    // 首行必须消费：单独的 | A | 或残缺 ![ 并非表格/图片，仍是普通段落。
+    const buf = [lines[i++].trim()]
+    while (i < lines.length && lines[i].trim() && !/^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$)/.test(lines[i])) {
+      buf.push(lines[i++].trim())
     }
-    if (buf.length) out.push(
-      <div key={key++} style={{ lineHeight: lh, margin: reader ? '9px 0' : '2px 0', fontSize: bodyFz, color: cPara }}>
-        <Inline text={buf.join(' ')} />
-      </div>
-    )
+    out.push(<p key={key++} style={answer ? undefined : { lineHeight: lh, margin: reader ? '9px 0' : '2px 0', fontSize: bodyFz, color: cPara }}>
+      <Inline text={buf.join(' ')} />
+    </p>)
   }
 
   return (
     <LightCtx.Provider value={!!light}>
       <WikiCtx.Provider value={onWikiLink || null}>
-        <div style={{ color: cBody, fontSize: bodyFz }}>{out}</div>
+        {answer ? <>{out}</> : <div style={{ color: cBody, fontSize: bodyFz }}>{out}</div>}
       </WikiCtx.Provider>
     </LightCtx.Provider>
   )

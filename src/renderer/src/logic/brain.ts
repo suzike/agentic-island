@@ -3,8 +3,9 @@
 
 import type { ChatMessage, ClipItem, FeedItem, StickyNote } from '../types'
 import { blocksToText } from './chat'
+import { SUPER_MEMORY_SOURCE_LABEL, superMemoryDocTitle, type SuperMemoryItem } from './super-memory-source'
 
-export type BrainTab = 'notes' | 'ask' | 'review' | 'news'
+export type BrainTab = 'notes' | 'ask' | 'review' | 'news' | 'loop'
 
 export interface BrainDoc {
   id: string
@@ -20,6 +21,8 @@ export interface BrainSources {
   reviews: Record<string, string>
   feed: FeedItem[]
   clips: ClipItem[]
+  /** 循环记忆（super 规则操作偏好记忆文件；缺省/未加载=不进语料） */
+  memory?: SuperMemoryItem[]
 }
 
 /** 把各分区内容摊平成统一文档集 */
@@ -40,6 +43,11 @@ export function buildCorpus(s: BrainSources): BrainDoc[] {
   }
   for (const f of s.feed) if (f.summary || f.brief) docs.push({ id: 'feed:' + f.id, source: '资讯', title: f.title, text: `${f.title}\n${f.summary || f.brief}`, tab: 'news' })
   for (const c of s.clips) if (c.fav && c.text) docs.push({ id: 'clip:' + c.id, source: '剪贴板', title: c.text.slice(0, 40), text: c.text, tab: 'ask' })
+  // 循环记忆：super 规则的操作偏好记忆文件（命中跳循环分区）；正文拼规则名，搜规则名也能命中
+  for (const m of s.memory || []) {
+    if (!m.rule || !(m.md || '').trim()) continue
+    docs.push({ id: 'smem:' + m.rule, source: SUPER_MEMORY_SOURCE_LABEL, title: superMemoryDocTitle(m.rule), text: `${m.rule}\n${m.md}`, tab: 'loop' })
+  }
   return docs
 }
 

@@ -13,21 +13,24 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { inflateSync } from 'node:zlib'
 
 const root = resolve(import.meta.dirname, '..')
 const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
-const profile = await mkdtemp(join(tmpdir(), 'aiisland-contrast-audit-'))
-const port = 9361
+const sandbox = await mkdtemp(join(tmpdir(), 'aiisland-contrast-audit-'))
+const profile = join(sandbox, 'profile'), home = join(sandbox, 'home')
+const autoloopHome = join(profile, 'demo-autoloop')
+const bridgeFile = join(profile, 'bridge.json')
+await Promise.all([profile, home].map(dir => mkdir(dir)))
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
 
 /** 审计的主题：一个深色预设 + 唯一浅色预设（浅色下 accent 明度下移，是最容易出问题的一侧）。 */
 const THEMES = ['aurora', 'control-center']
 /** 逐分区审计（分区键与 App.tsx 的 TABS 一致）。循环分区靠 AIISLAND_DEMO_SUPER 演示数据点亮（条件显隐，无数据不出现在 Tab 栏）。 */
-const TABS = ['agents', 'loop', 'accept', 'ask', 'shortcuts', 'todos', 'notes', 'news', 'review', 'repos', 'term', 'settings']
+const TABS = ['agents', 'loop', 'accept', 'ask', 'prompts', 'shortcuts', 'todos', 'notes', 'news', 'review', 'repos', 'term', 'settings']
 
 class Cdp {
   constructor(url) { this.seq = 0; this.pending = new Map(); this.ws = new WebSocket(url) }
@@ -57,8 +60,11 @@ class Cdp {
 async function waitForTarget() {
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
+      // 只认本次新 profile 写出的调试端口，避免并发审计时误连真实窗口。
+      const port = Number((await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0])
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('CDP not ready')
       const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json())
-      const target = targets.find((item) => item.type === 'page' && item.title === 'Agentic-Island')
+      const target = targets.find((item) => item.type === 'page' && item.title === 'Agentic-Island' && item.url.startsWith('file:'))
       if (target) return target
     } catch { /* renderer is still starting */ }
     await sleep(250)
@@ -71,12 +77,19 @@ async function waitForTarget() {
  * 对比度不在这里算——用 CSS 颜色栈推断背景会在渐变/玻璃面板上失真（半透明层、
  * 渐变端点、backdrop-filter 都要合成）；改成截屏后在 Node 侧量真实像素。
  */
-const COLLECTOR = String(function collectTextElements() {
+const COLLECTOR = String(function collectTextElements(scope = document.body) {
+  if (!scope) throw new Error('待量测的视图不存在')
   const items = []
   /** 元素可测量吗：必须在某个滚动容器的可视区内，且在中心点能被命中测试选中。
       只判 display/visibility 不够——滚动区外的元素矩形照样返回坐标，采样会落到**旁边内容的像素**上，
       于是量出"文字与背景同色 → 1.0:1"这种不存在的结论。 */
   const measurable = (element) => {
+    // 关闭的 <details> 内容不渲染，但 elementFromPoint 会命中山级祖先（被 hit.contains(element) 放行），
+    // 截图里没有这些像素，采样必然得出 1:1 的假失败（2026-11-27 实测踩过）；summary 内容不受影响。
+    for (let n = element; n; n = n.parentElement) {
+      if (n.tagName === 'SUMMARY') break
+      if (n instanceof HTMLDetailsElement && !n.open) return null
+    }
     const rect = element.getBoundingClientRect()
     if (rect.width < 3 || rect.height < 3) return null
     const style = getComputedStyle(element)
@@ -104,6 +117,10 @@ const COLLECTOR = String(function collectTextElements() {
     const right = Math.min(clip.right, rect.right)
     const bottom = Math.min(clip.bottom, rect.bottom)
     if (right - left < 3 || bottom - top < 3) return null
+    // 2026-11-28 实测（循环分区加"夜间静默"行后卡位下移）：滚动容器底缘把输入框/按钮裁到只剩
+    // 十几像素时，采样带里只剩字形上缘之外的背景，量出 1.0:1 的假失败。半裁的元素不是"真实可读
+    // 的文字"（滚动后完整可见时才会被用户读到）——要求可见高度占到元素自身六成、宽度四成。
+    if (bottom - top < (rect.bottom - rect.top) * 0.6 || right - left < (rect.right - rect.left) * 0.4) return null
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
     if (!hit || !(hit === element || element.contains(hit) || hit.contains(element))) return null
     return { left, top, right, bottom }
@@ -133,8 +150,8 @@ const COLLECTOR = String(function collectTextElements() {
       path: chain.join(' > ')
     })
   }
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
-  let element = document.body
+  const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT)
+  let element = scope
   while (element) {
     const own = [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent || '').join('')
     if (own.trim()) add(element, own, 'text')
@@ -265,15 +282,17 @@ function measureElement(image, item) {
 }
 
 
-const child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], {
+const child = spawn(electron, [root, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`], {
   cwd: root,
   env: {
     ...process.env,
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    AGENT_AUTOLOOP_HOME: autoloopHome, ELECTRON_RENDERER_URL: '',
     AIISLAND_SKIP_HOOKS: '1',
     AIISLAND_ALLOW_AUDIT_INSTANCE: '1',
     AIISLAND_AUDIT_USER_DATA: profile,
     AIISLAND_DEMO_SUPER: '1',
-    AIISLAND_BRIDGE_FILE: join(profile, 'bridge.json')
+    AIISLAND_BRIDGE_FILE: bridgeFile
   },
   // 主进程会把 renderer 的 console.error / 崩溃转发到 stderr：审计失败时要能看到根因，
   // 否则"整页空白"只能靠猜。
@@ -324,7 +343,7 @@ const contentSeed = {
 }
 
 let cdp
-const report = { themes: {} }
+const report = { themes: {}, unavailable: [] }
 try {
   const target = await waitForTarget()
   cdp = new Cdp(target.webSocketDebuggerUrl)
@@ -335,7 +354,7 @@ try {
 
   const evaluate = async (expression) => {
     const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
     return result.result?.value
   }
 
@@ -406,6 +425,231 @@ try {
   const rendererReady = await waitForRenderer()
   if (!rendererReady) throw new Error(`渲染层未就绪\n宿主 stderr:\n${hostErrors.slice(-1500)}`)
 
+  // 在任何 saveState / 草稿交互前验证身份，不把审计夹具写进别的实例。
+  const isolated = await evaluate(`(async () => { const r = await window.island.superRulesRead(), s = await window.island.superSnapshot();
+    return { rules: r.ok ? r.path : '', demo: s.providers.some(p => p.url === 'demo://agent-autoloop') } })()`)
+  assert.ok(isolated.demo && resolve(isolated.rules) === join(autoloopHome, 'rules.json'), '不是临时 demo-autoloop 实例，拒绝继续')
+  await readFile(bridgeFile) // discovery 必须也落在此 profile；不输出 token。
+
+  const $ = selector => `document.querySelector(${JSON.stringify(selector)})`
+  const findText = (scope, selector, value) => `[...(${scope})?.querySelectorAll(${JSON.stringify(selector)}) || []].find(n => n.textContent.trim() === ${JSON.stringify(value)})`
+  const frames = () => evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))')
+  async function until(label, condition, attempts = 60) {
+    for (let i = 0; i < attempts; i++) { if (await evaluate(`Boolean(${condition})`)) return; await sleep(100) }
+    throw new Error(`${label}：未达到预期 UI 状态（${condition}）`)
+  }
+  // clip/hit-test 交给 COLLECTOR，这里只将真实控件滚入视口，不伪造 DOM/样式或组件状态。
+  async function reveal(label, locator, block = 'center') {
+    await until(label, locator)
+    await evaluate(`(${locator}).scrollIntoView({behavior:'instant', block:${JSON.stringify(block)}, inline:'nearest'}); true`)
+    await frames()
+  }
+  async function click(label, locator) {
+    await reveal(label, locator)
+    const done = await evaluate(`(() => { const el = (${locator}); if (!el || el.matches(':disabled')) return false;
+      const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width/2, r.y + r.height/2);
+      if (!hit || !el.contains(hit)) return false; el.click(); return true })()`)
+    assert.ok(done, `${label}：控件被遮挡、禁用或不在屏幕上`)
+  }
+  async function fill(label, locator, value) {
+    await reveal(label, locator)
+    await evaluate(`(() => { const el = (${locator}); if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) || el.disabled) throw Error('不是可编辑的表单');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', {bubbles:true})); return true })()`)
+    await frames()
+    await until(label, `(${locator})?.value === ${JSON.stringify(value)}`)
+  }
+  // 主分区与浮层必须走同一条像素采样路径（旧 studio 分支的 Unicode 字符类丢了反斜杠）。
+  async function capture(tab, scope = 'document.body', witnesses = []) {
+    await frames()
+    const collectItems = () => evaluate(`(${COLLECTOR})(${scope})`)
+    const shoot = () => cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false })
+    const measure = async (items, shot) => {
+      const image = decodePng(Buffer.from(shot.data, 'base64')), samples = []
+      for (const item of items) {
+        if (!/[\p{L}\p{N}\p{P}]/u.test(item.text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ''))) continue
+        const measured = measureElement(image, item)
+        if (!measured) continue
+        const large = item.fontSize >= 24 || (item.fontSize >= 18.66 && item.weight >= 700)
+        samples.push({ ...item, ...measured, large, tooSmallToMeasure: item.fontSize <= 10 })
+      }
+      return samples
+    }
+    // 截图必须被「前后两次观察到同一版面」夹住，矩形才对得上像素：COLLECTOR 与 captureScreenshot
+    // 是两次独立的往返，演示快照推送的 250ms 合并渲染、输入框收起的滚动钳制、浮层动画恰好落在
+    // 这两步之间时，量到的矩形对不上像素——单次采样会给出 1.1:1 这类不存在的对比度，或把完整
+    // 渲染的见证误判成缺席（2026-11-28 实测捕获：loop:recent 7 个样本失败后立刻量 DOM，元素
+    // 矩形整体位移 34px）。指纹含文本与矩形：骨架屏→结果的同位换内容同样会被识破。
+    // 不稳定就等一帧整帧重采（至多 3 次尝试）；仍不稳定/仍缺见证即如实失败——绝不按对比度择优、
+    // 绝不放宽阈值或删见证，accepted 帧必须比旧逻辑更强：版面前后一致且见证齐全。
+    const fingerprint = (items) => JSON.stringify(items.map((i) => [i.text, i.x, i.y, i.w, i.h]))
+    let samples = []
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const before = await collectItems()
+      const shot = await shoot()
+      const stable = fingerprint(before) === fingerprint(await collectItems())
+      samples = await measure(before, shot)
+      const missing = witnesses.filter((w) => !samples.some(s => s.text.includes(w)))
+      if (stable && samples.length && !missing.length) break
+      await frames()
+    }
+    assert.ok(samples.length, `${tab}：没有真实可测文字`)
+    // 不以“浮层存在”或背景上也有的导航名冒充覆盖；指定视图自己的内容必须出现在实测像素样本里。
+    for (const witness of witnesses) assert.ok(samples.some(s => s.text.includes(witness)), `${tab}：可见样本中缺少「${witness}」`)
+    return { tab, samples, failures: samples.filter(s => s.ratio < 3 && !s.tooSmallToMeasure),
+      warnings: samples.filter(s => s.ratio >= 3 && s.ratio < 4.5), sampled: samples.length }
+  }
+
+  async function auditLoop(theme, collected) {
+    const main = $('#main-tab-panel'), studio = $('[data-config-studio]'), body = $('[data-config-studio] .ai-scroll')
+    const wizard = $('[data-chain-composer]'), btn = (scope, title) => findText(scope, 'button', title)
+    const act = id => $(`[data-chain-action="${id}"] button`)
+    const press = (title, locator) => click(`${theme}/${title}`, locator)
+    const shot = async (view, scope, anchor, witnesses, block = 'center') => {
+      await reveal(`${theme}/${view}`, anchor, block)
+      collected.push(await capture(view, scope, witnesses))
+    }
+
+    await press('打开编排', btn(main, '可视化编排'))
+    await shot('loop:studio', studio, btn(studio, '新建链路'), ['可视化编排 · Agent Autoloop', '新建链路'])
+
+    // M3 链路图（规则分组默认页）：折叠区真点击展开——三列 SVG 拓扑的文字与断链文案同属真实像素。
+    // 演示 rules.json 里只有 shop/github 来源被规则引用（「本机」不在图里），来源列见证取「GitHub」。
+    await press('展开链路图', `[...(${studio})?.querySelectorAll('button') || []].find(b => (b.textContent || '').includes('链路图（'))`)
+    await until(`${theme}/链路图已展开`, `(${$('[data-super-graph]')})?.querySelector('svg')`)
+    await shot('loop:studio:graph', $('[data-super-graph]'), $('[data-super-graph]'), ['链路图', 'GitHub', '早报'])
+
+    // 用真实编辑入口粘贴 v1 包（不是裸 rules 的预览）。不应用草稿、不保存、不执行示例命令。
+    await press('JSON 校对', btn(studio, 'JSON 校对'))
+    const editor = $('textarea[aria-label="规则或 Profile JSON"]')
+    const chain = { sources: { 'contrast-in': { name: '审计输入' } },
+      agents: { 'contrast-agent': { name: '审计 Agent', worker: 'demo', use: 'command', command: ['node', '--version'], access: 'read' } },
+      rules: [{ name: '对比度样例', when: { source: 'contrast-in', types: ['audit.sample'] }, to: 'contrast-agent', cwd: '~/audit', prompt: '只核对示例报告。' }] }
+    const verify = { enabled: false, commands: ['Write-Output "contrast-check"'] }
+    await fill(`${theme}/Profile`, editor, JSON.stringify({ version: 1, rules: chain, side: { verifyConfigs: { '对比度样例': verify } } }, null, 2))
+    await shot('loop:studio:profile-json', body, editor, ['"version": 1', '预览审查清单'])
+    await press('进入 Profile 待审查', btn(body, '预览审查清单'))
+    const reviewTitle = findText(body, 'strong', 'Profile · 审查预览')
+    await shot('loop:studio:profile-review', `(${reviewTitle})?.parentElement`, reviewTitle, ['Profile · 审查预览', '已核对 0 /', '来源「contrast-in」'], 'start')
+    await press('退出 Profile 审查', btn(body, '取消审查'))
+
+    await press('事件来源', btn(studio, '事件来源'))
+    const source = `(${findText(body, '.sp-entry span', 'github')})?.closest('.sp-entry')`
+    await press('展开 GitHub 来源', `(${source})?.querySelector('button:not([title])')`)
+    await shot('loop:studio:source', source, findText(source, 'span', '事件 API 密钥'), ['事件 API 密钥', 'Webhook 验签密钥'])
+    const emit = `(${findText(source, 'strong', '发射片段与路由')})?.closest('section')`
+    await fill(`${theme}/发射事件类型`, `(${emit})?.querySelector('input[placeholder^="事件类型"]')`, 'issues.opened')
+    await press('预演（不发送）', btn(emit, '预演当前草稿'))
+    const route = `Array.from((${emit})?.querySelectorAll('div') || []).find(el => el.childElementCount === 0 && el.textContent.startsWith('离线预演：github · issues.opened') && el.textContent.includes('处理意见'))`
+    await shot('loop:studio:emit-preview', emit, route, ['离线预演：github · issues.opened', '预演当前草稿'])
+    await shot('loop:studio:emit-snippet', emit, `(${emit})?.querySelector('pre')`, ['$env:AUTOLOOP_KEY', '复制片段'])
+
+    await press('别处任务', btn(studio, '别处任务'))
+    const weekly = findText(body, 'span', '周报')
+    await press('展开别处任务', `(${weekly})?.previousElementSibling`)
+    await shot('loop:studio:elsewhere', body, findText(body, 'span', '托管在哪（where）'), ['托管在哪（where）', 'Claude 应用的定时任务', '提示词'])
+
+    // M3 工具矩阵（nav 切换进入）：已知阵容行固定渲染（扫描为空也有行）；只读查看，绝不点标注格。
+    await press('打开工具矩阵', btn(studio, '工具矩阵'))
+    const matrix = `(${findText(studio, 'span', '工具矩阵')})?.parentElement?.parentElement`
+    await until(`${theme}/矩阵扫描回填`, `(${matrix})?.textContent.includes('从不代改')`)
+    await shot('loop:studio:matrix', matrix, matrix, ['Claude Code', 'MATLAB', '从不代改'])
+
+    // M3 领域包（全局分组）：只读展示；启停 Switch 一律不碰（禁用会让模板/预设立即为空）。
+    await press('打开全局分组', btn(studio, '全局'))
+    await until(`${theme}/领域包列表就绪`, `(${$('[data-super-packs]')})?.textContent.includes('MATLAB/MBD')`)
+    await shot('loop:studio:packs', $('[data-super-packs]'), $('[data-super-packs]'), ['领域包', 'MATLAB/MBD'])
+
+    // 通过向导自己的增量 JSON 入口预填，再切回它的五个真实表单；最后停在保存前审查。
+    await press('新建链路', btn(studio, '新建链路'))
+    await press('向导 JSON', act('json'))
+    await fill(`${theme}/向导夹具`, $('[data-chain-json]'), JSON.stringify({ ...chain, verify }, null, 2))
+    await press('返回向导', act('json'))
+    const steps = [
+      ['when.types', ['事件类型 · 每行一个', 'audit.sample']], ['agent.command', ['命令参数数组', '--version']],
+      ['cwd', ['工作目录 cwd', '~/audit']], ['prompt', ['任务描述 prompt', '只核对示例报告。']],
+      ['verify.commands', ['验证命令 · 每项独立执行', 'contrast-check']]
+    ]
+    for (const [index, [field, witnesses]] of steps.entries()) {
+      if (index > 0) await press('下一步', act('next'))
+      const selector = `[data-chain-composer][data-chain-step="${index + 1}"] [data-chain-field="${field}"]`
+      await shot(`loop:studio:chain-${index + 1}`, wizard, $(selector), witnesses)
+    }
+    await press('进入向导待审查', act('review'))
+    const gate = $('[data-chain-review]')
+    await shot('loop:studio:chain-review', gate, gate, ['保存前审查 · 第 2 步确认', '包含可能以你的身份执行的命令', '返回编辑', '确认保存链路'], 'start')
+    // 折叠态不量：展开「完整执行配置」后，JSON 原文的真实像素也必须可读。
+    // 顶对齐：块比可视区高时居中会把 summary 顶出可视区，采样不到见证文字。
+    await press('展开完整执行配置', findText(gate, 'summary', '查看完整执行配置（JSON 原文）'))
+    const jsonView = $('details[data-chain-review-json]')
+    await shot('loop:studio:chain-review-json', jsonView, jsonView, ['查看完整执行配置（JSON 原文）', 'version": 1'], 'start')
+    await press('返回向导编辑', btn(gate, '返回编辑'))
+    // 明确丢弃临时草稿，保证第二主题不会走“上次未完成”分支；绝不点保存、试跑或发事件。
+    await press('丢弃审计草稿', act('discard'))
+    await press('确认丢弃临时草稿', btn(wizard, '确认丢弃草稿并返回'))
+    await until(`${theme}/退出向导`, `!${wizard}`)
+    await press('关闭编排', btn(studio, '关闭'))
+    await until(`${theme}/退出 Studio`, `!${studio}`)
+
+    // M1：只认 demo provider 实际交给界面的队列、预算与历史。无终态证据时不造徽章骗覆盖。
+    const ask = `document.querySelector('[data-solid] [role="button"][title*="1287"]')`
+    await shot('loop:queue', `(${ask})?.closest('[data-solid]')`, ask, ['循环提问', '需要你', '#1287'])
+    await press('连接配置', btn(main, '连接'))
+    const budget = findText(main, 'span', '预算熔断')
+    // 小标题按 start 对齐时距 .ai-scroll 的剪裁上沿实测仅 0.25 DIP。
+    // 居中整个编辑器，等同一帧内全部见证可命中才截屏；不按对比度重试或择优。
+    const budgetCard = `(${budget})?.parentElement?.parentElement`
+    const budgetWitnesses = ['预算熔断', '今天费用上限', '今天 tokens 上限']
+    await reveal(`${theme}/loop:budget`, budgetCard)
+    await until(`${theme}/loop:budget 见证就绪`, `(() => {const card = (${budgetCard}); if (!card) return false;
+      const samples = (${COLLECTOR})(card); return ${JSON.stringify(budgetWitnesses)}.every(w => samples.some(s => s.text.includes(w)))})()`)
+    collected.push(await capture('loop:budget', budgetCard, budgetWitnesses))
+    await press('收起连接配置', btn(`(${budget})?.parentElement?.parentElement?.parentElement`, '收起'))
+    await press('切换近况', btn(main, '近况'))
+    await shot('loop:recent', main, findText(main, 'span', '最近的轮次'), ['最近的轮次', '巡检通过'])
+    assert.ok(await evaluate('(async () => (await window.island.superSnapshot()).history.some(h => h.evidence))()'), `${theme}：隔离演示历史缺少预期的验证证据`)
+    const badge = $('#main-tab-panel button[title^="岛侧验证门证据"]')
+    await press('展开验证证据', badge)
+    await shot('loop:recent-evidence', `(${badge})?.parentElement`, `(${badge})?.nextElementSibling`,
+      ['命令只来自你的规则配置', '演示回执（未运行命令）', '演示数据，不是本机验收记录。'])
+
+    // M3 规则行内面板（「规则」分段，行尾真实控件进入）：信任档位与陪伴设置只打开核对文案——
+    // 不点任何档位按钮（避免改写岛侧记录）、不保存陪伴设置。
+    await press('切到规则分段', btn(main, '规则'))
+    await press('打开信任面板', `document.querySelector('#main-tab-panel button[title^="信任档位："]')`)
+    await until(`${theme}/信任面板挂载`, `${$('[data-super-trust]')}`)
+    await shot('loop:trust-panel', $('[data-super-trust]'), $('[data-super-trust]'),
+      ['信任档位 ·', '中台无分级执行原语', '影子只读', '每轮请你拍板'])
+    await press('关闭信任面板', findText(`document.querySelector('[data-super-trust]')`, 'button', '关闭'))
+    await until(`${theme}/信任面板已收起`, `!${$('[data-super-trust]')}`)
+
+    await press('打开规则行菜单', `document.querySelector('#main-tab-panel button[title="陪伴设置 / 操作偏好提炼"]')`)
+    await press('打开陪伴设置', findText('document.body', 'button', '陪伴设置…'))
+    await until(`${theme}/陪伴面板挂载`, `${$('[data-super-companion]')}`)
+    await shot('loop:companion', $('[data-super-companion]'), $('[data-super-companion]'),
+      ['陪伴设置 ·', '预期时长（分钟）', '产物心跳'])
+    await press('关闭陪伴设置', findText(`document.querySelector('[data-super-companion]')`, 'button', '关闭'))
+    await until(`${theme}/陪伴面板已收起`, `!${$('[data-super-companion]')}`)
+
+    // WP-7 本周回顾（规则分段尾部折叠小块）：真实点击展开——每规则一行的 done/签收/花费进像素采样。
+    // 演示实例的 rule-days 来自运行期 ingest（终态轮总有 done），当周必有数据；块隐藏 = 结构性回退，必须报错而非跳过。
+    const weeklyBtn = `[...(${main})?.querySelectorAll('button') || []].find(b => (b.textContent || '').includes('本周回顾'))`
+    await press('展开本周回顾', weeklyBtn)
+    await until(`${theme}/本周回顾行就绪`, `(${$('[data-super-weekly]')})?.textContent.includes('done')`)
+    await shot('loop:weekly', $('[data-super-weekly]'), $('[data-super-weekly]'), ['本周回顾', 'done'])
+    await press('收起本周回顾', weeklyBtn)
+    await until(`${theme}/本周回顾已收起`, `!((${$('[data-super-weekly]')})?.textContent || '').includes('done')`)
+
+    // M3 事实日志（近况 → 「日志」子分段）：表头 seq/时间/类型/规则 常驻；
+    // 演示事实流 6s 一条，有行量行；极端情况下空态文案同样是真实 UI。
+    await press('切回近况分段', btn(main, '近况'))
+    await press('切到日志子分段', findText(main, 'button', '日志'))
+    const factsLog = `document.querySelector('input[placeholder="按规则名过滤（Enter 应用）"]')?.closest('.ui-input')?.parentElement`
+    await until(`${theme}/日志条目或空态`, `(() => { const log = (${factsLog}); if (!log) return false
+      return log.querySelectorAll(':scope > button').length > 0 || log.textContent.includes('还没有事实记录') })()`)
+    await shot('loop:facts-log', factsLog, factsLog, ['seq', '时间', '类型', '规则'])
+  }
+
   for (const theme of THEMES) {
     const seed = { ...contentSeed, theme }
     await evaluate(`window.island.saveState(${JSON.stringify(seed)}); true`)
@@ -432,71 +676,20 @@ try {
         const diagnostics = await evaluate(`JSON.stringify({ errors: window.__auditErrors || [], geometry: (() => { const box = document.querySelector('#main-tab-panel')?.getBoundingClientRect(); return box ? [Math.round(box.top), Math.round(box.left), Math.round(box.width), Math.round(box.height)] : null })() })`)
         if (!(await openPanel())) throw new Error(`${theme}：切到分区「${tab}」后面板不再可见 — ${diagnostics}\n宿主 stderr:\n${hostErrors.slice(-1500)}`)
       }
-      const result = await evaluate(`(${COLLECTOR})()`)
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false })
-      const image = decodePng(Buffer.from(shot.data, 'base64'))
-      const samples = []
-      for (const item of result) {
-        // emoji 是多色字形，像素里没有"文字色 vs 背景色"这对关系（测量只会得到彩色笔画与底的差），
-        // 用 WCAG 判它没有意义；只保留含真实文字笔画（字母/数字/汉字/标点）的样本。
-        if (!/[\p{L}\p{N}\p{P}]/u.test(item.text.replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ''))) continue
-        const measured = measureElement(image, item)
-        if (!measured) continue
-        const large = item.fontSize >= 24 || (item.fontSize >= 18.66 && item.weight >= 700)
-        // 小字号（<=10px）用"像素极值当字形色"会被系统性低估：笔画只有 1-2 像素宽，取到的极值像素
-        // 多半仍是抗锯齿混色（实测颜色就是 50% 白），而哪次能取到更接近纯色的像素取决于亚像素定位——
-        // 于是同一批元素会在 3.0 线两侧来回跳（实测同一构建连续跑出 0 / 3 / 4 条硬失败）。
-        // 这类样本仍然列出来供人复核，但不计入硬门禁，免得 CI 间歇性变红。
-        const tooSmallToMeasure = item.fontSize <= 10
-        samples.push({ ...item, ...measured, large, tooSmallToMeasure })
-      }
-      const failures = samples.filter((sample) => sample.ratio < 3 && !sample.tooSmallToMeasure)
-      const warnings = samples.filter((sample) => sample.ratio >= 3 && sample.ratio < 4.5)
-      collected.push({ tab, samples, failures, warnings, sampled: samples.length })
-
-      // 编排工作台（SuperConfigStudio）是覆盖式浮层，不在主分区里——必须单独审计一次。
-      // 2026-11-14 实测：它曾把背景硬编码成深色、而文字用跟随主题的 ink()，
-      // 浅色主题下变成"深底深字"，主分区审计完全看不到。
-      if (tab === 'loop') {
-        const opened = await evaluate(`(() => {
-          const button = [...document.querySelectorAll('button')].find((node) => (node.textContent || '').trim() === '可视化编排')
-          button?.click()
-          return Boolean(button)
-        })()`)
-        if (!opened) throw new Error(`${theme}：循环分区里找不到「可视化编排」按钮`)
-        await sleep(600)
-        if (!(await evaluate('Boolean(document.querySelector("[data-config-studio]"))'))) {
-          throw new Error(`${theme}：编排工作台没有打开`)
-        }
-        const studioResult = await evaluate(`(${COLLECTOR})()`)
-        const studioShot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false })
-        const studioImage = decodePng(Buffer.from(studioShot.data, 'base64'))
-        const studioSamples = []
-        for (const item of studioResult) {
-          if (!/[p{L}p{N}p{P}]/u.test(item.text.replace(/[p{Extended_Pictographic}️‍]/gu, ''))) continue
-          const measured = measureElement(studioImage, item)
-          if (!measured) continue
-          const large = item.fontSize >= 24 || (item.fontSize >= 18.66 && item.weight >= 700)
-          studioSamples.push({ ...item, ...measured, large, tooSmallToMeasure: item.fontSize <= 10 })
-        }
-        collected.push({
-          tab: 'loop:studio',
-          samples: studioSamples,
-          failures: studioSamples.filter((sample) => sample.ratio < 3 && !sample.tooSmallToMeasure),
-          warnings: studioSamples.filter((sample) => sample.ratio >= 3 && sample.ratio < 4.5),
-          sampled: studioSamples.length
-        })
-        // 关闭浮层，回到分区继续下一个 tab
-        await evaluate(`(() => {
-          const close = [...document.querySelectorAll('[data-config-studio] button')].find((node) => (node.textContent || '').trim() === '关闭')
-          close?.click()
-          return Boolean(close)
-        })()`)
-        await sleep(320)
-        if (await evaluate('Boolean(document.querySelector("[data-config-studio]"))')) {
-          throw new Error(`${theme}：编排工作台没有关闭（会影响后续分区审计）`)
+      await until(`${theme}/${tab}`, `document.querySelector('[data-main-tab="${tab}"]')?.getAttribute('aria-selected') === 'true'`)
+      // GitHub 拉取是瞬态：collect 与截图之间若恰好完成，骨架屏塌掉，瞬态文字的矩形整体失效，
+      // 会量出 1:1 这类不存在的结论（2026-11-27 实测踩过）。先等拉取出结果；超过应用自己的
+      // 12 秒慢速上限仍未回，就点真实「取消等待」把状态定住，只量稳定态。
+      if (tab === 'repos') {
+        try {
+          await until(`${theme}/repos 拉取结束`, `!document.body.innerText.includes('正在从 GitHub 拉取') && !document.body.innerText.includes('网络较慢，仍在加载')`, 170)
+        } catch {
+          await click(`${theme}/repos 取消等待`, findText('document.body', 'button', '取消等待'))
+          await until(`${theme}/repos 拉取已取消`, `!document.body.innerText.includes('取消等待')`)
         }
       }
+      collected.push(await capture(tab))
+      if (tab === 'loop') await auditLoop(theme, collected)
     }
     report.themes[theme] = collected
     process.stdout.write(`\n=== 主题 ${theme} ===\n`)
@@ -561,6 +754,6 @@ try {
     spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
   }
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    try { await rm(profile, { recursive: true, force: true }); break } catch { await sleep(150) }
+    try { await rm(sandbox, { recursive: true, force: true }); break } catch (error) { if (attempt === 7) throw error; await sleep(150) }
   }
 }

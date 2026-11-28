@@ -1,0 +1,40 @@
+{
+  "id": "web-ts",
+  "label": "Web/TS（vibe coding）",
+  "version": 1,
+  "verifyPresets": [
+    {
+      "id": "web-ts-gates",
+      "label": "TS/JS 门禁",
+      "commands": ["npm run typecheck", "npm test", "npm run build"]
+    }
+  ],
+  "chainTemplates": [
+    {
+      "id": "web-ts-release",
+      "label": "Web 发版门禁",
+      "desc": "每 4 小时 · 类型检查、测试与构建",
+      "rule": {
+        "name": "Web 发版门禁",
+        "when": { "cron": "0 */4 * * *" },
+        "to": "claude",
+        "cwd": "~/code/app",
+        "prompt": "检查项目交付门禁并报告失败原因，不自动发布。"
+      },
+      "verify": { "enabled": false, "commands": ["npm run typecheck", "npm test", "npm run build"] }
+    },
+    {
+      "id": "web-ts-delivery",
+      "label": "Vibe Coding 交付链",
+      "desc": "事件进入 → Agent 实现 → 门禁验证 → 人工签收",
+      "rule": {
+        "name": "交付链",
+        "when": { "source": "local", "types": ["task.*"] },
+        "to": "claude",
+        "cwd": "~/code/app",
+        "prompt": "按事件描述实现改动，跑完门禁命令后汇报；发布类操作先提问。"
+      },
+      "source": { "id": "local", "def": { "name": "本机" } }
+    }
+  ]
+}

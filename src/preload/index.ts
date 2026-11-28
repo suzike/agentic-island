@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { ApprovalAuditEntry, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, UpdateState } from '../shared/protocol'
+import type { ApprovalAuditEntry, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, SuperBudget, SuperFreeze, SuperRuleIslandSettings, SuperTrustEntry, SuperVerifyConfig, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, UpdateState } from '../shared/protocol'
 
 const api: IslandBridgeApi = {
   getRuntimeInfo: () => ipcRenderer.invoke('runtime-info'),
@@ -239,6 +239,12 @@ const api: IslandBridgeApi = {
   loadTerminalWorkspace: (): Promise<TerminalWorkspaceState> => ipcRenderer.invoke('terminal-workspace-load'),
   saveTerminalWorkspace: (state: TerminalWorkspaceState): void => ipcRenderer.send('terminal-workspace-save', state),
   clearTerminalSnapshots: (): Promise<TerminalWorkspaceState> => ipcRenderer.invoke('terminal-workspace-clear-snapshots'),
+  promptsLoad: (): Promise<PromptLibrary | null> => ipcRenderer.invoke('prompts-load'),
+  promptsSave: (library: PromptLibrary): void => ipcRenderer.send('prompts-save', library),
+  onPromptPanelToggle: (handler: () => void): () => void => {
+    ipcRenderer.on('prompt-panel-toggle', handler)
+    return () => ipcRenderer.removeListener('prompt-panel-toggle', handler)
+  },
   inspectTerminalProject: (cwd: string) => ipcRenderer.invoke('terminal-project-inspect', cwd),
   exportTerminalWorkspace: (state: TerminalWorkspaceState) => ipcRenderer.invoke('terminal-workspace-export', state),
   importTerminalWorkspace: () => ipcRenderer.invoke('terminal-workspace-import'),
@@ -271,6 +277,48 @@ const api: IslandBridgeApi = {
   superRulesValidate: (json: string) => ipcRenderer.invoke('super-rules-validate', json),
   superRulesSave: (json: string) => ipcRenderer.invoke('super-rules-save', json),
   superRulesCreate: () => ipcRenderer.invoke('super-rules-create'),
+  // WP-2/4：验证门 / 冻结 / 预算
+  superVerifyGet: (rule: string) => ipcRenderer.invoke('super-verify-get', rule),
+  superVerifySet: (rule: string, cfg: unknown) => ipcRenderer.invoke('super-verify-set', rule, cfg),
+  superEvidence: (provider: string, runId: number) => ipcRenderer.invoke('super-evidence', provider, runId),
+  superFreeze: () => ipcRenderer.invoke('super-freeze'),
+  superFreezeSet: (frozen: boolean, reason?: string) => ipcRenderer.invoke('super-freeze-set', frozen, reason),
+  superBudgetGet: () => ipcRenderer.invoke('super-budget-get'),
+  superBudgetSet: (b: unknown) => ipcRenderer.invoke('super-budget-set', b),
+  superSecretsStatus: (source: string) => ipcRenderer.invoke('super-secrets-status', source),
+  superSecretsSet: (source, key, confirmed) => ipcRenderer.invoke('super-secrets-set', source, key, confirmed),
+  superSourceKeyStatus: (source) => ipcRenderer.invoke('super-source-key-status', source),
+  superSourceKeyNew: (source, confirmed) => ipcRenderer.invoke('super-source-key-new', source, confirmed),
+  superSourceKeyReveal: (source, confirmed) => ipcRenderer.invoke('super-source-key-reveal', source, confirmed),
+  superEmitPreview: (source, type, subject, draft) => ipcRenderer.invoke('super-emit-preview', source, type, subject, draft),
+  superEmitTest: (source, type, subject, confirmed) => ipcRenderer.invoke('super-emit-test', source, type, subject, confirmed),
+  superDraftGet: () => ipcRenderer.invoke('super-draft-get'),
+  superDraftSet: (draft: Record<string, unknown> | null) => ipcRenderer.invoke('super-draft-set', draft),
+  // M3：裁决日志 / 记忆 / 信任 / 健康 / 黑匣子 / 陪伴 / 能力矩阵 / 领域包
+  superDecisions: (rule?: string, limit?: number) => ipcRenderer.invoke('super-decisions', rule, limit),
+  superMemoryWrite: (rule: string, md: string) => ipcRenderer.invoke('super-memory-write', rule, md),
+  superMemoryRead: (rule: string) => ipcRenderer.invoke('super-memory-read', rule),
+  superMemoryList: () => ipcRenderer.invoke('super-memory-list'),
+  superTrustGet: (rule: string) => ipcRenderer.invoke('super-trust-get', rule),
+  superTrustSet: (provider: string, rule: string, level: string, opts?: { confirmed?: boolean; reason?: string }) => ipcRenderer.invoke('super-trust-set', provider, rule, level, opts),
+  superHealth: () => ipcRenderer.invoke('super-health'),
+  superFacts: (q: { types?: string[]; rule?: string; limit?: number }) => ipcRenderer.invoke('super-facts', q),
+  superRuleIslandGet: (rule: string) => ipcRenderer.invoke('super-rule-island-get', rule),
+  superRuleIslandSet: (rule: string, s: unknown) => ipcRenderer.invoke('super-rule-island-set', rule, s),
+  superCapabilities: () => ipcRenderer.invoke('super-capabilities'),
+  superCapabilityAnnotate: (agent: string, tool: string, ok: boolean) => ipcRenderer.invoke('super-capability-annotate', agent, tool, ok),
+  superDomainPacks: () => ipcRenderer.invoke('super-domain-packs'),
+  superDomainPackSet: (id: string, enabled: boolean) => ipcRenderer.invoke('super-domain-pack-set', id, enabled),
+  // WP-11 预设管理器：用户验证门预设
+  superUserPresets: () => ipcRenderer.invoke('super-user-presets'),
+  superUserPresetAdd: (label: string, commands: string[]) => ipcRenderer.invoke('super-user-preset-add', label, commands),
+  superUserPresetRename: (id: string, label: string) => ipcRenderer.invoke('super-user-preset-rename', id, label),
+  superUserPresetRemove: (id: string) => ipcRenderer.invoke('super-user-preset-remove', id),
+  onSuperSettings: (cb: (s: { verifyConfigs?: Record<string, SuperVerifyConfig>; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; budget?: SuperBudget; freeze?: SuperFreeze | null; tripped?: SuperBudget['tripped'] }) => void) => {
+    const handler = (_e: unknown, s: { verifyConfigs?: Record<string, SuperVerifyConfig>; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; budget?: SuperBudget; freeze?: SuperFreeze | null; tripped?: SuperBudget['tripped'] }): void => cb(s)
+    ipcRenderer.on('super-settings', handler)
+    return () => ipcRenderer.removeListener('super-settings', handler)
+  },
   loadState: (): Promise<Record<string, unknown> | null> => ipcRenderer.invoke('load-state'),
   saveState: (state: Record<string, unknown>): void => ipcRenderer.send('save-state', state)
 }

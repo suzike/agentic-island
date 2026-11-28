@@ -1,8 +1,8 @@
 // buildQuotedPrompt 单测：引用片段 + 疑问 + 输入 → 发给模型的完整提问。
 // 运行：node --experimental-strip-types scripts/test-quote.ts
 
-import { buildAgentContextPrompt, buildQuotedPrompt, chatMessageText, compactChatMessages, conversationBusy, conversationContextStats, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, newAskBranchMeta, sanitizeChatMessages, upsertAnswerAnalysis } from '../src/renderer/src/logic/chat.ts'
-import type { ChatMessage, QuoteRef } from '../src/renderer/src/types.ts'
+import { answerBlocks, blocksToText, buildAgentContextPrompt, buildQuotedPrompt, chatMessageText, compactChatMessages, conversationBusy, conversationContextStats, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, sanitizeChatMessages, upsertAnswerAnalysis } from '../src/renderer/src/logic/chat.ts'
+import type { Block, ChatMessage, QuoteRef } from '../src/renderer/src/types.ts'
 
 let failed = 0
 const ok = (cond: boolean, msg: string): void => {
@@ -106,6 +106,89 @@ ok(new Set(branchIds).size === branchIds.length, '连续创建 2000 个分支 id
 ok(branchIds.every((id, i) => i === 0 || id > branchIds[i - 1]), '分支 id 单调递增（便于稳定排序）')
 const sameMs = [newAskBranchMeta('a').id, newAskBranchMeta('b').id]
 ok(sameMs[0] !== sameMs[1], '同一毫秒内连续两次创建分支 id 不同')
+
+// ===== 块协议解析：变体形状归一化（真实模型会偏离 {"t","text"} 协议） =====
+console.log('\n[块协议] parseBlocks / looseBlocks 变体归一化')
+{
+  // 变体 1：字段名当类型 + 对象并列 + 无数组括号（deepseek-flash 实测输出，会把原样 JSON 糊进气泡）
+  const v1 = '{"h":"定位"},{"p":"我是嵌入 Windows 顶部灵动岛工具中的编程助手。"},{"ul":["a","b"]},{"note":"有具体问题直接描述即可。"}'
+  const b1 = parseBlocks(v1) || []
+  ok(b1.length === 4, '变体①（字段名当类型、对象并列、无括号）解析出 4 个块')
+  ok(b1[0]?.t === 'h' && b1[0]?.text === '定位', '变体① h 块映射正确')
+  ok(b1[1]?.t === 'p' && b1[1]?.text.includes('编程助手'), '变体① p 块映射正确')
+  ok(b1[2]?.t === 'ul' && b1[2]?.items.join() === 'a,b', '变体① ul 块 items 映射正确')
+  ok((parseBlocks(v1) || looseBlocks(v1)).length >= 4, '变体① parse 或 loose 至少一边接住（不再原样糊气泡）')
+
+  // 变体 2：带数组括号但元素是变体形状
+  const v2 = '[{"h":"工作方式"},{"p":"默认「快速」模式。"}]'
+  const b2 = parseBlocks(v2) || []
+  ok(b2.length === 2 && b2[0].t === 'h' && b2[1].t === 'p', '变体②（带括号的变体元素）解析正确')
+
+  // 变体 3：值嵌套 {text, items}
+  const v3 = '{"ul":{"items":["x","y"]}}'
+  const b3 = parseBlocks(v3) || []
+  ok(b3.length === 1 && b3[0].t === 'ul' && b3[0].items.join() === 'x,y', '变体③（ul 值为 {items} 对象）解析正确')
+
+  // 变体 4：含转义引号的字符串值
+  const v4 = '{"p":"他说\\"你好\\""}'
+  const b4 = parseBlocks(v4) || []
+  ok(b4.length === 1 && b4[0].text === '他说"你好"', '变体④（转义引号）解析正确')
+
+  // 标准形状回归：{"t","text"} 数组照常工作
+  const std = '[{"t":"h","text":"A"},{"t":"ul","items":["1","2"]}]'
+  const bs = parseBlocks(std) || []
+  ok(bs.length === 2 && bs[0].t === 'h' && bs[1].items.join() === '1,2', '标准形状回归不破坏')
+
+  // markdown 回归：普通回答仍走 markdown 兜底（不被误判成块）
+  const md = '## 标题\n\n- 要点一\n- 要点二'
+  const bm = looseBlocks(md)
+  ok(bm.length === 1 && bm[0].text.includes('## 标题') && bm[0].text.includes('- 要点一'), '普通 markdown 不被变体解析劫持')
+
+  // 崩坏输入不抛错
+  ok(Array.isArray(looseBlocks('{"h":"截断')), '截断 JSON 不抛错（loose 兜底）')
+  ok(parseBlocks('{"h":"截断') === null || Array.isArray(parseBlocks('{"h":"截断')), '截断 JSON 不抛错（null 或块皆可，不异常）')
+  ok(parseBlocks(undefined) === null, 'undefined 输入返回 null（契约）')
+
+  for (const raw of ['{"t":"p","text":"正文"}', '{"p":"正文"}', '{"p":{"text":"正文"}}']) {
+    const single = parseBlocks(raw)
+    ok(single?.length === 1 && single[0].text === '正文', '独立的单块也识别：' + raw)
+  }
+  const mixed = [{ h: '发布判断' }, { t: 'p', text: '功能面已形成完整会话闭环。' }, { ul: { items: ['分支 Fork', '知识沉淀'] } }, { t: 'note', text: '保留旧配置。' }]
+  for (const raw of [JSON.stringify(mixed), mixed.map((o) => JSON.stringify(o)).join(',\n')]) {
+    const parsed = looseBlocks(raw)
+    ok(parsed.map((b) => b.t).join() === 'h,p,ul,note' && parsed[2].items?.[1] === '知识沉淀', '混合标准与简写按原序完整呈现')
+  }
+  const archive: Block[] = [{ t: 'think', text: '不复制思考' }, { t: 'steps', steps: [] }, { t: 'p', text: v1 }, { t: 'note', text: '依据知识库' }]
+  ok(answerBlocks(archive).map((b) => b.t).join() === 'think,steps,h,p,ul,note,note' && archive[2].text === v1, '带思考/步骤/附注的历史正文只读解包')
+  const copied = blocksToText(archive)
+  ok(copied.startsWith('## 定位\n\n我是嵌入 Windows') && copied.includes('- a\n- b') && !copied.includes('{"') && !copied.includes('不复制思考'), '整条引用、复制和上下文都得到可读正文')
+  ok(chatMessageText({ role: 'user', text: v1 }) === v1, '用户问题即使是纯协议样例也不解包')
+  const exampleBlocks: Block[] = [{ t: 'h', text: '协议示例' }, { t: 'p', text: v1 }, { t: 'code', text: v1 }]
+  ok(answerBlocks(exampleBlocks) === exampleBlocks && blocksToText(exampleBlocks).includes(v1), '技术文档内示例段落与代码不被当作旧存档')
+  const literalCode = '```json\n' + v1 + '\n```'
+  ok(blocksToText([{ t: 'code', text: literalCode }]) === '````\n' + literalCode + '\n````', '复制含三反引号的代码时外层围栏足够长')
+
+  for (const [label, raw] of Object.entries({
+    '行内代码': '字段示例 `{"h":"标题"}` 后还有说明。',
+    '技术正文': '下例是标准格式：\n' + std + '\n不要丢掉结尾。',
+    '对象开头、后接正文': '{"p":"不是回答"}\n是一个样例。',
+    '首尾碰巧皆为对象': '{"h":"一"} 或者 {"p":"二"}',
+    '整个 JSON 围栏': literalCode,
+    '围栏与正文混排': '前言\n```json\n' + std + '\n```\n结论',
+    '普通语言围栏': '```ts\n  const x = {"h":"code"};\n```\n',
+    '无标签围栏': '```\n' + std + '\n```',
+    '缩进代码': '    {"p":"原样复制"}',
+    '普通方括号': '[保留中括号]',
+    '业务对象同名键': '{"h":"不是标题","width":10}',
+    '混入未知项': '[{"h":"有效"},{"width":10}]',
+    '嵌套协议示例': '{"data":' + std + '}',
+    '非法列表值': '{"ul":[{"h":"不能 stringify"}]}',
+    '截断': '{"h":"已闭合"},{"p":"仍在输入',
+  })) {
+    const fallback = looseBlocks(raw)
+    ok(parseBlocks(raw) === null && fallback.length === 1 && fallback[0].t === 'p' && fallback[0].text === raw && answerBlocks(fallback) === fallback, label + '：新回复与旧存档均保留原文')
+  }
+}
 
 console.log(failed === 0 ? '\n✅ buildQuotedPrompt 全部通过' : `\n❌ ${failed} 项失败`)
 process.exit(failed === 0 ? 0 : 1)
