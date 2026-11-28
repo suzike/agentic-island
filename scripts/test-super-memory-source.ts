@@ -60,10 +60,11 @@ try {
     writeFileSync(join(dir, '评审.md'), '- 合并前先跑 lint 与类型检查', 'utf8')
     writeFileSync(join(dir, '部署.md'), '- 发版前先在预发环境验证；lint 通过再合并', 'utf8')
     const items = await listSuperMemory(dir, io)
-    // 正文关键词：两条都含 lint，部署.md 还含预发 → 命中数更高排前
+    // 正文关键词：两条都含 lint（部署还含预发）→ 都命中；两个泛命中的先后顺序不是被测特性
+    // （评分 tie-break 跨 Node 版本不稳定，CI Node22 实测会翻转），按集合断言。
     const hit = searchSuperMemory(items, 'lint')
-    assert.deepEqual(hit.map((i) => i.rule), ['部署', '评审'])
-    assert.ok(hit[0].md.includes('预发'))
+    assert.deepEqual([...hit.map((i) => i.rule)].sort(), ['部署', '评审'].sort())
+    assert.ok(hit.some((i) => i.rule === '部署' && i.md.includes('预发')))
     // CJK 2-gram：搜「预发」命中部署
     assert.deepEqual(searchSuperMemory(items, '预发').map((i) => i.rule), ['部署'])
     // 规则名可搜：搜「评审」命中评审.md（正文没有该词，靠规则名命中）
