@@ -16,7 +16,7 @@ const LightCtx = createContext(false)
 // 仅助手气泡启用阅读排版；同一上下文也阻止回复中的远程图片自动加载。
 const AnswerCtx = createContext(false)
 const proseTokens = {
-  ...typeStyle.body(), fontSize: 14,
+  ...typeStyle.body(), fontSize: 13,
   '--ask-secondary': ink(2), '--ask-accent': accentText(), '--ask-tint': semBg(accent(), .1),
   '--ask-fill': fill(2), '--ask-rule': hairline(.14), '--ask-well': surface.inset().background,
   '--ask-radius': `${R.md}px`, '--ask-mono': typeStyle.mono().fontFamily,
@@ -114,10 +114,11 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
   let i = 0
   let key = 0
   let hIdx = 0 // 标题序号（供工作台 TOC 定位滚动）
-  // 阅读版放大排版，紧凑版沿用岛内小字
-  const bodyFz = reader ? 15 : 12.5
+  // 阅读版排版（v1.5.1 用户反馈「问答字体比其它模块大，没有统一」）：正文对齐设计系统 FS.body(13)，
+  // 标题层级保留但收敛（H1 26px 与全岛 15.5px 标题体系脱节是「不统一」的主因）；行距 1.8 保留阅读舒适
+  const bodyFz = reader ? 13 : 12.5
   const lh = reader ? 1.8 : 1.65
-  const hFz = (lv: number): number => (reader ? [26, 21, 17.5, 15.5, 14, 13][lv - 1] : lv <= 2 ? 14 : 12.5)
+  const hFz = (lv: number): number => (reader ? [20, 17, 15, 13.5, 12.5, 12][lv - 1] : lv <= 2 ? 14 : 12.5)
   const hMargin = reader ? '20px 0 9px' : '6px 0 2px'
   // 明暗配色
   const cBody = light ? '#2b2b2b' : ink(1)

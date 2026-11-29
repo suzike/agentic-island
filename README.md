@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.5.0](https://img.shields.io/badge/release-v1.5.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.5.0)
+[![Release v1.5.1](https://img.shields.io/badge/release-v1.5.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.5.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/loop-v150.png" alt="Agentic-Island v1.5.0 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
+<img src="screenshots/loop-v151.png" alt="Agentic-Island v1.5.1 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
 
 </div>
 
@@ -34,6 +34,11 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 | **成果没有沉淀** | 执行记录、情报简报、每日复盘与知识资料成为下一轮工作的上下文 |
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
+
+## v1.5.1 修复：迷你条 peek 命中区与问答排版统一
+
+- **迷你条 peek 面板点不到**：鼠标从条身移向下方面板时面板立即消失——hover 检测上移到外层容器（命中区合并），面板内可停留、快捷钮正常点击，探针新增断言钉住。
+- **问答排版统一**：气泡正文对齐全岛基准 13px、标题层级收敛（H1 20px），行距 1.8 保留阅读舒适。
 
 ## v1.5.0 新能力：迷你条「Stage 舞台」+ 待办拆分收敛 + 提示词精修
 
@@ -264,7 +269,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.5.0.exe
+Agentic-Island-Setup-1.5.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

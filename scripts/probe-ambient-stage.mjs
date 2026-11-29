@@ -98,6 +98,15 @@ await sleep(9_000)
 const peekShown = await evaluate(`Boolean(document.querySelector('[data-ambient-peek]'))`)
 assert(peekShown, 'hover 后 peek 应出现（插播已结束）')
 log('[2] hover peek 出现 ✓')
+// ===== 2b) 命中区合并（真机反馈 bug）：鼠标从条身移入 peek 面板，面板必须保持可交互 =====
+const peekBox = await evaluate(`(() => { const el = document.querySelector('[data-ambient-peek]'); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } })()`)
+await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(peekBox.x + peekBox.w / 2), y: Math.round(peekBox.y + peekBox.h / 2) })
+await sleep(450) // 超过 100ms 宽限：若命中区没合并，面板此刻已消失
+const peekKept = await evaluate(`Boolean(document.querySelector('[data-ambient-peek]'))`)
+assert(peekKept, '鼠标移入 peek 面板后面板必须保持（命中区合并）')
+const btnClickable = await evaluate(`(() => { const b=[...document.querySelectorAll('[data-ambient-peek] button')].find((x)=>(x.textContent||'').trim().length > 0); if (!b) return 'no-btn'; b.click(); return 'clicked' })()`)
+assert(btnClickable === 'clicked', 'peek 面板内应有可点击的快捷按钮')
+log('[2b] 移入 peek 面板保持 + 按钮可点 ✓')
 await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 300 })
 await sleep(400) // > 100ms 宽限
 const peekGone = await evaluate(`!Boolean(document.querySelector('[data-ambient-peek]'))`)

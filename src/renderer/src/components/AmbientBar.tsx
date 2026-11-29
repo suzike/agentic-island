@@ -501,7 +501,12 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
       }) as CSSProperties
 
   return (
-    <div className="ambient-shell" style={{ width: barW }}>
+    <div
+      className="ambient-shell"
+      style={{ width: barW }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
       <div
         data-solid
         data-ambient-bar
@@ -512,8 +517,6 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
         data-density={density}
         className={`ambient-bar ambient-${appearance} ambient-motion-${motion} ambient-kind-${status.kind}${compact ? ' ambient-compact' : ''}${status.urgent ? ' ambient-urgent' : ''}`}
         style={customStyle}
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
         onFocus={(event) => setFocused(event.target.matches(':focus-visible'))}
         onKeyDown={(event) => {
           setFocused(true)
@@ -836,6 +839,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
         {peekOpen && !peakOn && !status.stow && (
           <div
             data-ambient-peek
+            onClick={(e) => e.stopPropagation()}
             style={{
               position: 'absolute', top: H + 4, left: R, right: R, zIndex: 30,
               background: `linear-gradient(168deg, oklch(var(--panel-l, 0.16) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.985), oklch(var(--panel-l, 0.14) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.97))`,
