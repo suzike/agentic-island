@@ -997,8 +997,16 @@ function createWindow(): void {
       else {
         const cursor = screen.getCursorScreenPoint()
         const bounds = win.getBounds()
-        const x = cursor.x - bounds.x
-        const y = cursor.y - bounds.y
+        // 多屏 DPI 修正（v1.5.2 真机「面板/审批卡点了没反应」根因）：cursor 是虚拟桌面**物理像素**，
+        // bounds 是**最近屏的 DIP**——跨 DPI 屏（如 150% 副屏）两者差 scaleFactor 倍，
+        // 直接相减会把光标判到矩形外 → 80ms 兜底把穿透翻回 → 面板/审批卡点击被系统吞。
+        // 换算：物理 → 屏内物理（−display.bounds 物理）→ ÷scaleFactor → 屏内 DIP → 窗口内 DIP。
+        const disp = screen.getDisplayMatching(bounds)
+        const scale = disp.scaleFactor || 1
+        const cx = (cursor.x - disp.bounds.x) / scale
+        const cy = (cursor.y - disp.bounds.y) / scale
+        const x = cx - bounds.x
+        const y = cy - bounds.y
         const r = interactiveRegion.rect
         ignore = !(x >= r.x - 8 && x <= r.x + r.width + 8 && y >= r.y - 8 && y <= r.y + r.height + 8)
       }

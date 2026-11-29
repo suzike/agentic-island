@@ -924,7 +924,7 @@ export function App(): React.JSX.Element {
       const hotRect = ambientHotzone && ambientHotzoneRect ? ambientHotzoneRect : panelRef.current?.getBoundingClientRect()
       island.setInteractiveRegion({
         open: isShown || anyOverlay || ambientHotzone,
-        overlay: anyOverlay,
+        overlay: anyOverlay || ambientHotzone,
         rect: hotRect ? { x: hotRect.x, y: hotRect.y, width: hotRect.width, height: hotRect.height } : null
       })
     }
@@ -1564,8 +1564,13 @@ export function App(): React.JSX.Element {
   // 统一的悬浮/穿透处理器（只注册一次，用 ref 读最新状态）：
   // 顶部热区或实体内容或强制展开 → 捕获鼠标并显示；离开后带 400ms 滞后再隐藏，杜绝闪烁。
   useEffect(() => {
+    // 穿透状态直发（v1.5.2 真机「面板/审批卡点了没反应」根修）：**不再用 lastIgnore 守卫**——
+    // 主进程会在热键/外部让位/80ms 兜底等处**直接** setIgnoreMouseEvents，渲染层缓存的信念会与
+    // 真实窗口失步；失步后该关不关、该开不开，守卫把自愈调用吞掉 = 偶发整窗点击失效。
+    // onMove 已有 rAF 合并限频（每帧至多一条），直发 IPC 成本可控且 SetWindowLongPtr 幂等。
     const setIgnore = (ig: boolean): void => {
-      if (ig !== lastIgnore.current) { lastIgnore.current = ig; island.setIgnoreMouse(ig) }
+      lastIgnore.current = ig
+      island.setIgnoreMouse(ig)
     }
     const clearHideTimer = (): void => {
       if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = undefined }
@@ -1731,13 +1736,13 @@ export function App(): React.JSX.Element {
   // 主面板展开（贴住/待审批/已显示）或任一覆盖层打开时 → "无条件"取消穿透（窗口可交互），无需先晃鼠标。
   // 无条件是关键：主进程在热键唤出（openCapsule/openScreenAnalyze…）与关闭（capsule-closed）时会**直接** setIgnoreMouseEvents，
   // 渲染层缓存的 lastIgnore 信念会与真实窗口失步；若仍按 lastIgnore 守卫，就会漏修 →
-  // 出现"覆盖层/面板可见却点击穿透到桌面"的卡死。这里覆盖三种情形：覆盖层开、覆盖层关但面板仍开、面板展开。
+  // 出现"覆盖层/面板可见却点击穿透到桌面"的卡死。这里覆盖四种情形：覆盖层开、覆盖层关但面板仍开、面板展开、迷你条面板打开。
   useEffect(() => {
-    if (isShown || anyOverlay) {
+    if (isShown || anyOverlay || ambientHotzone) {
       lastIgnore.current = false
       island.setIgnoreMouse(false)
     }
-  }, [isShown, anyOverlay])
+  }, [isShown, anyOverlay, ambientHotzone])
 
   // 新的待审批/等待到达时的提示音由主进程直接播放（见 main/index.ts），渲染层不再触发，避免链路失效/双响
 

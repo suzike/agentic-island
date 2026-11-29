@@ -101,8 +101,9 @@ const bar = await evaluate(`(() => { const el = document.querySelector('[data-am
 psMouseMove(bar.x + bar.w / 2, bar.y + bar.h / 2)
 await sleep(600) // hover 300ms 门槛 + 转发链路
 const diag = await evaluate(`JSON.stringify({ interacting: document.querySelector('[data-ambient-bar]')?.getAttribute('data-interacting'), sx: window.screenX, sy: window.screenY })`)
-const realCursor = execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class C{[DllImport("user32.dll")]public static extern bool GetCursorPos(out System.Drawing.Point p);}' ; \$p=[System.Drawing.Point]::new(0,0); [C]::GetCursorPos([ref]\$p); Write-Output ("\$(\$p.X),\$(\$p.Y)")`], { encoding: 'utf8' }).trim()
-log('[diag] ' + diag + ' realCursor=' + realCursor + ' target=' + JSON.stringify({ x: Math.round(bar.x + bar.w / 2), y: Math.round(bar.y + bar.h / 2) }))
+const realCursor = execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Drawing; Add-Type 'using System;using System.Runtime.InteropServices;public class C{[DllImport("user32.dll")]public static extern bool GetCursorPos(out System.Drawing.Point p);}' ; \$p=[System.Drawing.Point]::new(0,0); [C]::GetCursorPos([ref]\$p); Write-Output ("\$(\$p.X),\$(\$p.Y)")`], { encoding: 'utf8' }).trim()
+const ignoreState = await evaluate(`window.island.debugProcessStats().then((s) => ({ ignoreMouse: s.ignoreMouse, region: s.region }))`)
+log('[diag] ' + diag + ' realCursor=' + realCursor + ' target=' + JSON.stringify({ x: Math.round(bar.x + bar.w / 2), y: Math.round(bar.y + bar.h / 2) }) + ' ignore=' + JSON.stringify(ignoreState))
 const peekShown = await evaluate(`Boolean(document.querySelector('[data-ambient-peek]')) || Boolean(document.querySelector('[data-ambient-peak]'))`)
 assert(peekShown, '真实光标悬停条身后 peek/插播应出现')
 log('[2] 真实光标 hover → peek/插播出现 ✓')
