@@ -85,6 +85,8 @@ interface AmbientBarProps {
   onRestBreak?: () => void
   /** 终端面板「重发命令」：历史命令回贴执行（App enqueueTerminalCommands 链路） */
   onRerunCommand?: (command: string) => void
+  /** peek/expanded 面板开合上报（App 转告主进程 interactiveRegion.open=true 关穿透——否则 80ms 兜底把穿透翻回、点击被系统吞） */
+  onHotzoneChange?: (open: boolean, rect?: { x: number; y: number; width: number; height: number }) => void
   /** 当前场景模式（右键菜单勾选显示用） */
   scene?: 'code' | 'meeting' | 'focus' | 'dnd'
 }
@@ -151,7 +153,7 @@ const controlStyle: CSSProperties = {
   background: fill(2)
 }
 
-export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey, onOpen, onOpenTarget, fetchLyrics, pomo, pomoTotalMs, onCapture, onPomoToggle, onNextTodoSwap, onBarCommand, panel, onToggleTodo, hud, onSnooze, scene, onRestBreak, celebrate, onRerunCommand }: AmbientBarProps): React.JSX.Element {
+export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey, onOpen, onOpenTarget, fetchLyrics, pomo, pomoTotalMs, onCapture, onPomoToggle, onNextTodoSwap, onBarCommand, panel, onToggleTodo, hud, onSnooze, scene, onRestBreak, celebrate, onRerunCommand, onHotzoneChange }: AmbientBarProps): React.JSX.Element {
   const modes = cfg.modes.length ? cfg.modes : ['quotes']
   const rotationSeconds = clampBarRotation(cfg.rotationSeconds)
   const [slot, setSlot] = useState(0)
@@ -306,6 +308,25 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
   useEffect(() => {
     if (panelKind && peekTimer.current) { clearTimeout(peekTimer.current); peekTimer.current = undefined }
   }, [panelKind])
+  // 面板开合上报（spec §5.2 完全态）：主进程 80ms 兜底按 interactiveRegion 的「光标是否在 rect 内」
+  // 决定穿透——收起态 rect 指向岛面板（无意义位置）会把穿透翻回、吞掉面板上的点击（真机 v1.5.1 实测）。
+  // 修复：面板打开期间上报「条身+peek 面板的联合矩形」（窗口内相对坐标，与主进程判定坐标系一致）。
+  const hotzoneOpen = peekOpen || panelKind != null
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  const hotzoneRectRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!hotzoneOpen) { onHotzoneChange?.(false); return }
+    const report = (): void => {
+      const shell = shellRef.current?.getBoundingClientRect()
+      const zone = hotzoneRectRef.current?.getBoundingClientRect()
+      if (!shell) return
+      const bottom = zone ? Math.max(shell.bottom, zone.bottom) + 8 : shell.bottom + 8
+      onHotzoneChange?.(true, { x: shell.x - 8, y: shell.y - 8, width: shell.width + 16, height: bottom - shell.y + 8 })
+    }
+    report()
+    const t = setInterval(report, 400) // 面板高度随内容变化（peek↔panel），400ms 轻量跟随
+    return () => { clearInterval(t); onHotzoneChange?.(false) }
+  }, [hotzoneOpen])
   // Esc 优先级：panel > peek > peak > 菜单（逐级回落）
   useEffect(() => {
     if (!peekOpen && !panelKind) return
@@ -502,6 +523,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
 
   return (
     <div
+      ref={shellRef}
       className="ambient-shell"
       style={{ width: barW }}
       onMouseEnter={() => setHovered(true)}
@@ -835,13 +857,16 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
           )}
         </div>
       )}
+        {/* —— Stage 面板层（peek/expanded/HUD 的共同测量容器）：hotzoneRectRef 量联合矩形给主进程穿透判定；
+            pointer-events:none 只作用于本层，子面板各自恢复 auto —— */}
+        <div ref={hotzoneRectRef} style={{ position: 'absolute', top: H + 4, left: R, right: R, pointerEvents: 'none', zIndex: 29 }}>
         {/* —— Stage peek（spec §5.2）：hover 300ms 后向下生长，当前槽详情 + 相邻槽预览 + 直达钮 —— */}
         {peekOpen && !peakOn && !status.stow && (
           <div
             data-ambient-peek
             onClick={(e) => e.stopPropagation()}
             style={{
-              position: 'absolute', top: H + 4, left: R, right: R, zIndex: 30,
+              position: 'absolute', top: 0, left: 0, right: 0, zIndex: 30, pointerEvents: 'auto',
               background: `linear-gradient(168deg, oklch(var(--panel-l, 0.16) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.985), oklch(var(--panel-l, 0.14) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.97))`,
               border: `0.5px solid ${hairline(0.14)}`, borderRadius: 14, boxShadow: '0 14px 34px rgba(0,0,0,.44)',
               padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 7,
@@ -885,7 +910,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
             data-ambient-panel
             onClick={(e) => e.stopPropagation()}
             style={{
-              position: 'absolute', top: H + 4, left: R, right: R, zIndex: 32, maxHeight: EXPANDED_MAX_H_PX, overflow: 'auto',
+              position: 'absolute', top: 0, left: 0, right: 0, zIndex: 32, maxHeight: EXPANDED_MAX_H_PX, overflow: 'auto', pointerEvents: 'auto',
               background: `linear-gradient(137deg, oklch(var(--panel-l, 0.19) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.965), oklch(var(--panel-l, 0.15) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.94))`,
               backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)',
               border: `0.5px solid ${hairline(0.14)}`, borderRadius: 16, boxShadow: '0 18px 44px rgba(0,0,0,.5)',
@@ -980,7 +1005,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
             data-ambient-hud
             onClick={(e) => { e.stopPropagation(); if (hud.target) { onOpenTarget(hud.target); setHudVisible(false) } }}
             style={{
-              position: 'absolute', top: H + 4, left: R, right: R, zIndex: 31,
+              position: 'absolute', top: 0, left: 0, right: 0, zIndex: 31, pointerEvents: 'auto',
               background: `linear-gradient(137deg, oklch(var(--panel-l, 0.18) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.96), oklch(var(--panel-l, 0.15) var(--surface-c, calc(0.02 * var(--css, 1))) var(--ths) / 0.93))`,
               border: `0.5px solid ${hairline(0.12)}`, borderRadius: 12, boxShadow: '0 10px 26px rgba(0,0,0,.42)',
               padding: '7px 11px', display: 'flex', alignItems: 'center', gap: 8,
@@ -995,6 +1020,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
             )}
           </div>
         )}
+        </div>
         {/* —— Stage 完成庆祝（spec §3.3）：big=彩点扩散 600ms 一次性；勿扰/守夜/收纳不庆祝 —— */}
         {celebrate && !status.calm && !status.stow && !panelKind && !peekOpen && (
           <span key={celebrate.at} data-ambient-celebrate={'tier-' + celebrate.tier} aria-hidden

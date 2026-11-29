@@ -1950,7 +1950,9 @@ function wireIpc(): void {
   ipcMain.handle('debug-process-stats', () => {
     if (!isAuditInstance()) return { ok: false, audit: false, rss: 0, heapUsed: 0, ptySessions: 0, ptyAliveIds: [] }
     const memory = process.memoryUsage()
-    return { ok: true, audit: true, rss: memory.rss, heapUsed: memory.heapUsed, ptySessions: ptyAliveCount(), ptyAliveIds: ptyAliveIds() }
+    // ignoreMouse（v1.5.1 Stage 探针用）：当前点击穿透状态——peek/panel 命中区豁免生效时应翻转为 false
+    // region：渲染层上报的原始 interactiveRegion（排查「hotzone 上报是否送达主进程」）
+    return { ok: true, audit: true, rss: memory.rss, heapUsed: memory.heapUsed, ptySessions: ptyAliveCount(), ptyAliveIds: ptyAliveIds(), ignoreMouse: lastInteractiveIgnore === true, region: interactiveRegion }
   })
   // R7 断连韧性审计开口：开关「PTY spawn 必失败」，供隔离探针验证「PTY 已断开 · 点击重连」链路。
   // setPtySpawnFailHook 内部再查一次 AIISLAND_ALLOW_AUDIT_INSTANCE，正常运行恒不可开。

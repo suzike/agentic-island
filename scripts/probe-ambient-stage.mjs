@@ -106,6 +106,25 @@ const peekKept = await evaluate(`Boolean(document.querySelector('[data-ambient-p
 assert(peekKept, '鼠标移入 peek 面板后面板必须保持（命中区合并）')
 const btnClickable = await evaluate(`(() => { const b=[...document.querySelectorAll('[data-ambient-peek] button')].find((x)=>(x.textContent||'').trim().length > 0); if (!b) return 'no-btn'; b.click(); return 'clicked' })()`)
 assert(btnClickable === 'clicked', 'peek 面板内应有可点击的快捷按钮')
+// ===== 2c-0) CDP mousemove 到达性验证：穿透模式下渲染层是否真的收到 mousemove =====
+  const armCount = await evaluate(`(() => { window.__mm = 0; window.addEventListener('mousemove', () => { window.__mm += 1 }); return true })()`)
+  const peekBox0 = await evaluate(`(() => { const el = document.querySelector('[data-ambient-peek]'); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } })()`)
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(peekBox0.x + peekBox0.w / 2), y: Math.round(peekBox0.y + peekBox0.h / 2) })
+  await sleep(300)
+  const mm = await evaluate(`window.__mm`)
+  log('[2c-0] CDP mouseMoved 到达渲染层计数=' + mm)
+// ===== 2c) 穿透豁免（v1.5.1 真机反馈的核心修复）：指针落在 peek 区域时主进程必须关闭点击穿透，
+// 否则系统吞掉 click（CDP 注入测不到这一层——本断言直接读主进程穿透状态） =====
+const zoneDiag = await evaluate(`JSON.stringify({
+  hit: (() => { const b = document.querySelector('[data-ambient-peek]'); const r = b.getBoundingClientRect(); const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); if (!el) return 'none'; const chain = []; let cur = el; for (let i = 0; i < 4 && cur; i += 1) { chain.push(cur.tagName + '|' + String(cur.className).slice(0, 24) + '|' + Object.keys(cur.dataset || {}).slice(0, 3).join(',')); cur = cur.parentElement } return chain.join(' <- ') })(),
+  openReported: Boolean(document.querySelector('[data-ambient-peek]'))
+})`)
+log('[2c-diag] ' + zoneDiag)
+const stats = await evaluate(`window.island.debugProcessStats().then((s) => ({ ignoreMouse: s.ignoreMouse, region: s.region }))`)
+log('[2c-stats] ' + JSON.stringify(stats))
+const ign = stats ? stats.ignoreMouse : null
+assert(ign === false, `指针在 peek 区域时点击穿透应关闭（ignoreMouse=false），实际 ${ign}`)
+log('[2c] 指针在 peek 区域 → 主进程穿透已关闭 ✓')
 log('[2b] 移入 peek 面板保持 + 按钮可点 ✓')
 await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 10, y: 300 })
 await sleep(400) // > 100ms 宽限

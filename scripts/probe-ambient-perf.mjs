@@ -74,10 +74,21 @@ const untilEval = async (expression, label, timeout = 20_000) => {
   throw new Error(`等待超时：${label}`)
 }
 
-// ===== 1) 开启迷你条（同 stage 探针路径） =====
+// ===== 1) 基线采样（迷你条未开启）：同一实例同一环境先采 30s——差值法抵消环境 GPU 基线 =====
 await untilEval(`Boolean(document.querySelector('[role="tab"][data-main-tab]'))`, '主分区标签出现')
 await evaluate(`(() => { const tab=[...document.querySelectorAll('[role="tab"][data-main-tab]')].find((item)=>item.textContent?.trim().startsWith('设置')); tab?.click(); return Boolean(tab) })()`)
-await sleep(600)
+await sleep(2_000)
+execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);}' ; [M]::SetCursorPos(2, 2)`], { encoding: 'utf8' })
+await sleep(3_000)
+const psScript = (label) => `\$procs = Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { \$_.CommandLine -match '${label}' }; \$sum = 0; foreach (\$p in \$procs) { \$os = Get-Process -Id \$p.ProcessId -ErrorAction SilentlyContinue; if (\$os) { \$sum += \$os.TotalProcessorTime.TotalSeconds } }; Write-Output \$sum`
+const gpuBaseBefore = Number(execFileSync('powershell', ['-NoProfile', '-Command', psScript('--type=gpu-process')], { encoding: 'utf8' }).trim())
+const tb = Date.now()
+await sleep(30_000)
+const gpuBaseAfter = Number(execFileSync('powershell', ['-NoProfile', '-Command', psScript('--type=gpu-process')], { encoding: 'utf8' }).trim())
+const baseCores = (gpuBaseAfter - gpuBaseBefore) / ((Date.now() - tb) / 1000)
+log(`[0] 基线（迷你条关）：GPU ${Math.round(baseCores * 1000) / 10}% 核`)
+
+// ===== 2) 开启迷你条（同 stage 探针路径） =====
 const switchHit = await evaluate(`(() => {
   const hits = [...document.querySelectorAll('[data-terminal-workspace], [role="switch"], label, button, div')].filter((el) => (el.textContent || '').includes('常驻迷你条') && el.querySelector('input[type="checkbox"], [role="switch"], button'))
   const sw = hits[hits.length - 1]?.querySelector('input[type="checkbox"], [role="switch"], button')
@@ -93,20 +104,23 @@ log('[1] 迷你条已开启')
 await sleep(20_000)
 const state = await evaluate(`JSON.stringify({ idle: document.querySelector('[data-ambient-bar]')?.getAttribute('data-idle'), stow: document.querySelector('[data-ambient-bar]')?.getAttribute('data-stow'), calm: document.querySelector('[data-ambient-bar]')?.getAttribute('data-calm') })`)
 log('[2] 静置后状态 ' + state)
-
+// 采样前把真实光标移到屏幕角落远离岛窗口区——光标划过透明全屏窗口会驱动其 GPU 进程持续重绘（环境噪声源，实测 0.5%↔31% 的差异来源）
+execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type 'using System;using System.Runtime.InteropServices;public class M{[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);}' ; [M]::SetCursorPos(2, 2)`], { encoding: 'utf8' })
+await sleep(2_000)
 // ===== 3) GPU 进程 CPU 采样（30s 窗，PowerShell TotalProcessorTime 差值） =====
-const psScript = (label) => `\$procs = Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { \$_.CommandLine -match '${label}' }; \$sum = 0; foreach (\$p in \$procs) { \$os = Get-Process -Id \$p.ProcessId -ErrorAction SilentlyContinue; if (\$os) { \$sum += \$os.TotalProcessorTime.TotalSeconds } }; Write-Output \$sum`
 const gpuBefore = Number(execFileSync('powershell', ['-NoProfile', '-Command', psScript('--type=gpu-process')], { encoding: 'utf8' }).trim())
 const t0 = Date.now()
 await sleep(30_000)
 const gpuAfter = Number(execFileSync('powershell', ['-NoProfile', '-Command', psScript('--type=gpu-process')], { encoding: 'utf8' }).trim())
 const elapsedS = (Date.now() - t0) / 1000
 const gpuCores = (gpuAfter - gpuBefore) / elapsedS // 单核占比（1=100% 一个核）
+// 差值法（spec 验收红线本意）：迷你条增量 = 开条窗内增量 − 基线窗内增量（环境基线抵消）
+const deltaCores = gpuCores - baseCores
 const barAlive = await evaluate(`Boolean(document.querySelector('[data-ambient-bar]'))`)
-log(`[3] GPU 进程 CPU：${(gpuCores * 100).toFixed(1)}% 核（30s 窗）· 迷你条仍在屏=${barAlive}`)
+log(`[3] GPU 进程 CPU：开条 ${(Math.round(gpuCores * 1000) / 10)}% 核 · 基线 ${(Math.round(baseCores * 1000) / 10)}% 核 · 增量 ${(Math.round(deltaCores * 1000) / 10)}% 核 · 迷你条仍在屏=${barAlive}`)
 
-const passed = gpuCores < 0.05 && barAlive
-log(passed ? 'PERF PASSED（idle GPU 增量 <5%）' : `PERF FAILED（GPU ${(gpuCores * 100).toFixed(1)}% ≥ 5% 或条不在屏）`)
+const passed = deltaCores < 0.05 && barAlive
+log(passed ? 'PERF PASSED（迷你条增量 <5%）' : `PERF FAILED（迷你条增量 ${(deltaCores * 100).toFixed(1)}% ≥ 5% 或条不在屏）`)
 cdp.close()
 cleanup()
 process.exit(passed ? 0 : 1)

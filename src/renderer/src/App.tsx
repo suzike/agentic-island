@@ -261,6 +261,10 @@ export function App(): React.JSX.Element {
   // Stage 第二棒：P0「稍后提醒」的生效表（kind→remindAt）+ HUD 速报事件（终端 running→idle 沿生成）
   const [ambientSnoozes, setAmbientSnoozes] = useState<Array<{ kind: string; remindAt: number }>>([])
   const [ambientHud, setAmbientHud] = useState<{ text: string; ok: boolean; at: number; target?: AmbientTarget } | null>(null)
+  // Stage（v1.5.2 修复）：迷你条 peek/panel 打开时上报 interactiveRegion.open=true——主进程 80ms 兜底
+  // 按 open 决定穿透，收起态默认 open=false 会把穿透翻回、吞掉面板上的点击（真机「按钮点不到」根因）
+  const [ambientHotzone, setAmbientHotzone] = useState(false)
+  const [ambientHotzoneRect, setAmbientHotzoneRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
   // 完成庆祝（spec §3.3 三档）：番茄自然完成=big 彩点扩散；审批通过=mid（裁决回调处触发）
   const [ambientCelebrate, setAmbientCelebrate] = useState<{ tier: 'big' | 'mid' | 'small'; at: number } | null>(null)
   const termAmbientPrevRef = useRef<{ running: number } | null>(null)
@@ -915,11 +919,13 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     let raf = 0
     const send = (): void => {
-      const r = panelRef.current?.getBoundingClientRect()
+      // Stage（v1.5.2 修复）：迷你条面板打开时 rect 用「条身+peek/panel 联合矩形」——
+      // 岛面板矩形在收起态无意义，主进程 80ms 兜底按「光标是否在 rect 内」决定穿透
+      const hotRect = ambientHotzone && ambientHotzoneRect ? ambientHotzoneRect : panelRef.current?.getBoundingClientRect()
       island.setInteractiveRegion({
-        open: isShown || anyOverlay,
+        open: isShown || anyOverlay || ambientHotzone,
         overlay: anyOverlay,
-        rect: r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null
+        rect: hotRect ? { x: hotRect.x, y: hotRect.y, width: hotRect.width, height: hotRect.height } : null
       })
     }
     const scheduleSend = (): void => {
@@ -935,7 +941,7 @@ export function App(): React.JSX.Element {
       observer.disconnect()
       window.removeEventListener('resize', scheduleSend)
     }
-  }, [isShown, anyOverlay, tab, settings.largeSize, fullscreen])
+  }, [isShown, anyOverlay, ambientHotzone, ambientHotzoneRect, tab, settings.largeSize, fullscreen])
 
   const holdPanelForTerminal = useCallback((): void => {
     if (!revealedRef.current) return
@@ -1613,8 +1619,14 @@ export function App(): React.JSX.Element {
       // 收起态：岛只存在于顶部 44px 带，指针远离顶部时无需 elementFromPoint。
       // 主窗口铺满工作区且转发鼠标事件，这里是"鼠标一动就卡"的最热路径。
       if (!revealedRef.current && !forcedRef.current && !pendingRef.current && !overlayRef.current && e.clientY > 64) {
-        setIgnore(true)
-        return
+        // Stage 修正（v1.5.1 真机反馈「peek 面板按钮点不到」）：迷你条 peek/expanded 面板与右键菜单
+        // 都在 y>64 区域——指针落在这些面板上时**不得**穿透（穿透会让系统吞掉 click，面板显示正常
+        // 但点了没反应）。elementFromPoint 在 forward 转发的 mousemove 里照常工作，按元素树豁免。
+        const overAmbientZone = !!document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-ambient-bar], [data-ambient-peek], [data-ambient-panel], [data-solid]')
+        if (!overAmbientZone) {
+          setIgnore(true)
+          return
+        }
       }
       const cx = window.innerWidth / 2
       // 触发区：只有贴着屏幕最顶边、且靠近中央时才唤出（避免提前弹出）
@@ -1636,7 +1648,9 @@ export function App(): React.JSX.Element {
         ? e.clientY <= pr.bottom + 48 && e.clientX >= pr.left - 48 && e.clientX <= pr.right + 48
         : e.clientY <= 260 && Math.abs(e.clientX - cx) <= window.innerWidth / 2 - 10))
       // overlayRef：覆盖层打开时始终可点击（但不强制展开主面板，交由覆盖层自己的层级承接）
-      const interactive = edgeReveal || overSolid || forced || keepOpen || overlayRef.current
+      // overAmbientZone：迷你条 peek/expanded 面板区域（v1.5.1）——面板在 y>64，也要保持可点击
+      const overAmbientZone = !!el?.closest('[data-ambient-bar], [data-ambient-peek], [data-ambient-panel]')
+      const interactive = edgeReveal || overSolid || overAmbientZone || forced || keepOpen || overlayRef.current
 
       setIgnore(!interactive)
 
@@ -3120,6 +3134,7 @@ export function App(): React.JSX.Element {
           celebrate={ambientCelebrate}
           onRestBreak={() => { startRestBreak(); setAmbientLastReminders((m) => ({ ...m, rest: Date.now() })) }}
           onRerunCommand={(command) => { enqueueTerminalCommands([command]); goTab('term') }}
+          onHotzoneChange={(open, rect) => { setAmbientHotzone(open); setAmbientHotzoneRect(rect || null) }}
           onPomoToggle={() => setPomo(POMO_IDLE)}
           onNextTodoSwap={() => { if (ambientStatus.todoId != null) setAmbientTodoExclude(ambientStatus.todoId) }}
           onBarCommand={(cmd, value) => {
