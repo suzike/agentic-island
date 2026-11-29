@@ -34,12 +34,16 @@ const rawInput = (mono = false): React.CSSProperties => ({
   ...(mono ? { fontFamily: "'Cascadia Code', Consolas, ui-monospace, monospace" } : {})
 })
 
-export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI, interests, llmReady, bookmarks, onToggleBookmark }: {
+export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI, interests, llmReady, bookmarks, onToggleBookmark, gitPulse, focusPath }: {
   repos: Repo[]; onAdd: (path: string) => void; onRemove: (path: string) => void
   githubToken: string; onSetToken: (t: string) => void
   onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string }>
   interests: string; llmReady: boolean
   bookmarks: GitHubRepo[]; onToggleBookmark: (r: GitHubRepo) => void
+  /** R8-1 终端命令完成脉冲：该 cwd 的 git 状态节流重查（App 节流后下发 {path, n}） */
+  gitPulse?: { path: string; n: number } | null
+  /** R8-2 终端「在仓库分区定位」：滚动到该卡片并高亮 */
+  focusPath?: { path: string; n: number } | null
 }): React.JSX.Element {
   const [view, setView] = useState<'trending' | 'github' | 'local' | 'saved'>('trending')
   const [range, setRange] = useState<'daily' | 'weekly' | 'monthly'>('daily')
@@ -74,11 +78,34 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
     setErr('已取消加载，可重试')
   }
 
-  const refreshLocal = useCallback(async (): Promise<void> => {
+  const refreshLocal = useCallback(async (onlyPath?: string): Promise<void> => {
+    // R8-1：指定 path 时只重查该仓库（终端命令完成脉冲；其余仓库保持现值不闪）
+    if (onlyPath) {
+      const match = reposRef.current.find((r) => r.path.toLowerCase() === onlyPath.toLowerCase() || onlyPath.toLowerCase().startsWith(r.path.toLowerCase().replace(/[\\/]+$/, '')))
+      if (!match) return
+      const s = await island.gitStatus(match.path).catch(() => ({ ok: false }) as GitInfo)
+      setStatus((cur) => ({ ...cur, [match.path]: s }))
+      return
+    }
     const results = await Promise.all(reposRef.current.map((r) => island.gitStatus(r.path).then((s) => [r.path, s] as const).catch(() => [r.path, { ok: false }] as const)))
     setStatus(Object.fromEntries(results))
   }, [])
   useEffect(() => { if (view === 'local') { void refreshLocal(); const t = setInterval(() => void refreshLocal(), 30000); return () => clearInterval(t) } }, [view, refreshLocal, repos.length])
+  // R8-1 终端命令完成 → 该 cwd 的 git 重查（仅在本地视图可见时；节流在 App 侧）
+  useEffect(() => { if (gitPulse && view === 'local') void refreshLocal(gitPulse.path) }, [gitPulse, view, refreshLocal])
+  // R8-2 终端「在仓库分区定位」：切本地视图 + 滚动到卡片 + 高亮 2.5s
+  const [focusNow, setFocusNow] = useState('')
+  useEffect(() => {
+    if (!focusPath) return
+    setView('local')
+    setFocusNow(focusPath.path)
+    const timer = setTimeout(() => {
+      const target = document.querySelector(`[data-repo-card="${(window as unknown as { CSS?: { escape?: (v: string) => string } }).CSS?.escape?.(focusPath.path) || ''}"]`) || document.querySelector('[data-repo-card]')
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+    const clear = setTimeout(() => setFocusNow(''), 2600)
+    return () => { clearTimeout(timer); clearTimeout(clear) }
+  }, [focusPath])
 
   // 缓存每个 range 的结果 → 切回不重新加载、不闪
   useEffect(() => {
@@ -364,9 +391,10 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
           {repos.map((r) => {
             const s = status[r.path]
             const dot = s?.ok ? (s.dirty ? sem.warn : sem.calm) : ink(3)
+            const focused = focusNow && (r.path.toLowerCase() === focusNow.toLowerCase())
             return (
-              <motion.div key={r.path} variants={fadeScaleIn} initial={false} animate="animate" className="ai-card"
-                style={{ padding: `${SP.md - 1}px ${SP.md}px`, ...surface.card(), display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <motion.div key={r.path} data-repo-card={r.path} variants={fadeScaleIn} initial={false} animate="animate" className="ai-card"
+                style={{ padding: `${SP.md - 1}px ${SP.md}px`, ...surface.card(), display: 'flex', flexDirection: 'column', gap: 6, ...(focused ? { border: `0.5px solid ${semBg(accent(), 0.7)}`, boxShadow: `0 0 0 3px ${semBg(accent(), 0.22)}`, transition: 'box-shadow .3s ease' } : {}) }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ flex: 'none', width: 8, height: 8, borderRadius: R.pill, background: dot }} />
                   <span title={r.path} style={{ flex: 1, minWidth: 0, ...text.subtitle(), fontSize: FS.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{baseName(r.path)}</span>

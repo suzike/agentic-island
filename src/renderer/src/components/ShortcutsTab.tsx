@@ -36,6 +36,8 @@ interface Props {
   /** 定时自动化：每日 HH:mm 触发的规则列表（编辑器在本页） */
   automations: AutomationRule[]
   onSetAutomations: (list: AutomationRule[]) => void
+  /** R4 终端直发：把工作流的脚本步骤按顺序投递到终端分区当前会话（岛侧切分区+PTY 注入） */
+  onRunInTerminal?: (commands: string[]) => void
 }
 
 interface AgentLive { text: string; tools: { label: string; detail?: string }[] }
@@ -73,6 +75,10 @@ const KIND_META: Record<StepKind, { label: string; icon: LucideIcon }> = {
   confirm: { label: '确认', icon: Ico.approval }
 }
 const baseName = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || p
+/** 工作流里的脚本步骤（按顺序）；换行折成 `; ` 让 PowerShell 单行执行 */
+const shellCommandsOf = (def: ShortcutDef): string[] =>
+  def.steps.filter((s): s is Extract<ShortcutStep, { kind: 'shell' }> => s.kind === 'shell')
+    .map((s) => s.cmd.trim()).filter(Boolean).map((cmd) => cmd.replace(/\r?\n/g, '; '))
 const defaultStep = (kind: StepKind): ShortcutStep => {
   if (kind === 'shell') return { kind, cmd: '' }
   if (kind === 'open') return { kind, target: 'https://' }
@@ -333,6 +339,9 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
             <div className="row-acts" style={{ display: 'flex', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
               <span style={text.faint()}>{s.steps.length} 步{s.runCount > 0 ? ` · ${s.runCount} 次` : ''}</span>
               <span style={{ flex: 1 }} />
+              {p.onRunInTerminal && shellCommandsOf(s).length > 0 && (
+                <IconButton icon={Ico.term} title="在终端执行：脚本步骤按顺序发送到终端分区当前会话（AI/Agent 步骤不参与）" onClick={() => { const cmds = shellCommandsOf(s); if (cmds.length) p.onRunInTerminal?.(cmds) }} size={22} color={sem.calm} />
+              )}
               <IconButton icon={Ico.play} title="运行" onClick={() => void runIt(s)} size={22} color={sem.calm} />
               <IconButton icon={Ico.edit} title="编辑" onClick={() => setEdit({ ...s, steps: s.steps.map((x) => ({ ...x })) })} size={22} />
               <IconButton icon={Ico.copy} title="复制一份" onClick={() => duplicate(s)} size={22} />

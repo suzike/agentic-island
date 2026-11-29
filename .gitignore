@@ -36,3 +36,5 @@ screenshots/overlay-check/
 screenshots/probe-prompts*.png
 screenshots/*-v071.png
 screenshots/probe-prompts.png
+.probe-fullscreen/
+screenshots/probe-fullscreen/

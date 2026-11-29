@@ -602,6 +602,41 @@
       .hv:active {
         transform: scale(0.985);
       }
+      /* R9 无障碍焦点环：终端工作区内所有可交互元素（按钮/图标钮/标签页/芯片/输入框/开关）
+         键盘 Tab 聚焦时的清晰焦点环；鼠标点击不触发（:focus-visible），不依赖 hover。 */
+      [data-terminal-workspace] :is(button, [role="tab"], [role="button"], [role="switch"], input, textarea, [tabindex]):focus-visible {
+        outline: 2px solid oklch(calc(0.82 + var(--accent1-l-shift, var(--accent-l-shift, 0))) var(--accent-c, calc(0.16 * var(--cs, 1))) var(--th));
+        outline-offset: 2px;
+      }
+      /* R9 滚轮回弹：终端触到回滚顶/底继续滚动时的 iOS 式回弹（纯 transform 关键帧——约束 28/30
+         禁 background-position/box-shadow/filter 动画）；配合 overscroll-behavior contain 防滚动链逃出终端区。
+         动画类由 getSession 的 wheel 处理器按需添加/重启（remove + reflow + add）。 */
+      [data-terminal-host],
+      [data-terminal-host] .xterm-viewport {
+        overscroll-behavior: contain;
+      }
+      @keyframes terminal-rebound-top {
+        0% { transform: translateY(0); }
+        30% { transform: translateY(4px); }
+        100% { transform: translateY(0); }
+      }
+      @keyframes terminal-rebound-bottom {
+        0% { transform: translateY(0); }
+        30% { transform: translateY(-4px); }
+        100% { transform: translateY(0); }
+      }
+      [data-terminal-host].terminal-rebound-top {
+        animation: terminal-rebound-top 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+      }
+      [data-terminal-host].terminal-rebound-bottom {
+        animation: terminal-rebound-bottom 0.26s cubic-bezier(0.22, 0.61, 0.36, 1);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        [data-terminal-host].terminal-rebound-top,
+        [data-terminal-host].terminal-rebound-bottom {
+          animation: none !important;
+        }
+      }
       /* 代码块复制按钮：默认隐藏，悬停代码块或键盘聚焦时浮现。
          必须同时带 :focus-within —— 只做悬停会把键盘用户挡在外面；
          pointer-events 一并切换，避免隐形按钮仍可点。 */

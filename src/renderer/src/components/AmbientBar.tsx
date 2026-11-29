@@ -28,7 +28,7 @@ interface AmbientBarProps {
   status: AmbientStatus
   onMediaKey: (cmd: string) => void
   onOpen: () => void
-  onOpenTarget: (target: 'agents' | 'todos' | 'loop') => void
+  onOpenTarget: (target: 'agents' | 'todos' | 'loop' | 'term') => void
   fetchLyrics?: (title: string, artist: string) => Promise<{ ok: boolean; lrc?: string; plain?: string }>
 }
 

@@ -29,6 +29,8 @@ export interface PromptsTabProps {
   cfg: { baseUrl: string; apiKey: string; model: string }
   /** LLM 就绪水位（P1-4）：AI 起草未配置时置灰提示；缺省回退按 apiKey 判 */
   llmReady?: boolean
+  /** 收录/入库后的视图联动：非空时清过滤切「全部」并选中该条目（用户停在空分组时也看得见收录结果） */
+  focusPromptId?: string | null
 }
 
 // 版本 origin → 显示标签（P1-7 取值约定：tidy=本地排版；ai-tidy=AI 结构化；ai-polish=AI 润色；manual=编辑；rollback=回滚）
@@ -139,6 +141,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const prompts = lib.prompts
   const nodes = useMemo(() => buildGroupTree(groups), [groups])
   const [selId, setSelId] = useState<string | null>(null)
+  const [bodyOpen, setBodyOpen] = useState(false) // 详情正文默认折叠（长文全展开观感压迫），按条目记忆展开态
   const [groupId, setGroupId] = useState<string | null>(null) // 列表当前组过滤
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(false)
@@ -146,6 +149,9 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const [armedDelete, setArmedDelete] = useState<string | null>(null)
   const [showTrash, setShowTrash] = useState(false)
   const sel = prompts.find((x) => x.id === selId) || null
+  // 切换选中条目 → 正文回落折叠态（长文默认不全展开）
+  useEffect(() => { setBodyOpen(false) }, [sel?.id])
+  const LONG_BODY = !!sel && sel.body.length > 500
   const selVars = useMemo(() => (sel ? extractVars(sel.body) : []), [sel?.body])
   const draftVars = useMemo(() => (draft ? extractVars(draft.body) : []), [draft?.body])
   const update = (mutate: (l: PromptLibrary) => PromptLibrary): void => p.onChange(mutate({ ...lib, updatedAt: Date.now() }))
@@ -486,6 +492,18 @@ ${index}`)
   }, [prompts, query, groupId, showTrash, aiSearchHits])
   const [page, setPage] = useState(8)
   useEffect(() => { setPage(8) }, [query, groupId, showTrash])
+  // 切分组/搜索/回收站过滤后，选中项不在当前列表 → 清除选中（右侧不再挂过滤掉的旧提示词；编辑中的草稿不受影响）
+  useEffect(() => {
+    if (editing || !selId) return
+    if (!listPrompts.some((x) => x.id === selId)) { setSelId(null); setEditing(false); setDraft(null) }
+  }, [listPrompts, selId, editing])
+
+  // 收录/入库后的视图联动：清过滤切「全部」并选中新条目——否则用户停在空分组时看不见收录结果，误以为点击没反应
+  useEffect(() => {
+    if (!p.focusPromptId) return
+    setQuery(''); setShowTrash(false); setGroupId(null)
+    setSelId(p.focusPromptId); setEditing(false); setDraft(null)
+  }, [p.focusPromptId])
 
   const newPrompt = (g?: string | null): void => {
     const item: Prompt = {
@@ -631,7 +649,7 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
       }}>{sub}</span>
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 15, overflow: 'hidden' }}>
         {props.p.kind !== 'snippet' && (
-          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : '自动化'}</span>
+          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : props.p.kind === 'command' ? '命令' : '自动化'}</span>
         )}
         {props.p.tags.slice(0, 2).map((t) => <span key={t} style={tagPill}>#{t}</span>)}
         <span style={{ flex: 1 }} />
@@ -790,7 +808,7 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
                     {sel.trashed && <Badge color="amber">回收站</Badge>}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flexWrap: 'wrap' }}>
-                    {sel.kind !== 'snippet' && <span style={heroPill}>{sel.kind === 'method' ? '方法' : '自动化'}</span>}
+                    {sel.kind !== 'snippet' && <span style={heroPill}>{sel.kind === 'method' ? '方法' : sel.kind === 'command' ? '命令' : '自动化'}</span>}
                     {sel.tags.slice(0, 3).map((t) => <span key={t} style={heroPill}>#{t}</span>)}
                     {selVars.length > 0 && <Badge color="purple">{'{{}}'} {selVars.length}</Badge>}
                     <span style={{ ...text.dim(), fontSize: FS.tiny, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
@@ -1026,9 +1044,22 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
                   </div>
                 </div>
               )}
-              <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: `2px 2px ${SP.xs}px` }}>
-                {/* 阅读排版（问答区同级 prose 品质）：15px/1.8 行距、分级标题，白名单渲染无注入面 */}
-                <Markdown text={sel.body} reader />
+              <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: `2px 2px ${SP.xs}px`, userSelect: 'text', WebkitUserSelect: 'text' }}>
+                {/* 阅读排版（问答区同级 prose 品质）：15px/1.8 行距、分级标题，白名单渲染无注入面。
+                    默认折叠：>500 字的长文只预览头部（防整段铺满详情栏），点「展开全文」再看完整正文；编辑/填槽/复制不受影响 */}
+                {LONG_BODY && !bodyOpen ? (
+                  <div style={{ position: 'relative' }}>
+                    <div style={{ maxHeight: 240, overflow: 'hidden' }}>
+                      <Markdown text={sel.body.slice(0, Math.min(sel.body.length, 1200))} reader />
+                    </div>
+                    <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 48, background: 'linear-gradient(to bottom, transparent, rgba(0,0,0,0.18))', pointerEvents: 'none' }} />
+                    <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs}px 0 0` }}>
+                      <Button sm variant="tinted" onClick={() => setBodyOpen(true)}>展开全文（{sel.body.length} 字）</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Markdown text={sel.body} reader />
+                )}
               </div>
               <div style={{ flex: 'none', padding: `${SP.xs}px 2px 0`, borderTop: hairline(0.08), ...text.faint(), display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span style={{ fontVariantNumeric: 'tabular-nums' }}>{sel.body.length} 字 · ≈{tokenEstimate(sel.body)} tokens</span>

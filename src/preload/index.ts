@@ -146,6 +146,8 @@ const api: IslandBridgeApi = {
   },
   shortcutShell: (cmd: string, cwd?: string) => ipcRenderer.invoke('shortcut-shell', cmd, cwd),
   shortcutOpen: (target: string) => ipcRenderer.invoke('shortcut-open', target),
+  terminalOpenPath: (target: string) => ipcRenderer.invoke('terminal-open-path', target),
+  terminalListDir: (target: string) => ipcRenderer.invoke('terminal-list-dir', target),
   clipReadText: () => ipcRenderer.invoke('clip-read-text'),
   clipWriteText: (t: string): void => ipcRenderer.send('clip-write-text', t),
   ocrImageLocal: (dataUrl: string) => ipcRenderer.invoke('ocr-image-local', dataUrl),
@@ -241,10 +243,19 @@ const api: IslandBridgeApi = {
   ptyInput: (id: string, data: string): void => ipcRenderer.send('pty-input', id, data),
   ptyResize: (id: string, cols: number, rows: number): void => ipcRenderer.send('pty-resize', id, cols, rows),
   ptyKill: (id: string): void => ipcRenderer.send('pty-kill', id),
+  ptySuspend: (id: string): Promise<boolean> => ipcRenderer.invoke('pty-suspend', id),
+  debugProcessStats: () => ipcRenderer.invoke('debug-process-stats'),
+  debugPtyFailSpawn: (on: boolean): Promise<boolean> => ipcRenderer.invoke('debug-pty-fail-spawn', on),
+  terminalEnvDetect: (): Promise<{ powershell: boolean; pwsh: boolean; cmd: boolean; wsl: boolean }> => ipcRenderer.invoke('terminal-env-detect'),
   onPtyData: (cb: (id: string, data: string) => void): (() => void) => {
     const handler = (_e: unknown, p: { id: string; data: string }): void => cb(p.id, p.data)
     ipcRenderer.on('pty-data', handler)
     return () => ipcRenderer.removeListener('pty-data', handler)
+  },
+  onPtyLost: (cb: (id: string) => void): (() => void) => {
+    const handler = (_e: unknown, p: { id: string }): void => cb(p.id)
+    ipcRenderer.on('pty-lost', handler)
+    return () => ipcRenderer.removeListener('pty-lost', handler)
   },
   loadTerminalWorkspace: (): Promise<TerminalWorkspaceState> => ipcRenderer.invoke('terminal-workspace-load'),
   saveTerminalWorkspace: (state: TerminalWorkspaceState): void => ipcRenderer.send('terminal-workspace-save', state),

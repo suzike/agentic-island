@@ -48,7 +48,8 @@ import { isPromptCandidate, tidyPromptText, detectSecrets } from './logic/prompt
 import { NewsTab } from './components/NewsTab'
 import { ReviewTab } from './components/ReviewTab'
 import { ReposTab } from './components/ReposTab'
-import { TerminalTab } from './components/TerminalTab'
+import { TerminalTab, enqueueTerminalCommands, openTerminalRunView, terminalAmbientSnapshot, terminalSendLogSnapshot } from './components/TerminalTab'
+import { terminalGitPulseDue } from './logic/terminal'
 import { SuperTab } from './components/SuperTab'
 import { DecisionQueueBar } from './components/DecisionQueueBar'
 import { buildDecisionQueue, queueBacklogHint, type DecisionQueueItem } from './logic/decisionQueue'
@@ -61,6 +62,7 @@ import { PRESET_SHORTCUTS, type ShortcutDef } from './logic/shortcuts'
 import { migrateProjects, newProject } from './logic/workbench'
 import { synthesisPrompt } from './logic/newsIntel'
 import { island } from './bridge'
+import { shouldAutoCollapse } from './logic/collapse-guard'
 import { captureScreenNative, cropDataUrlToRegion } from './logic/screenshot'
 import { startScrollCapture } from './logic/scroll-capture-session'
 import { motion } from 'framer-motion'
@@ -91,6 +93,17 @@ const llmModelLabel = (state: Pick<LlmState, 'provider' | 'model'>): string => {
 }
 const AMBIENT_SUGGESTION_LABELS: Record<string, string> = {
   quotes: '名言', exp: '经验', agent: 'Agent', thermal: '热管理', github: 'GitHub', custom: '自定义', brief: '工作简报'
+}
+
+// 误收起探针开关（主进程在 AIISLAND_COLLAPSE_PROBE=1 时给主窗口 URL 加 #collapse-probe）：
+// scripts/probe-collapse.mjs 据此取证「鼠标没离开岛却被收起」的触发链并做回归断言。正常运行时恒 false。
+const collapseProbeOn = typeof window !== 'undefined' && window.location.hash.includes('collapse-probe')
+const probePush = (kind: string, extra: Record<string, unknown> = {}): void => {
+  if (!collapseProbeOn) return
+  const store = window as unknown as { __collapseProbe?: Array<Record<string, unknown>> }
+  const buf = (store.__collapseProbe ||= [])
+  buf.push({ t: Date.now(), kind, ...extra })
+  if (buf.length > 400) buf.splice(0, buf.length - 400)
 }
 
 // R10 收录气泡指纹冷却：同一段候选文本 24h 内只打扰一次；localStorage 持久化，重启不清零（旧实现只挡相邻两次）
@@ -142,6 +155,7 @@ export function App(): React.JSX.Element {
   const [theme, setTheme] = useState('aurora')
   const [askMode, setAskMode] = useState<'fast' | 'deep'>('fast')
   const [revealed, setRevealed] = useState(false)
+  useEffect(() => { probePush('revealed', { value: revealed }) }, [revealed])
   const [pinned, setPinned] = useState(false)
   const [armed, setArmed] = useState<Record<string, boolean>>({})
   const [autoAllowSafe, setAutoAllowSafe] = useState(false)
@@ -178,6 +192,8 @@ export function App(): React.JSX.Element {
     return () => observer.disconnect()
   }, [])
   const lastClickRef = useRef(0)
+  // 指针最后已知位置（每次原生 mousemove 更新，rAF 合并之前）：收起判定用它回答"用户是否还在岛上"
+  const lastMouseRef = useRef<{ x: number; y: number } | null>(null)
   const keyboardFocusRef = useRef(false)
   const releasePanelKeyboardFocus = useCallback((): void => {
     keyboardFocusRef.current = false
@@ -194,6 +210,7 @@ export function App(): React.JSX.Element {
   const [promptLib, setPromptLib] = useState<PromptLibrary | null>(null)
   const [promptClip, setPromptClip] = useState<string | null>(null) // 剪贴板收录候选（T1 收集时刻）
   const [promptClipWarn, setPromptClipWarn] = useState<string | null>(null)
+  const [focusPromptId, setFocusPromptId] = useState<string | null>(null) // 收录入库后的视图联动（PromptsTab 清过滤选中该条）
   // 收录候选 → 提示词库（T1：一键排版后入库；疑似密钥只警示不阻断，R9/R10）
   const ingestPromptClip = (): void => {
     if (!promptClip) return
@@ -207,6 +224,8 @@ export function App(): React.JSX.Element {
     }
     setPromptLib((l) => ({ ...(l || { version: 1, groups: [], prompts: [], updatedAt: 0 }), prompts: [item, ...(l?.prompts || [])], updatedAt: Date.now() }))
     setPromptClip(null)
+    setFocusPromptId(item.id)
+    showToast('已收录到提示词库（全部提示词）——已切到「全部」视图并选中')
     if (secrets.length) setPromptClipWarn(`已收录，但正文含 ${secrets.length} 处疑似密钥（${secrets[0].kind}），建议检查`)
     else setPromptClipWarn(null)
   }
@@ -288,6 +307,11 @@ export function App(): React.JSX.Element {
   const [repos, setRepos] = useState<{ path: string }[]>([])
   const [githubToken, setGithubToken] = useState('')
   const [repoBookmarks, setRepoBookmarks] = useState<GitHubRepo[]>([])
+  // R8 终端联动：git 脉冲（cwd 的仓库卡片重查）/ 仓库定位高亮 / 迷你条终端池快照
+  const [repoGitPulse, setRepoGitPulse] = useState<{ path: string; n: number } | null>(null)
+  const [repoFocus, setRepoFocus] = useState<{ path: string; n: number } | null>(null)
+  const gitPulseLastRef = useRef(new Map<string, number>())
+  const [termAmbient, setTermAmbient] = useState(() => terminalAmbientSnapshot())
   // ⚡ 快捷指令：首装播种预置；有存档则整体覆盖（删除即真删，「恢复预置」可找回）
   const [shortcuts, setShortcuts] = useState<ShortcutDef[]>(PRESET_SHORTCUTS)
   const [shortcutRunId, setShortcutRunId] = useState<string | null>(null)
@@ -309,6 +333,8 @@ export function App(): React.JSX.Element {
   const [superStudioNav, setSuperStudioNav] = useState<StudioNav>('rules')
   // 全岛入口（命令面板「AI 编排：说出需求…」）：打开 Studio 时直达 AI 编排面板；关闭即复位
   const [superStudioAi, setSuperStudioAi] = useState(false)
+  // R4 终端「转 AI 编排」：把失败现场文本预填进 AI 编排面板需求框（打开即预填，用户可改写）
+  const [superStudioReq, setSuperStudioReq] = useState<string | undefined>(undefined)
   const [studioSeed, setStudioSeed] = useState<ChainSeed>()
   /** WP-17：从队列条跳转到循环分区时聚焦的 ask 卡（短暂高亮） */
   const [focusCardId, setFocusCardId] = useState<string | null>(null)
@@ -668,6 +694,25 @@ export function App(): React.JSX.Element {
   }), [pending, waiting, superSnap, now])
   const queueHint = useMemo(() => queueBacklogHint(decisionQueue), [decisionQueue])
   const needsYouCount = decisionQueue.length
+  // 全屏滚动容器补偿（回归：scripts/probe-fullscreen-terminal.mjs）：全屏 maxHeight 曾是固定
+  // calc(100vh - 130px)，而队列条可见时顶栏实际多出它的高度（2 条 ask 实测 77px，3 条/展开更多），
+  // 滚动容器底部越出屏幕（2560×1440 实测越出 85px，队列越长裁越多）。这里包一层 wrapper 实测
+  // 队列条真实高度（ref 回调同步量首帧 + ResizeObserver 跟随展开/收起），偏移 = 149 + ceil(条高)：
+  // 149 = 静态顶栏 116 + 条下间隙 6 + 容器 padding 出头 18 + 底部留白 ≥8（ceil 保证不留 <8px）；
+  // 队列空时偏移 140（静态顶栏 116 + 18 + 8，旧 130 实测越出 2px）。
+  const queueBarRef = useRef<HTMLDivElement | null>(null)
+  const [queueBarPx, setQueueBarPx] = useState(0)
+  const measureQueueBar = useCallback((el: HTMLDivElement | null) => {
+    queueBarRef.current = el
+    setQueueBarPx(el && decisionQueue.length ? Math.ceil(el.getBoundingClientRect().height) : 0)
+  }, [decisionQueue.length])
+  useEffect(() => {
+    const el = queueBarRef.current
+    if (!el || !decisionQueue.length) return
+    const ro = new ResizeObserver(() => setQueueBarPx(Math.ceil(el.getBoundingClientRect().height)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [decisionQueue.length])
   // WP-18：quiet 的前台审批/计划卡在队列里各占一条（每条 pending 恰好产出一项），
   // 迷你条「需要你」的 urgent 计数要把这部分扣掉，否则静默档下仍会 urgent
   const needsYouLoud = needsYouCount - (pending.length - pendingLoud.length)
@@ -679,10 +724,39 @@ export function App(): React.JSX.Element {
     loopPending: needsYouLoud,
     frozen: !!superSnap?.freeze?.frozen,
     runningAgents: agents.filter((agent) => agent.status !== 'done').length,
+    // R8-10 终端池状态：有终端会话时迷你条可显示「终端执行中/断连」（Agent 之后、idle 之前）
+    terminals: termAmbient.sessions > 0 ? termAmbient : undefined,
     project: (pendingLoud[0] || waiting[0] || agents.find((agent) => agent.status === 'running'))?.proj,
     focusLabel: pomoWorking ? `番茄 ${pomoMMSS}` : focusActive ? focusMMSS : undefined,
     dnd: dndActive
-  }), [pendingLoud, waiting, dueCount, needsYouCount, superSnap?.freeze, agents, pomoWorking, pomoMMSS, focusActive, focusMMSS, dndActive])
+  }), [pendingLoud, waiting, dueCount, needsYouCount, superSnap?.freeze, agents, termAmbient, pomoWorking, pomoMMSS, focusActive, focusMMSS, dndActive])
+  // R8-10 迷你条终端池快照轮询（仅迷你条启用时；5s 节拍足够，不给迷你条加常驻订阅）
+  useEffect(() => {
+    if (!settings.ambientBar) return
+    const timer = setInterval(() => setTermAmbient(terminalAmbientSnapshot()), 5000)
+    return () => clearInterval(timer)
+  }, [settings.ambientBar])
+  // R8 已收录仓库路径的实时引用（脉冲匹配用；避免回调读到过期 repos）
+  const reposListRef = useRef(repos)
+  reposListRef.current = repos
+  const matchRepoByCwd = useCallback((cwd: string): { path: string } | undefined => {
+    const key = cwd.trim().replace(/[\\/]+$/, '').toLowerCase()
+    if (!key) return undefined
+    return reposListRef.current.find((r) => {
+      const p = r.path.trim().replace(/[\\/]+$/, '').toLowerCase()
+      return p && (key.startsWith(p) || p.startsWith(key))
+    })
+  }, [])
+  // R8-1 终端命令完成 → 仓库分区该 cwd 的 git 重查（同 cwd 8s 节流，命令连发不刷爆）
+  const handleTerminalGitPulse = useCallback((cwd: string): void => {
+    const now = Date.now()
+    const key = cwd.trim().replace(/[\\/]+$/, '').toLowerCase()
+    if (!key) return
+    if (!terminalGitPulseDue(gitPulseLastRef.current.get(key), now, 8000)) return
+    gitPulseLastRef.current.set(key, now)
+    const hit = matchRepoByCwd(cwd)
+    setRepoGitPulse({ path: (hit?.path || cwd).trim(), n: now })
+  }, [matchRepoByCwd])
   // 暂时收起：正在开会等场景，允许把"有待处理"的岛收回去；出现**新的**请求（签名变化）会重新弹出
   const [snoozeSig, setSnoozeSig] = useState('')
   const attentionSig = [
@@ -699,6 +773,7 @@ export function App(): React.JSX.Element {
   }, [isShown, releasePanelKeyboardFocus])
   const attentionSigRef = useRef(''); attentionSigRef.current = attentionSig
   const snoozeNow = useCallback((): void => {
+    probePush('collapse', { source: 'snooze' })
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = undefined }
     releasePanelKeyboardFocus()
     setSnoozeSig(attentionSigRef.current)
@@ -714,6 +789,7 @@ export function App(): React.JSX.Element {
   // 打开文件夹、网页、会议或外部终端前主动让位：完整面板收起，当前提醒静默到下一条新事件。
   // 主进程同时会临时取消 screen-saver 级置顶；这里同步 lastIgnore，避免下次唤出时缓存与真实窗口状态失步。
   useEffect(() => island.onExternalYield(() => {
+    probePush('collapse', { source: 'external-yield' })
     const recordingWorkspaceOpen = !!document.querySelector('[data-recording-studio], [data-recording-compact]')
     releasePanelKeyboardFocus()
     setSnoozeSig(attentionSigRef.current)
@@ -1412,16 +1488,36 @@ export function App(): React.JSX.Element {
       if (!active || !panelRef.current?.contains(active)) return false
       return active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable
     }
-    const scheduleHide = (delay: number): void => {
+    type HideSource = 'move' | 'leave' | 'focusout'
+    const scheduleHide = (delay: number, source: HideSource): void => {
       if (hideTimer.current) return
+      probePush('hide-scheduled', { source, delay })
       hideTimer.current = setTimeout(() => {
         hideTimer.current = undefined
         // 面板内点击后 1.2s 内不自动收起：详情展开、列表重排会让指针"看起来"离开了旧矩形，
         // 但这是用户刚点的内容，不能把面板当成失焦收回。
-        if (panelHasActiveInput() || keyboardFocusRef.current || forcedRef.current || pendingRef.current || overlayRef.current) return
+        if (panelHasActiveInput() || keyboardFocusRef.current || forcedRef.current || pendingRef.current || overlayRef.current) {
+          probePush('hide-keep-guard', { source })
+          return
+        }
         const sinceClick = Date.now() - lastClickRef.current
-        if (sinceClick < 1200) { scheduleHide(1200 - sinceClick + 30); return }
+        if (sinceClick < 1200) { scheduleHide(1200 - sinceClick + 30, source); return }
+        // 程序性失焦 ≠ 用户离开（误收起根修）：终端输出洪泛重渲染会卸载焦点元素、终端 spawn 的
+        // 子进程链会瞬间抢走窗口激活——两者都产生 focusout，但此刻指针还停在岛内，用户根本没走。
+        // 裁决交给 shouldAutoCollapse：只有焦点真的离开窗口（Alt-Tab/点其它应用）才许 focusout 收起；
+        // 焦点还在且指针仍在面板保持区（keepOpen 同款矩形外扩 48px）→ 绝不收起。move/leave 源不变。
+        const focusGone = !document.hasFocus()
+        const pr = revealedRef.current ? panelRef.current?.getBoundingClientRect() : undefined
+        const cursor = lastMouseRef.current
+        const panelRect = pr ? { left: pr.left, right: pr.right, bottom: pr.bottom } : null
+        const collapse = shouldAutoCollapse({ source, focusGone, cursor, panelRect, innerWidth: window.innerWidth })
+        probePush('hide-decision', {
+          source, focusGone, collapse, panelBottom: panelRect?.bottom ?? null,
+          cursor, hasFocus: document.hasFocus(), active: document.activeElement?.tagName || null
+        })
+        if (!collapse) return // 用户没离开：程序性 focusout，保持展开（指针移出时 move/leave 源会照常收起）
         setRevealed(false)
+        probePush('collapse', { source })
       }, delay)
     }
     const handleMove = (e: MouseEvent): void => {
@@ -1468,19 +1564,21 @@ export function App(): React.JSX.Element {
         // keepOpen 区内：维持显示，取消隐藏计时
         clearHideTimer()
       } else if (!hideTimer.current) {
-        scheduleHide(260)
+        scheduleHide(260, 'move')
       }
     }
     // 鼠标移出窗口：若非强制态，恢复穿透并延时隐藏（兜底，避免状态卡住）；点击后 1.2s 内同样豁免
     const onLeave = (): void => {
+      probePush('mouseleave', { hasFocus: document.hasFocus() })
       if (document.querySelector('[data-recording-compact]')) { setIgnore(true); return }
       if (panelHasActiveInput() || keyboardFocusRef.current || forcedRef.current || pendingRef.current || overlayRef.current) return
       const sinceClick = Date.now() - lastClickRef.current
-      if (sinceClick < 1200) { scheduleHide(1200 - sinceClick + 30); return }
+      if (sinceClick < 1200) { scheduleHide(1200 - sinceClick + 30, 'leave'); return }
       setIgnore(true)
-      scheduleHide(400)
+      scheduleHide(400, 'leave')
     }
     const onFocusIn = (event: FocusEvent): void => {
+      probePush('focusin', { tag: (event.target as HTMLElement)?.tagName || null })
       if (!revealedRef.current || !panelRef.current?.contains(event.target as Node)) return
       const el = event.target as HTMLElement
       const typing = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
@@ -1488,18 +1586,22 @@ export function App(): React.JSX.Element {
       clearHideTimer()
       setIgnore(false)
     }
-    const onFocusOut = (): void => {
+    const onFocusOut = (event: FocusEvent): void => {
+      probePush('focusout', { tag: (event.target as HTMLElement)?.tagName || null, hasFocus: document.hasFocus() })
       setTimeout(() => {
         if (panelHasActiveInput()) return
         keyboardFocusRef.current = false
-        if (!forcedRef.current && !pendingRef.current && !overlayRef.current) scheduleHide(400)
+        if (!forcedRef.current && !pendingRef.current && !overlayRef.current) scheduleHide(400, 'focusout')
       }, 0)
     }
+    const onWindowBlur = (): void => probePush('window-blur', { hasFocus: document.hasFocus() })
+    const onWindowFocus = (): void => probePush('window-focus', { hasFocus: document.hasFocus() })
     // 高频 mousemove 合并到下一帧：全屏透明窗口转发的事件密度远高于屏幕刷新率，
     // 逐条做命中测试会把渲染主线程占满（鼠标移动时最明显）。只保留最新一条即可。
     let moveRaf = 0
     let pendingMove: MouseEvent | null = null
     const onMove = (e: MouseEvent): void => {
+      lastMouseRef.current = { x: e.clientX, y: e.clientY }
       pendingMove = e
       if (moveRaf) return
       moveRaf = requestAnimationFrame(() => {
@@ -1513,6 +1615,8 @@ export function App(): React.JSX.Element {
     document.addEventListener('mouseleave', onLeave)
     document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', onFocusOut)
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('focus', onWindowFocus)
     return () => {
       clearHideTimer()
       if (moveRaf) cancelAnimationFrame(moveRaf)
@@ -1520,6 +1624,8 @@ export function App(): React.JSX.Element {
       document.removeEventListener('mouseleave', onLeave)
       document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', onFocusOut)
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('focus', onWindowFocus)
     }
   }, [])
 
@@ -2756,6 +2862,13 @@ export function App(): React.JSX.Element {
 
   // 命令面板的命令集：跳分区 + 快捷动作 + 切主题（run 里直接调 App 的动作）
   const goTab = (k: Tab): void => { setRevealed(true); setTab(k) }
+  // R8-2 终端标题栏「在仓库分区定位」：已收录才切分区+滚动高亮；未收录轻提示
+  const handleLocateInRepos = useCallback((cwd: string): void => {
+    const hit = matchRepoByCwd(cwd)
+    if (!hit) { showToast('当前目录未收录到仓库分区——先在仓库分区「本地」添加该路径'); return }
+    setRepoFocus({ path: hit.path, n: Date.now() })
+    goTab('repos')
+  }, [matchRepoByCwd, showToast])
 
   // ===== 定时自动化：每日 HH:mm 触发（快捷工作流切到快捷页执行以支持确认闸；待办/便签静默直写） =====
   const fireAutomation = (rule: AutomationRule, missed: boolean, eventLabel?: string): void => {
@@ -2844,11 +2957,15 @@ export function App(): React.JSX.Element {
       source: { kind: 'ask', ref: activeAskBranchRef.current?.id !== undefined ? String(activeAskBranchRef.current.id) : undefined }
     }
     setPromptLib((l) => ({ ...(l || { version: 1, groups: [], prompts: [], updatedAt: 0 }), prompts: [item, ...(l?.prompts || [])], updatedAt: Date.now() }))
+    setFocusPromptId(item.id)
     showToast(secrets.length ? `已存为提示词，但正文含 ${secrets.length} 处疑似密钥（${secrets[0].kind}），建议检查` : '已存为提示词（提示词分区可查看）')
   }, [showToast])
   const paletteCommands: Command[] = [
     ...TABS.map((t): Command => ({ id: 'tab:' + t.key, title: '前往 · ' + t.label, hint: '切换到' + t.label + '分区', icon: '📂', group: '分区', keywords: t.key, run: () => goTab(t.key) })),
     ...(promptLib?.prompts || []).filter((x) => !x.trashed).slice(0, 60).map((item): Command => ({ id: `prompt:${item.id}`, title: `提示词 · ${item.title || "未命名"}`, hint: "复制正文到剪贴板", icon: "🔖", group: "提示词", keywords: `prompt ${item.tags.join(" ")}`, run: () => { void island.clipWriteText(item.body); setPromptLib((l) => l ? { ...l, prompts: l.prompts.map((x) => x.id === item.id ? { ...x, useCount: x.useCount + 1, lastUsedAt: Date.now() } : x) } : l) } })),
+    // R8-5 终端历史命令进全局命令面板：岛侧发送历史（R4 存储快照，最近 24 条）→ 重发到当前终端会话
+    // （终端不可达时入队待执行；执行仍过终端危险命令闸，与终端内运行同闸）
+    ...terminalSendLogSnapshot(24).map((entry, index): Command => ({ id: `termcmd:${index}:${entry.ts}`, title: `终端 · ${entry.command.length > 60 ? entry.command.slice(0, 60) + '…' : entry.command}`, hint: '重发到当前终端会话执行', icon: '⌨️', group: '终端', keywords: `terminal cmd mingling zhongduan ${entry.command}`, run: () => { enqueueTerminalCommands([entry.command]); goTab('term') } })),
     { id: 'act:ask', title: '新提问', hint: '打开问答分区', icon: '💬', group: '动作', keywords: 'ask wenda tiwen', run: () => goTab('ask') },
     { id: 'act:note', title: '新建灵感便签', hint: '新建一张便签并前往', icon: '💡', group: '动作', keywords: 'note bianqian xinjian', run: () => { noteAdd(); goTab('notes') } },
     { id: 'act:studio', title: 'Markdown 工作台', hint: '全屏编辑/阅读 Markdown 文档', icon: '✍️', group: '动作', keywords: 'markdown studio wendang bianji', run: () => { setRevealed(true); setStudio({ id: null, title: '未命名文档', md: '' }) } },
@@ -3105,24 +3222,27 @@ export function App(): React.JSX.Element {
             </div>
             {/* 签名分割线：Tab 栏下一道主题渐变光线（岛的"记忆点"） */}
             <div style={{ height: 1, margin: '-5px 6px 10px', background: 'linear-gradient(90deg, transparent 2%, oklch(0.72 var(--accent-c) var(--th) / 0.24) 30%, oklch(0.72 var(--accent2-c) var(--th2) / 0.2) 68%, transparent 98%)', pointerEvents: 'none' }} />
-            {/* WP-17 统一「需要你」决策队列条（前台+循环合流的唯一入口；队列空则不渲染） */}
-            <DecisionQueueBar
-              items={decisionQueue}
-              hint={queueHint}
-              onOpen={(item) => {
-                if (item.source === 'loop') {
-                  setTab('loop'); setRevealed(true)
-                  if (item.cardId) setFocusCardId(`autoloop:${item.cardId}`)
-                } else {
-                  setTab(item.kind === 'plan' ? 'accept' : 'agents')
-                  setRevealed(true)
-                  setFocusCardId(null)
-                }
-              }}
-              onDecide={(requestId, decision) => { if (requestId) island.decide({ requestId, decision }) }}
-            />
+            {/* WP-17 统一「需要你」决策队列条（前台+循环合流的唯一入口；队列空则不渲染）。
+                wrapper 仅供全屏偏移实测条高（子 margin 可穿透，视觉布局与直挂完全一致） */}
+            <div ref={measureQueueBar}>
+              <DecisionQueueBar
+                items={decisionQueue}
+                hint={queueHint}
+                onOpen={(item) => {
+                  if (item.source === 'loop') {
+                    setTab('loop'); setRevealed(true)
+                    if (item.cardId) setFocusCardId(`autoloop:${item.cardId}`)
+                  } else {
+                    setTab(item.kind === 'plan' ? 'accept' : 'agents')
+                    setRevealed(true)
+                    setFocusCardId(null)
+                  }
+                }}
+                onDecide={(requestId, decision) => { if (requestId) island.decide({ requestId, decision }) }}
+              />
+            </div>
           </div>
-          <div className="ai-scroll" style={{ padding: '0 10px 18px 18px', margin: '0 4px 0 0', maxHeight: fullscreen ? 'calc(100vh - 130px)' : settings.largeSize ? `min(844px, calc(100vh - ${decisionQueue.length ? 225 : 175}px))` : 500, overflowY: 'auto' }}>
+          <div className="ai-scroll" style={{ padding: '0 10px 18px 18px', margin: '0 4px 0 0', maxHeight: fullscreen ? `calc(100vh - ${decisionQueue.length ? 149 + queueBarPx : 140}px)` : settings.largeSize ? `min(844px, calc(100vh - ${decisionQueue.length ? 225 : 175}px))` : 500, overflowY: 'auto' }}>
             <div id="main-tab-panel" role="tabpanel" data-main-tab-content>
             {tab === 'agents' && (
               <AgentsTab
@@ -3309,6 +3429,8 @@ export function App(): React.JSX.Element {
                 llmReady={llmReady}
                 bookmarks={repoBookmarks}
                 onToggleBookmark={(r) => setRepoBookmarks((l) => (l.some((b) => b.fullName === r.fullName) ? l.filter((b) => b.fullName !== r.fullName) : [r, ...l]))}
+                gitPulse={repoGitPulse}
+                focusPath={repoFocus}
               />
             )}
             {tab === 'prompts' && (
@@ -3320,6 +3442,7 @@ export function App(): React.JSX.Element {
                 onOpenTerminal={(text) => { void island.clipWriteText(text); goTab('term') }}
                 cfg={{ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }}
                 llmReady={llmReady}
+                focusPromptId={focusPromptId}
               />
             )}
             {promptClip && isShown && (
@@ -3359,9 +3482,36 @@ export function App(): React.JSX.Element {
                 autoRunId={shortcutRunId}
                 onAutoRunDone={() => setShortcutRunId(null)}
                 automations={automations} onSetAutomations={setAutomations}
+                onRunInTerminal={(commands) => { if (!commands.length) return; enqueueTerminalCommands(commands); goTab('term') }}
               />
             )}
-            {tab === 'term' && <TerminalTab tall={settings.largeSize || fullscreen} full={fullscreen} agents={agents} llm={{ model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }} onKeyboardActivity={holdPanelForTerminal} />}
+            {tab === 'term' && <TerminalTab
+              tall={settings.largeSize || fullscreen} full={fullscreen} agents={agents} llm={{ model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }} onKeyboardActivity={holdPanelForTerminal} soundOn={settings.sound}
+              onAskPrefill={(text) => { goTab('ask'); patchComposer('ask', { text }) }}
+              onNoteAdd={({ title, md }) => { const t = Date.now(); setNotes((l) => [{ id: t, emoji: '🖥️', title: title.slice(0, 40), md, color: 'amber', tags: ['终端'], createdAt: t, updatedAt: t }, ...l].slice(0, 400)) }}
+              onLogActivity={({ command, exitCode, durationMs, cwd, detail }) => setActivityLog((prev) => [{
+                id: `term:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
+                ts: Date.now(),
+                updatedAt: Date.now(),
+                tool: '终端',
+                proj: cwd?.split(/[\\/]/).filter(Boolean).at(-1) || cwd || '终端',
+                // R8-3：detail 直传（会话关闭/导出的命令清单），否则按单命令摘要拼装
+                detail: detail || `${command}${exitCode !== undefined ? ` → exit ${exitCode}` : ''}${durationMs !== undefined ? ` · ${durationMs < 1000 ? `${durationMs}ms` : `${(durationMs / 1000).toFixed(1)}s`}` : ''}`
+              }, ...prev].slice(0, 300))}
+              prompts={promptLib}
+              shortcuts={shortcuts}
+              onSavePrompt={({ title, body, tags }) => setPromptLib((lib) => {
+                const now = Date.now()
+                const base = lib || { version: 1 as const, groups: [], prompts: [], updatedAt: now }
+                return { ...base, updatedAt: now, prompts: [{ id: `p-${now}-term`, title, body, groupId: null, order: -now, kind: 'command' as const, tags: tags || [], useCount: 0, source: { kind: 'manual' as const, ref: 'terminal' }, createdAt: now, updatedAt: now }, ...base.prompts] }
+              })}
+              onTodoAdd={(text) => todoBulkAdd(text.split(/\r?\n/).map((line) => line.replace(/^\s*[-*+]\s*/, '').trim()).filter(Boolean).slice(0, 20).map((item) => ({ text: item.slice(0, 200) })))}
+              onChainReq={(text) => { setRevealed(true); setTab('loop'); setSuperStudioNav('rules'); setSuperStudioAi(true); setSuperStudioReq(text); setSuperStudioOpen(true) }}
+              onShotImage={(dataUrl) => { setRevealed(true); setShotStudioMode('image'); setShotStudio(dataUrl) }}
+              repoPaths={repos.map((r) => r.path)}
+              onGitPulse={handleTerminalGitPulse}
+              onLocateInRepos={handleLocateInRepos}
+            />}
             {tab === 'loop' && (
               <SuperTab
                 snap={superSnap}
@@ -3453,6 +3603,7 @@ export function App(): React.JSX.Element {
         <SuperConfigStudio
           initialNav={superStudioNav}
           initialAiOpen={superStudioAi}
+          initialRequirement={superStudioReq}
           initialChain={studioSeed}
           demo={!!superSnap?.providers.some(p => p.url === 'demo://agent-autoloop')}
           llmReady={llmReady}
@@ -3462,8 +3613,9 @@ export function App(): React.JSX.Element {
           onProfileSave={side => setSuperCfg(v => ({ ...v, verifyConfigs: side.verifyConfigs ?? {}, ruleSettings: side.ruleSettings ?? {},
             trust: Object.fromEntries(Object.keys(side.trust || {}).map(name => [name, 'suggest' as const])),
             budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped } }))}
-          onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioOpen(false) }}
+          onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioReq(undefined); setSuperStudioOpen(false) }}
           onSaved={() => { island.superSnapshot().then(setSuperSnap).catch(() => {}) }}
+          onOpenTerminalRun={(title, text) => { setRevealed(true); goTab('term'); openTerminalRunView(title, text) }}
         />
       )}
       <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />

@@ -42,6 +42,8 @@ interface SuperConfigStudioProps {
   initialNav?: StudioNav
   /** 打开时直达 AI 编排面板（全岛入口：命令面板「AI 编排：说出需求…」） */
   initialAiOpen?: boolean
+  /** 打开时预填的需求文本（终端「转 AI 编排」把失败现场灌进来） */
+  initialRequirement?: string
   initialChain?: ChainSeed
   profileSide: ProfileSide
   onProfileSave: (side: ProfileSide) => void
@@ -50,6 +52,8 @@ interface SuperConfigStudioProps {
   /** 问答模型是否就绪（AI 编排面板的入口闸；App 传入） */
   llmReady: boolean
   liveSchedules: { name: string; every: string | null; next: number | null }[]
+  /** R8-6 结论卡「在终端查看」：App 切到终端分区并以只读视图呈现该轮次输出摘要 */
+  onOpenTerminalRun?: (title: string, text: string) => void
 }
 
 const NAV: { key: StudioNav; label: string; icon: typeof Ico.plan; desc: string }[] = [
@@ -133,7 +137,7 @@ function TagInput({ values, onChange, placeholder }: { values: string[]; onChang
   )
 }
 
-export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen, initialChain, profileSide, onProfileSave, recentCwds, demo, llmReady, liveSchedules }: SuperConfigStudioProps): React.JSX.Element {
+export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen, initialRequirement, initialChain, profileSide, onProfileSave, recentCwds, demo, llmReady, liveSchedules, onOpenTerminalRun }: SuperConfigStudioProps): React.JSX.Element {
   const [nav, setNav] = useState<StudioNav>(initialNav || 'rules')
   const [draft, setDraft] = useState<AutoloopRules | null>(null)
   const [path, setPath] = useState('')
@@ -346,12 +350,14 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
         packTemplates={packInfos}
         llmReady={llmReady}
         demo={demo}
+        initialRequirement={initialRequirement}
         onClose={() => { setAiOpen(false); aiPendingRule.current = null; aiNotify.current = null }}
         onSaved={handleAiSaved}
         openChain={(seed, aiRuleName) => { aiPendingRule.current = aiRuleName || null; setChain({ seed }) }}
         chainGate={aiChainGate}
         saveReplace={saveAiReplace}
         bindNotify={cb => { aiNotify.current = cb }}
+        onOpenTerminalRun={onOpenTerminalRun}
       />
     </div>
   ) : null

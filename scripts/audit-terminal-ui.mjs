@@ -133,8 +133,9 @@ try {
 
   assert.equal(await evaluate(`(() => { const button=[...document.querySelectorAll('[title]')].find((item)=>item.title?.includes('命令工具、历史与收藏'));button?.click();return Boolean(button) })()`), true)
   await sleep(250)
-  for (const view of ['命令', '历史', '收藏', '工作区', '项目任务', '输出摘要', 'AI', '恢复与隐私']) {
-    assert.equal(await clickText(view), true, `工具抽屉应包含 ${view}`)
+  for (const view of ['命令', '历史', '收藏', '工作区', '项目任务', '输出摘要', 'AI', '设置']) { // R5：恢复与隐私视图归一为「设置」（含外观段）
+    // 「设置」在主分区导航里有同名 tab（DOM 更靠前）：必须限定在终端工具浮层内点击
+    assert.equal(await evaluate(`(() => { const panel=[...document.querySelectorAll('[data-solid]')].reverse().find((s)=>s.querySelector('[title="关闭面板"]') && (s.textContent.includes('PowerShell 工具') || s.querySelector('[data-appearance-section]')) && !s.querySelector('[data-main-tab]')); const el = panel && [...panel.querySelectorAll('button')].find((item) => item.textContent?.trim().startsWith(${JSON.stringify(view)})); el?.click(); return Boolean(el) })()`), true, `工具抽屉应包含 ${view}`)
     await sleep(80)
   }
   // 历史批量管理：按会话分组 → 多选 → 二次确认删除（不得误点即删，也不关闭会话）

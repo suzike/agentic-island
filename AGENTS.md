@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## 仓库现状（先读这一段）
 
-这**已经不是设计交付包**，而是一个功能完整、可打包安装的 Windows 桌面应用 **Agentic-Island（灵动岛）**：常驻屏幕顶部的 AI 编码 Agent 监控/审批/协作面板 + 个人工作台。技术栈 **Electron 39 + React 19 + TypeScript**（electron-vite 构建，Vite 锁在 5.x）。已产出 NSIS 安装包（`dist/Agentic-Island-Setup-*.exe`）。
+这**已经不是设计交付包**，而是一个功能完整、可打包安装的 Windows 桌面应用 **Agentic-Island（灵动岛）**：常驻屏幕顶部的 AI 编码 Agent 监控/审批/协作面板 + 个人工作台。技术栈 **Electron 44 + React 19 + TypeScript**（electron-vite 构建，Vite 锁在 5.x）。已产出 NSIS 安装包（`dist/Agentic-Island-Setup-*.exe`）。
 
 历史设计交付包不属于当前运行时源码；当前行为以 `src/`、`scripts/`、`docs/` 和自动化测试为准。
 
@@ -13,7 +13,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ```bash
 npm run dev          # 开发运行（app ready 会自动安装全局 hooks；AIISLAND_SKIP_HOOKS=1 可跳过）
 npm run typecheck    # 两套 tsconfig（node=main/preload+shared, web=renderer+shared）
-npm test             # 顺序执行 53 个离线 test-*.ts（排除真实 Claude 登录探针）
+npm test             # 顺序执行 93 个离线 test-*.ts（排除真实 Claude 登录探针）
 npm run build        # electron-vite 三端构建
 npm run package      # NSIS 安装包（原生模块经 asarUnpack **/*.node）
 npm run verify:package # 隔离启动 unpacked、静默安装/启动/卸载 NSIS

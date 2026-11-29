@@ -21,8 +21,10 @@ export function Button(props: {
   style?: React.CSSProperties
   /** 小号（默认中号） */
   sm?: boolean
+  /** 无障碍名（aria-label；R9 补全，缺省用可见文本） */
+  ariaLabel?: string
 }) {
-  const { variant = 'ghost', icon: Icon, children, onClick, disabled, title, style, sm } = props
+  const { variant = 'ghost', icon: Icon, children, onClick, disabled, title, style, sm, ariaLabel } = props
   const bg: Record<ButtonVariant, string> = {
     primary: gradient.primary(),
     tinted: semBg(accent(), 0.16),
@@ -43,6 +45,7 @@ export function Button(props: {
       {...(disabled ? {} : pressable)}
       className={variant === 'primary' && !disabled ? 'ui-shine' : undefined}
       title={title}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={onClick}
       style={{
@@ -82,12 +85,15 @@ export function IconButton(props: {
   active?: boolean
   disabled?: boolean
   style?: React.CSSProperties
+  /** 无障碍名（aria-label；R9 补全，缺省读 title） */
+  ariaLabel?: string
 }) {
-  const { icon: Icon, onClick, title, size = 26, color, active, disabled, style } = props
+  const { icon: Icon, onClick, title, size = 26, color, active, disabled, style, ariaLabel } = props
   return (
     <motion.button
       {...(disabled ? {} : pressable)}
       title={title}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={onClick}
       style={{
@@ -228,8 +234,10 @@ export function Input(props: {
   icon?: LucideIcon
   style?: React.CSSProperties
   autoFocus?: boolean
+  /** 无障碍名（aria-label；R9 补全，缺省读 placeholder） */
+  ariaLabel?: string
 }) {
-  const { value, onChange, type = 'text', placeholder, onKeyDown, icon: Icon, style, autoFocus } = props
+  const { value, onChange, type = 'text', placeholder, onKeyDown, icon: Icon, style, autoFocus, ariaLabel } = props
   return (
     <div
       style={{
@@ -251,6 +259,7 @@ export function Input(props: {
         type={type}
         value={value}
         autoFocus={autoFocus}
+        aria-label={ariaLabel}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
@@ -479,8 +488,10 @@ export function Slider(props: {
   value: number
   onChange: (v: number) => void
   style?: React.CSSProperties
+  /** 控件用途（aria-label；R9 无障碍补全） */
+  label?: string
 }) {
-  const { min, max, step = 1, value, onChange, style } = props
+  const { min, max, step = 1, value, onChange, style, label } = props
   const pct = ((value - min) / (max - min)) * 100
   return (
     <input
@@ -489,6 +500,7 @@ export function Slider(props: {
       max={max}
       step={step}
       value={value}
+      aria-label={label}
       onChange={(e) => onChange(Number(e.target.value))}
       className="ui-slider"
       style={{

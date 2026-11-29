@@ -57,7 +57,7 @@ export function normalizePrompt(p: Partial<Prompt>, index: number, now = Date.no
     body: str(p.body, LIMITS.bodyLen),
     groupId: typeof p.groupId === "string" ? p.groupId : null,
     order: finite(p.order, index, -1e9, 1e9),
-    kind: p.kind === 'method' || p.kind === 'automation' ? p.kind : 'snippet',
+    kind: p.kind === 'method' || p.kind === 'automation' || p.kind === 'command' ? p.kind : 'snippet',
     layer: p.layer === 'strategy' || p.layer === 'tactic' ? p.layer : undefined,
     tags: Array.isArray(p.tags) ? p.tags.filter((t) => typeof t === 'string' && !!t.trim()).slice(0, LIMITS.tags).map((t) => t.trim().slice(0, LIMITS.tagLen)) : [],
     color: typeof p.color === 'string' && COLORS.has(p.color) ? p.color : undefined,

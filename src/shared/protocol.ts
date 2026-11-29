@@ -673,6 +673,71 @@ export interface TerminalWorkspaceSettings {
   redactOutput: boolean
   retentionDays: number
   maxSnapshotChars: number
+  /** R5 新会话默认 Shell（默认 Profile 选择器；WSL 未检出时 UI 隐藏该档） */
+  defaultProfile: TerminalShellProfile
+  /** R5 新会话默认启动目录（空=沿用主目录；设置面板校验存在性） */
+  defaultCwd?: string
+  /** R6 空闲挂起：会话空闲 N 分钟自动挂起 PTY（0=不挂起；默认 30；命令运行中的会话绝不挂起） */
+  idleSuspendMin: number
+  /** R7 用户自定义危险命令拦截表（glob 通配 * ?，大小写不敏感；命中→必须确认，与内置识别同闸） */
+  dangerPatterns?: string[]
+  /** R8 命令别名（alias→完整命令；设置面板管理，面板/快捷发送前展开） */
+  aliases?: TerminalAliasEntry[]
+  /** R8 用户自定义高亮词表（词→输出行旗标，复用 R3 错误旗标机制；颜色为语义键，缺省 accent） */
+  highlightWords?: TerminalHighlightWord[]
+  /** R8 工作区目录收藏（cwd 列表；工作区面板管理，新会话快速选） */
+  cwdFavorites?: string[]
+  /** R5 外观设置（设置面板「外观」段；全部持久化、即时生效） */
+  appearance: TerminalAppearanceSettings
+}
+
+/** R8 命令别名条目（alias 单 token 无空白，≤40 字；command ≤4000 字；上限 30 条按 alias 去重） */
+export interface TerminalAliasEntry {
+  alias: string
+  command: string
+}
+
+/** R8 高亮词条目（word ≤40 字；color 为语义键 accent/warn/danger/calm/focus，缺省 accent） */
+export interface TerminalHighlightWord {
+  word: string
+  color?: string
+}
+
+// ===== 终端外观与设置（R5）：预设/跟随主题/背景淡色/最小对比度，类型在三端共用 =====
+
+export type TerminalThemePresetId = 'island' | 'onedark' | 'dracula' | 'solarized'
+
+export type TerminalCursorStyle = 'block' | 'bar' | 'underline'
+
+/** 颜色定义（预设四套）集中在渲染层 logic/terminal.ts，可被 raw-node 测试直测 */
+export interface TerminalAppearanceSettings {
+  preset: TerminalThemePresetId
+  followIslandTheme: boolean
+  /** 背景不透明度：1 / 0.95 / 0.9 / 0.85（纯背景色 alpha，内容不受影响） */
+  bgOpacity: number
+  /** 开启时前景自动向满足 4.5:1 方向调整（纯函数计算） */
+  minContrast: boolean
+  brightBold: boolean
+  cursorBlink: boolean
+  cursorStyle: TerminalCursorStyle
+  fontFamily: string
+  /** 字号默认值（10-20；Ctrl+滚轮缩放同步写回） */
+  fontSize: number
+  /** 回滚行数：8k/16k/32k/50k */
+  scrollback: number
+  /** 选区即复制（全局开关，状态栏同名开关同源） */
+  selCopy: boolean
+  /** 折行默认（新会话 DECAWM；状态栏开关按会话切换并写回默认） */
+  wrap: boolean
+  /** 命令分块（全局开关） */
+  blocks: boolean
+}
+
+/** 每项目偏好（cwd 归一化键；LRU 上限 50） */
+export interface TerminalProjectPrefEntry {
+  key: string
+  pref: { preset?: TerminalThemePresetId; fontSize?: number }
+  ts: number
 }
 
 export interface TerminalWorkspaceState {
@@ -685,11 +750,14 @@ export interface TerminalWorkspaceState {
   groups: TerminalWorkspaceGroup[]
   envProfiles: TerminalEnvironmentProfile[]
   settings: TerminalWorkspaceSettings
+  /** R5：每项目外观偏好（LRU） */
+  projectPrefs: TerminalProjectPrefEntry[]
   updatedAt: number
 }
 
 // ===== 提示词资产层（Prompt Asset Layer：全岛提示词的统一注册表）=====
-// 工作台是资产层总面；kind 区分资产类型：snippet=人工收藏、method=问答方法目录数据化、automation=循环规则引用。
+// 工作台是资产层总面；kind 区分资产类型：snippet=人工收藏、method=问答方法目录数据化、automation=循环规则引用、
+// command=终端命令类（R4：终端「存为提示词」产出，可被终端快捷面板直发 PTY，正文支持 {{var}} 填槽）。
 // 条目正文来自外部粘贴/AI 生成，属不可信输入——渲染只走 Markdown 白名单；变量引用经 {{name}} 纯文本替换。
 
 /** 提示词条目：统一 id/引用/版本/变量/标签/效果机制 */
@@ -699,7 +767,7 @@ export interface Prompt {
   body: string
   groupId: string | null
   order: number
-  kind: 'snippet' | 'method' | 'automation'
+  kind: 'snippet' | 'method' | 'automation' | 'command'
   layer?: 'strategy' | 'tactic'
   tags: string[]
   color?: string
@@ -1599,6 +1667,10 @@ export interface IslandBridgeApi {
   shortcutShell: (cmd: string, cwd?: string) => Promise<{ ok: boolean; output?: string; error?: string }>
   /** 快捷指令：万能打开（http→浏览器；路径→资源管理器/默认程序） */
   shortcutOpen: (target: string) => Promise<{ ok: boolean; error?: string }>
+  /** 终端 Ctrl+点击路径：存在→目录开目录/文件开所在目录；不存在→ok:false（调用方静默） */
+  terminalOpenPath: (target: string) => Promise<{ ok: boolean; kind?: 'dir' | 'file'; error?: string }>
+  /** R8 目录快速预览（只读列表；上限 200 条，目录在前） */
+  terminalListDir: (path: string) => Promise<{ ok: boolean; path?: string; entries?: Array<{ name: string; dir: boolean }>; error?: string }>
   /** 剪贴板文本读/写（主进程 clipboard，无焦点也可用） */
   clipReadText: () => Promise<string>
   clipWriteText: (t: string) => void
@@ -1723,10 +1795,20 @@ export interface IslandBridgeApi {
   mediaKey: (cmd: string) => void
   /** 内嵌真 PTY 终端（ConPTY PowerShell，多标签）：与本地终端同源，TUI/交互式 CLI 原生支持 */
   ptyEnsure: (id: string, cols: number, rows: number, cwd?: string, profile?: TerminalShellProfile, env?: Record<string, string>) => Promise<boolean>
+  /** R5 默认 Profile 选择器：本机 Shell 可用性探测（pwsh/WSL 未装时 UI 隐藏对应档） */
+  terminalEnvDetect: () => Promise<{ powershell: boolean; pwsh: boolean; cmd: boolean; wsl: boolean }>
   ptyInput: (id: string, data: string) => void
   ptyResize: (id: string, cols: number, rows: number) => void
   ptyKill: (id: string) => void
+  /** R6 空闲挂起：结束 PTY 进程释放资源，但保留尺寸/profile/cwd/env 元数据（下次输入按原配置自动重启）；返回挂起前是否存活 */
+  ptySuspend: (id: string) => Promise<boolean>
   onPtyData: (cb: (id: string, data: string) => void) => () => void
+  /** R7 断连韧性：会话输入触发自动重启且重启失败（模块缺失/Shell 不存在）时通知，UI 显示重连指引 */
+  onPtyLost: (cb: (id: string) => void) => () => void
+  /** R6 基准探针：进程内存与 PTY 会话数（仅审计实例返回真实数据，正常运行 ok:false） */
+  debugProcessStats: () => Promise<{ ok: boolean; audit: boolean; rss: number; heapUsed: number; ptySessions: number; ptyAliveIds: string[] }>
+  /** R7 断连韧性审计开口：开关「PTY spawn 必失败」模拟重启失败（仅审计实例生效，正常运行恒 false） */
+  debugPtyFailSpawn: (on: boolean) => Promise<boolean>
   /** 加密持久化的终端开发现场（标签、目录、历史、可选输出快照）。 */
   loadTerminalWorkspace: () => Promise<TerminalWorkspaceState>
   saveTerminalWorkspace: (state: TerminalWorkspaceState) => void

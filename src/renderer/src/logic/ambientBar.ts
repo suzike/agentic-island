@@ -6,8 +6,11 @@ export interface AmbientStatus {
   detail: string
   count: number
   urgent: boolean
-  target: 'agents' | 'todos' | 'loop' | null
+  target: 'agents' | 'todos' | 'loop' | 'term' | null
 }
+
+/** R8 终端池状态（终端分区模块只读快照：会话数 / 运行中命令 / 挂起 / 断连） */
+export interface AmbientTerminals { sessions: number; running: number; suspended: number; lost: number }
 
 export interface AmbientStatusInput {
   pending: number
@@ -18,6 +21,8 @@ export interface AmbientStatusInput {
   /** WP-4 冻结中（迷你条显示「已冻结」，urgent=false） */
   frozen?: boolean
   runningAgents: number
+  /** R8 终端池：有会话时参与「运行中/断连」状态推导（在 Agent 之后、idle 之前） */
+  terminals?: AmbientTerminals
   project?: string
   focusLabel?: string
   dnd?: boolean
@@ -106,6 +111,28 @@ export function deriveAmbientStatus(input: AmbientStatusInput): AmbientStatus {
       count: input.runningAgents,
       urgent: false,
       target: 'agents'
+    }
+  }
+  // R8 终端池：断连优先于「执行中」（需要人介入）；运行中命令是真实工作，压过纯空闲
+  const terminals = input.terminals
+  if (terminals && terminals.lost > 0) {
+    return {
+      kind: 'quiet',
+      label: '终端断连',
+      detail: `${terminals.lost} 个会话 PTY 断开 · 可在终端分区重连`,
+      count: terminals.lost,
+      urgent: false,
+      target: 'term'
+    }
+  }
+  if (terminals && terminals.running > 0) {
+    return {
+      kind: 'running',
+      label: '终端执行中',
+      detail: `${terminals.running} 个命令运行 · ${terminals.sessions} 会话`,
+      count: terminals.running,
+      urgent: false,
+      target: 'term'
     }
   }
   return { kind: 'idle', label: '工作台就绪', detail: '暂无待处理事项', count: 0, urgent: false, target: null }

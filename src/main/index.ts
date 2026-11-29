@@ -1,9 +1,9 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'path'
 import { pathToFileURL } from 'url'
 import ffmpegStatic from 'ffmpeg-static'
 import { AgentsStore } from './agents-store'
@@ -32,7 +32,7 @@ import { fetchCaldav } from './calendar-caldav'
 import { getMediaInfo, mediaKey } from './media'
 import { fetchRss } from './rss'
 import { netFetch, readBodyText } from './http-client'
-import { setPtySink, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll } from './term-pty'
+import { setPtySink, setPtyLostSink, setPtySpawnFailHook, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll, ptySuspend, ptyAliveCount, ptyAliveIds, createPtyDataCoalescer, detectTerminalShells } from './term-pty'
 import { createTerminalWorkspaceStore, terminalWorkspaceExportState } from './terminal-workspace-store'
 import { createPromptLibraryStore } from './prompt-library-store'
 import { inspectTerminalProject } from './terminal-project'
@@ -959,6 +959,21 @@ function createWindow(): void {
     webPreferences: appWebPreferences()
   })
   hardenWindow(win)
+  // 误收起探针（AIISLAND_COLLAPSE_PROBE=1）：主窗口 blur/focus 逐条落盘（含光标屏幕坐标与前台状态），
+  // 与渲染层 window.__collapseProbe 的时间线对齐，取证「终端跑命令期间窗口激活被抢」是否真实发生。
+  if (process.env.AIISLAND_COLLAPSE_PROBE === '1') {
+    const probeLogPath = process.env.AIISLAND_COLLAPSE_PROBE_LOG || join(tmpdir(), 'island-collapse-probe.log')
+    const markProbe = (kind: string): void => {
+      try {
+        const c = screen.getCursorScreenPoint()
+        appendFileSync(probeLogPath, `${Date.now()} ${kind} cursor=${c.x},${c.y} focused=${win?.isFocused()}\n`)
+      } catch { /* 探针日志失败不影响主流程 */ }
+    }
+    win.on('blur', () => markProbe('main-blur'))
+    win.on('focus', () => markProbe('main-focus'))
+    win.on('hide', () => markProbe('main-hide'))
+    win.on('show', () => markProbe('main-show'))
+  }
   // 首窗可交互的两个时刻标记（audit:startup 断言用；once：reload/activate 重建窗口不重复打点）
   win.once('show', () => startupMark('window-show'))
   win.webContents.once('did-finish-load', () => startupMark('did-finish-load'))
@@ -1006,7 +1021,7 @@ function createWindow(): void {
     setTopmost: setAgenticWindowsTopmost
   })
 
-  loadRenderer(win)
+  loadRenderer(win, process.env.AIISLAND_COLLAPSE_PROBE === '1' ? 'collapse-probe' : undefined)
 
   // 无边框窗口开不了 DevTools —— 把渲染进程的报错转发到启动终端，便于排查
   // 无边框窗口开不了 DevTools —— 把渲染进程的报错转发到启动终端，便于排查
@@ -1764,6 +1779,45 @@ function wireIpc(): void {
     if (!target || target.length > 4096 || hasNul(target)) return
     void openPathTarget(target)
   })
+  // 终端 Ctrl+点击路径：目录存在→开目录，文件存在→开所在目录；不存在→ok:false（调用方静默）。
+  // 审计实例 + 显式 AIISLAND_AUDIT_OPEN_PATH_LOG 时只把调用追加进日志供探针插桩断言，不真的弹资源管理器。
+  ipcMain.handle('terminal-open-path', async (_e, raw: string) => {
+    const target = normalize(String(raw || '').trim().replace(/^["']|["']$/g, ''))
+    if (!target || target.length > 4096 || hasNul(target)) return { ok: false, error: '路径无效' }
+    const auditLog = isAuditInstance() ? (process.env['AIISLAND_AUDIT_OPEN_PATH_LOG'] || '').trim() : ''
+    try {
+      const st = await stat(target)
+      const kind = st.isDirectory() ? 'dir' : 'file'
+      if (auditLog) appendFileSync(auditLog, `${JSON.stringify({ target, kind })}\n`, 'utf8')
+      else {
+        const err = await openPathTarget(kind === 'file' ? dirname(target) : target)
+        if (err) return { ok: false, error: err }
+      }
+      return { ok: true, kind }
+    } catch (e) {
+      if (auditLog) appendFileSync(auditLog, `${JSON.stringify({ target, kind: 'missing' })}\n`, 'utf8')
+      return { ok: false, error: String(e instanceof Error ? e.message : e) }
+    }
+  })
+  // R8 目录快速预览（只读列表）：块输出的目录列表行点击 → 渲染层浮层展示该目录内容。
+  // 不打开资源管理器、不执行任何内容；单层列表上限 200 条，目录在前、名称自然序。
+  ipcMain.handle('terminal-list-dir', async (_e, raw: string) => {
+    const target = normalize(String(raw || '').trim().replace(/^["']|["']$/g, ''))
+    if (!target || target.length > 4096 || hasNul(target)) return { ok: false, error: '路径无效' }
+    try {
+      const st = await stat(target)
+      if (!st.isDirectory()) return { ok: false, error: '不是目录' }
+      const dirents = await readdirP(target, { withFileTypes: true })
+      const entries = dirents
+        .map((d) => ({ name: d.name, dir: d.isDirectory() }))
+        .slice(0, 400)
+        .sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name, 'zh-CN') : a.dir ? -1 : 1))
+        .slice(0, 200)
+      return { ok: true, path: target, entries }
+    } catch (e) {
+      return { ok: false, error: String(e instanceof Error ? e.message : e) }
+    }
+  })
   ipcMain.handle('pick-directory', async (_e, initialPath?: string) => {
     try {
       const suggested = String(initialPath || '').trim()
@@ -1874,8 +1928,14 @@ function wireIpc(): void {
     }
   })
 
-  // 内嵌真 PTY 终端（ConPTY PowerShell，多标签）
-  setPtySink((id, data) => safeSend('pty-data', { id, data }))
+  // 内嵌真 PTY 终端（ConPTY PowerShell，多标签）。R6：pty-data 经 8ms 合批（前沿直发+尾批合并）——
+  // 基准实测 10 万行洪泛会拆成 ~9.6 万个 18 字节小 chunk 逐条发 IPC，合批后消息数降两个数量级
+  // （95,811 → 1,872），输出内容与顺序逐字节不变（scripts/test-terminal-r6.ts / bench 场景 A）。
+  // 窗口 8ms 而非 16ms 的原因见 term-pty.ts（回显多 chunk 不吃满窗口，输入延迟不回退）。
+  const ptyDataCoalescer = createPtyDataCoalescer({ flush: (id, data) => safeSend('pty-data', { id, data }) })
+  setPtySink((id, data) => ptyDataCoalescer.feed(id, data))
+  // R7 断连韧性：自动重启失败时通知渲染层（状态栏显示「PTY 已断开 · 点击重连」，绝不静默吞输入）
+  setPtyLostSink((id) => safeSend('pty-lost', { id }))
   ipcMain.handle('pty-ensure', (_e, id: string, cols: number, rows: number, cwd?: string, profile?: TerminalShellProfile, environment?: Record<string, string>) => {
     const env = environment && typeof environment === 'object' ? Object.fromEntries(Object.entries(environment).filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === 'string').slice(0, 40)) : undefined
     return ptyEnsure(String(id), Number(cols), Number(rows), typeof cwd === 'string' ? cwd : undefined, profile, env)
@@ -1883,6 +1943,24 @@ function wireIpc(): void {
   ipcMain.on('pty-input', (_e, id: string, data: string) => ptyInput(String(id), String(data)))
   ipcMain.on('pty-resize', (_e, id: string, cols: number, rows: number) => ptyResize(String(id), Number(cols), Number(rows)))
   ipcMain.on('pty-kill', (_e, id: string) => ptyKill(String(id)))
+  // R6 空闲挂起：杀 PTY 进程但保留尺寸/profile/cwd/env 元数据（回车重连按原配置自动重启）
+  ipcMain.handle('pty-suspend', (_e, id: string) => ptySuspend(String(id)))
+  // R6 基准探针：进程内存与 PTY 会话数。只对审计实例开放真实数据（与免弹窗导出同一门槛），
+  // 正常运行一律 ok:false——不给渲染层任何越权读取主进程状态的常规通道。
+  ipcMain.handle('debug-process-stats', () => {
+    if (!isAuditInstance()) return { ok: false, audit: false, rss: 0, heapUsed: 0, ptySessions: 0, ptyAliveIds: [] }
+    const memory = process.memoryUsage()
+    return { ok: true, audit: true, rss: memory.rss, heapUsed: memory.heapUsed, ptySessions: ptyAliveCount(), ptyAliveIds: ptyAliveIds() }
+  })
+  // R7 断连韧性审计开口：开关「PTY spawn 必失败」，供隔离探针验证「PTY 已断开 · 点击重连」链路。
+  // setPtySpawnFailHook 内部再查一次 AIISLAND_ALLOW_AUDIT_INSTANCE，正常运行恒不可开。
+  ipcMain.handle('debug-pty-fail-spawn', (_e, on: boolean) => {
+    if (!isAuditInstance()) return false
+    setPtySpawnFailHook(!!on)
+    return true
+  })
+  // R5 默认 Profile 探测：pwsh/WSL 本机可用性（UI 据此隐藏不可用档）
+  ipcMain.handle('terminal-env-detect', () => detectTerminalShells())
   ipcMain.handle('terminal-workspace-load', () => terminalWorkspace.load())
   ipcMain.on('terminal-workspace-save', (_e, state: TerminalWorkspaceState) => terminalWorkspace.save(state))
   ipcMain.handle('prompts-load', () => promptLibrary.load())

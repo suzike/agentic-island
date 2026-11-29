@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.3.1](https://img.shields.io/badge/release-v1.3.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.3.1)
+[![Release v1.4.0](https://img.shields.io/badge/release-v1.4.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.4.0)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/loop-v131.png" alt="Agentic-Island v1.3.1 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
+<img src="screenshots/loop-v140.png" alt="Agentic-Island v1.4.0 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
 
 </div>
 
@@ -34,6 +34,18 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 | **成果没有沉淀** | 执行记录、情报简报、每日复盘与知识资料成为下一轮工作的上下文 |
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
+
+## v1.4.0 新能力：终端模块 10 轮 150 项全维度增强
+
+终端是主工作交互区——本轮全程未牺牲它的区域，全部增强都做深在既有面板内。
+
+- **交互与编辑**：Ctrl+滚轮缩放、滚轮越界回弹（iOS 式）、选区即复制、右键粘贴双写根修、多行粘贴确认、智能选中、拖拽引号路径、选区问 AI；搜索全量高亮+计数+双向导航+正则开关+搜索历史；路径 Ctrl+点击、OSC 8 超链接、`?` 快捷键速查浮层。
+- **输出分块**：每条命令自动分块（状态条+pill+时间戳+错误/TODO 旗标），折叠阈值 40 行、上限 500 块；块动作条键盘可达（Tab 聚焦显示、Esc 收起、Enter/Space 切折叠）；复制输出/MD/上轮输出、清屏分离、块内搜索、导出 .txt/.md、截取输出→截图工坊、转 AI 编排、广播、冻结、存提示词。
+- **提示词库直发**：Ctrl+Shift+P 库直发面板（分组/过滤/变量填槽），存提示词双向同步；仓库→工作区分组、目录预览/收藏、复盘命令清单、审批上下文、命令面板快照、第二大脑配对、AI 命令建议、关闭→待办、迷你条快照、别名扩展、高亮词表、git 脉冲。
+- **外观与配置**：四套配色预设+跟随岛主题+背景淡色+最小对比度保障；每项目 LRU 偏好、Profile 检测、设置导出/导入、ENV 编辑器；状态栏五段精修+频率重排分组。
+- **安全护栏**：多行粘贴确认、自定义危险命令 glob 表、直接键入危险命令横幅+一键中断、BEL 响铃、PTY resize 防抖、pty-lost 断连链。
+- **可达性与打磨**：无障碍焦点环、aria 标签补全、title 统一「操作名+键位提示」、错误文案「发生了什么+怎么办」、首次使用引导卡；默认字号 12、块折叠阈值 40，性能守卫测试钉住常量。
+- **[终端分区全景](screenshots/terminal-v140.png)**：150 项增强后的终端工作区真实截图。
 
 ## v1.3.0 新能力（循环进化线与开放面）
 
@@ -80,7 +92,7 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 - **安全边界**：卡片文本按纯文本渲染（外部事件是不可信输入）、自由回答只经 HTTP JSON 体回传绝不拼命令行、密钥 DPAPI 加密、板块未启用时零轮询。
 - **协议经真机验证**：归一化字段对齐 agent-autoloop 实现（runs 编号、驼峰时间戳、usage 用量结构），离线测试与隔离真中台端到端双覆盖。
 
-完整验证：类型检查、86 个离线测试、生产构建、12 分区扫页、对比度（硬失败 0）、问答、终端（含历史分组管理端到端）、验收台、循环流水线跳转、截图工坊、真实录屏导出与安装版审批闭环全部通过。
+完整验证：类型检查、93 个离线测试、生产构建、12 分区扫页、对比度（硬失败 0）、问答、终端（含历史分组管理端到端）、验收台、循环流水线跳转、截图工坊、真实录屏导出与安装版审批闭环全部通过。
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
 
@@ -235,7 +247,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.3.1.exe
+Agentic-Island-Setup-1.4.0.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

@@ -1,16 +1,34 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
-import type { TerminalShellProfile, TerminalWorkspaceSettings, TerminalWorkspaceState } from '../shared/protocol'
+import type { TerminalAppearanceSettings, TerminalProjectPrefEntry, TerminalShellProfile, TerminalWorkspaceSettings, TerminalWorkspaceState } from '../shared/protocol'
 
 const DEFAULT_SETTINGS: TerminalWorkspaceSettings = {
   restoreMode: 'prompt',
   captureOutput: false,
   redactOutput: true,
   retentionDays: 7,
-  maxSnapshotChars: 30_000
+  maxSnapshotChars: 30_000,
+  defaultProfile: 'powershell',
+  defaultCwd: undefined,
+  idleSuspendMin: 30,
+  appearance: {
+    preset: 'island',
+    followIslandTheme: false,
+    bgOpacity: 1,
+    minContrast: false,
+    brightBold: true,
+    cursorBlink: true,
+    cursorStyle: 'bar',
+    fontFamily: "'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace",
+    fontSize: 12, // R9 调优：12.5 → 12（与岛整体排版一致）
+    scrollback: 8000,
+    selCopy: true,
+    wrap: true,
+    blocks: true
+  }
 }
 
 export function defaultTerminalWorkspace(now = Date.now()): TerminalWorkspaceState {
-  return { version: 2, sessions: [], history: [], favorites: [], startupTasks: [], groups: [], envProfiles: [], settings: { ...DEFAULT_SETTINGS }, updatedAt: now }
+  return { version: 2, sessions: [], history: [], favorites: [], startupTasks: [], groups: [], envProfiles: [], settings: { ...DEFAULT_SETTINGS, appearance: { ...DEFAULT_SETTINGS.appearance } }, projectPrefs: [], updatedAt: now }
 }
 
 export function redactTerminalText(value: string): string {
@@ -25,6 +43,126 @@ function finite(value: unknown, fallback: number, min: number, max: number): num
   return typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback
 }
 
+/** 外观档位吸附（与渲染层 logic/terminal.ts 的档位表保持一致；主进程不得 import 渲染层源码） */
+const APPEARANCE_PRESET_IDS = ['island', 'onedark', 'dracula', 'solarized'] as const
+const APPEARANCE_BG_OPACITIES = [1, 0.95, 0.9, 0.85]
+const APPEARANCE_SCROLLBACKS = [8000, 16000, 32000, 50000]
+const CURSOR_STYLES = ['block', 'bar', 'underline'] as const
+const SHELL_PROFILES = ['powershell', 'pwsh', 'cmd', 'wsl'] as const
+const DEFAULT_FONT_FAMILY = "'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace"
+
+function snapTo(value: number, allowed: number[]): number {
+  let best = allowed[0]
+  for (const item of allowed) if (Math.abs(item - value) < Math.abs(best - value)) best = item
+  return best
+}
+
+/** R7 危险命令拦截表清洗：去空白去重、单条 ≤120 字、上限 40 条（与渲染层 logic/terminal.ts 同规则；主进程不得 import 渲染层源码） */
+function normalizeDangerPatterns(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = item.trim().slice(0, 120)
+    if (!clean || seen.has(clean.toLowerCase())) continue
+    seen.add(clean.toLowerCase())
+    out.push(clean)
+    if (out.length >= 40) break
+  }
+  return out
+}
+
+/** R8 命令别名清洗：alias 单 token ≤40 字、command ≤4000 字、上限 30 条按 alias 去重（坏条目丢弃，不抛错） */
+const HL_COLOR_KEYS = ['accent', 'warn', 'danger', 'calm', 'focus'] as const
+
+function normalizeAliases(raw: unknown): Array<{ alias: string; command: string }> {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: Array<{ alias: string; command: string }> = []
+  for (const item of raw) {
+    const alias = typeof (item as { alias?: unknown })?.alias === 'string' ? (item as { alias: string }).alias.trim() : ''
+    const command = typeof (item as { command?: unknown })?.command === 'string' ? (item as { command: string }).command.trim() : ''
+    if (!alias || !command || /\s/.test(alias) || alias.length > 40 || command.length > 4000) continue
+    const key = alias.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ alias, command })
+    if (out.length >= 30) break
+  }
+  return out
+}
+
+/** R8 高亮词表清洗：词 ≤40 字、上限 20、颜色限定语义键（与渲染层 logic/terminal.ts 同规则） */
+function normalizeHighlightWords(raw: unknown): Array<{ word: string; color?: string }> {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: Array<{ word: string; color?: string }> = []
+  for (const item of raw) {
+    const word = typeof (item as { word?: unknown })?.word === 'string' ? (item as { word: string }).word.trim() : ''
+    if (!word || word.length > 40) continue
+    const key = word.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const colorRaw = (item as { color?: unknown }).color
+    const color = typeof colorRaw === 'string' && (HL_COLOR_KEYS as readonly string[]).includes(colorRaw) ? colorRaw : undefined
+    out.push({ word, ...(color ? { color } : {}) })
+    if (out.length >= 20) break
+  }
+  return out
+}
+
+/** R8 目录收藏清洗：字符串去空白截 1024，上限 20 */
+function normalizeCwdFavorites(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = item.trim().slice(0, 1024)
+    if (!clean) continue
+    out.push(clean)
+    if (out.length >= 20) break
+  }
+  return out
+}
+
+function normalizeAppearance(raw: unknown): TerminalAppearanceSettings {
+  const r = (raw || {}) as Partial<TerminalAppearanceSettings>
+  const bool = (value: unknown, fallback: boolean): boolean => (typeof value === 'boolean' ? value : fallback)
+  return {
+    preset: APPEARANCE_PRESET_IDS.includes(r.preset as typeof APPEARANCE_PRESET_IDS[number]) ? r.preset as TerminalAppearanceSettings['preset'] : 'island',
+    followIslandTheme: bool(r.followIslandTheme, false),
+    bgOpacity: typeof r.bgOpacity === 'number' && Number.isFinite(r.bgOpacity) ? snapTo(Math.max(0, Math.min(1, r.bgOpacity)), APPEARANCE_BG_OPACITIES) : 1,
+    minContrast: bool(r.minContrast, false),
+    brightBold: bool(r.brightBold, true),
+    cursorBlink: bool(r.cursorBlink, true),
+    cursorStyle: CURSOR_STYLES.includes(r.cursorStyle as typeof CURSOR_STYLES[number]) ? r.cursorStyle as TerminalAppearanceSettings['cursorStyle'] : 'bar',
+    fontFamily: typeof r.fontFamily === 'string' && r.fontFamily.trim() ? r.fontFamily.trim().slice(0, 160) : DEFAULT_FONT_FAMILY,
+    fontSize: typeof r.fontSize === 'number' && Number.isFinite(r.fontSize) ? Math.max(10, Math.min(20, Math.round(r.fontSize * 2) / 2)) : 12, // R9 调优：默认 12.5 → 12
+    scrollback: typeof r.scrollback === 'number' && Number.isFinite(r.scrollback) ? snapTo(r.scrollback, APPEARANCE_SCROLLBACKS) : 8000,
+    selCopy: bool(r.selCopy, true),
+    wrap: bool(r.wrap, true),
+    blocks: bool(r.blocks, true)
+  }
+}
+
+function normalizeProjectPrefs(raw: unknown, now: number): TerminalProjectPrefEntry[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is TerminalProjectPrefEntry => !!item && typeof item === 'object' && typeof (item as TerminalProjectPrefEntry).key === 'string' && !!(item as TerminalProjectPrefEntry).key && typeof (item as TerminalProjectPrefEntry).ts === 'number')
+    .slice(0, 50)
+    .map((entry) => ({
+      key: entry.key.slice(0, 1024),
+      pref: {
+        ...(APPEARANCE_PRESET_IDS.includes(entry.pref?.preset as typeof APPEARANCE_PRESET_IDS[number]) ? { preset: entry.pref.preset } : {}),
+        ...(typeof entry.pref?.fontSize === 'number' && Number.isFinite(entry.pref.fontSize) ? { fontSize: Math.max(10, Math.min(20, Math.round(entry.pref.fontSize * 2) / 2)) } : {})
+      },
+      ts: finite(entry.ts, now, 0, Number.MAX_SAFE_INTEGER)
+    }))
+    .filter((entry) => Object.keys(entry.pref).length > 0)
+    .slice(0, 50)
+}
+
 export function normalizeTerminalWorkspace(input: unknown, now = Date.now()): TerminalWorkspaceState {
   const base = defaultTerminalWorkspace(now)
   if (!input || typeof input !== 'object') return base
@@ -35,7 +173,15 @@ export function normalizeTerminalWorkspace(input: unknown, now = Date.now()): Te
     captureOutput: settingsRaw.captureOutput === true,
     redactOutput: settingsRaw.redactOutput !== false,
     retentionDays: finite(settingsRaw.retentionDays, 7, 1, 90),
-    maxSnapshotChars: finite(settingsRaw.maxSnapshotChars, 30_000, 2_000, 200_000)
+    maxSnapshotChars: finite(settingsRaw.maxSnapshotChars, 30_000, 2_000, 200_000),
+    defaultProfile: SHELL_PROFILES.includes(settingsRaw.defaultProfile as typeof SHELL_PROFILES[number]) ? settingsRaw.defaultProfile as TerminalShellProfile : 'powershell',
+    defaultCwd: typeof settingsRaw.defaultCwd === 'string' && settingsRaw.defaultCwd.trim() ? settingsRaw.defaultCwd.trim().slice(0, 1024) : undefined,
+    idleSuspendMin: finite(settingsRaw.idleSuspendMin, 30, 0, 120),
+    dangerPatterns: normalizeDangerPatterns(settingsRaw.dangerPatterns),
+    aliases: normalizeAliases(settingsRaw.aliases),
+    highlightWords: normalizeHighlightWords(settingsRaw.highlightWords),
+    cwdFavorites: normalizeCwdFavorites(settingsRaw.cwdFavorites),
+    appearance: normalizeAppearance(settingsRaw.appearance)
   }
   const cutoff = now - settings.retentionDays * 86_400_000
   const sessions = Array.isArray(raw.sessions) ? raw.sessions.filter((item) => item && typeof item.id === 'string' && typeof item.name === 'string').slice(0, 24).map((item) => {
@@ -100,6 +246,7 @@ export function normalizeTerminalWorkspace(input: unknown, now = Date.now()): Te
       createdAt: finite(item.createdAt, now, 0, Number.MAX_SAFE_INTEGER)
     })) : [],
     settings,
+    projectPrefs: normalizeProjectPrefs(raw.projectPrefs, now),
     updatedAt: finite(raw.updatedAt, now, 0, Number.MAX_SAFE_INTEGER)
   }
 }

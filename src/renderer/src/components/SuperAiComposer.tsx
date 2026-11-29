@@ -202,6 +202,8 @@ export interface SuperAiComposerProps {
   packTemplates: PackTemplateInfo[]
   llmReady: boolean
   demo?: boolean
+  /** 全岛入口预填需求（终端「转 AI 编排」等）：初始 requirement，用户仍可改写后再编排 */
+  initialRequirement?: string
   onClose: () => void
   /** AI 流保存成功（向导保存命中候选 / 修订原位替换）后面板调用；Studio 据此刷新草稿与外层快照 */
   onSaved: (rules: AutoloopRules) => void
@@ -213,6 +215,8 @@ export interface SuperAiComposerProps {
   saveReplace: (doc: ChainDoc, replaceRule: string) => Promise<AiReplaceResult>
   /** Studio 注册回调：向导保存命中 AI 候选时通知面板（触发自动试跑 / 已保存态） */
   bindNotify?: (notify: (rules: AutoloopRules, ruleName: string) => void) => void
+  /** R8-6 结论卡「在终端查看」：把该轮次输出摘要送进终端分区的只读视图（App 切分区；不执行任何内容） */
+  onOpenTerminalRun?: (title: string, text: string) => void
 }
 
 type PanelState = 'input' | 'planning' | 'clarify' | 'candidate' | 'await' | 'watch' | 'done'
@@ -287,10 +291,10 @@ const outcomeLabel = (h?: SuperHistoryItem, timeout?: boolean, savedOnly?: boole
   return { icon: '⚠️', title: '已取消', tone: 'warn' }
 }
 
-export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, onClose, onSaved, openChain, chainGate, saveReplace, bindNotify }: SuperAiComposerProps): React.JSX.Element {
+export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, initialRequirement, onClose, onSaved, openChain, chainGate, saveReplace, bindNotify, onOpenTerminalRun }: SuperAiComposerProps): React.JSX.Element {
   const [panel, setPanel] = useState<PanelState>('input')
   const [reviseRule, setReviseRule] = useState<string | null>(null)
-  const [requirement, setRequirement] = useState('')
+  const [requirement, setRequirement] = useState(initialRequirement || '')
   const [problem, setProblem] = useState('')
   const [status, setStatus] = useState('')
   const [error, setErrorState] = useState('')
@@ -1280,6 +1284,25 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, o
                         <span style={metaPill}>耗时 ≈{Math.max(1, Math.round((result.item.finishedAt - runStartRef.current) / 1000))}s</span>
                       )}
                       {result.item.finishedAt && <span style={metaPill}>结束 {new Date(result.item.finishedAt).toLocaleString('zh-CN')}</span>}
+                    </div>
+                  )}
+                  {result && onOpenTerminalRun && (
+                    <div style={row}>
+                      <Button sm icon={Ico.term} title="在终端分区以只读视图查看这一轮的输出摘要（不执行任何内容）"
+                        onClick={() => {
+                          const lines = [
+                            `规则：${result.rule}`,
+                            `结论：${ol.title}`,
+                            result.item ? `tokens：${result.item.tokens == null ? '未上报' : result.item.tokens.toLocaleString('zh-CN')}${result.item.costUsd != null ? ` · cost $${result.item.costUsd.toFixed(4)}` : ''}` : '',
+                            result.runError ? `失败：${result.runError}` : (result.item?.summary ? `摘要：${result.item.summary}` : ''),
+                            ...(evidence?.data?.commands || []).map((c) => `验证：${c.command} → exit ${c.exitCode}${c.outputTail ? ` · ${trunc(c.outputTail, 120)}` : ''}`),
+                            result.warn ? `提示：${result.warn}` : '',
+                            result.tip ? `建议：${result.tip}` : ''
+                          ].filter(Boolean)
+                          onOpenTerminalRun(`AI 编排试跑 · ${result.rule}`, lines.join('\n'))
+                        }}
+                      >在终端查看</Button>
+                      <span style={text.faint()}>输出摘要以终端只读视图呈现，不执行任何内容</span>
                     </div>
                   )}
                   {result.runError ? (

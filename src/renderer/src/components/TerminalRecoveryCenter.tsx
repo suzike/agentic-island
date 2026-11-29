@@ -70,6 +70,10 @@ export function TerminalRecoveryCenter(props: {
         <span style={{ ...text.dim(), color: ink(2) }}>以后自动恢复标签和目录</span>
         <Switch on={state.settings.restoreMode === 'auto'} onChange={props.onAutoRestore} />
         <span style={{ flex: 1 }} />
+        {/* R8 恢复精修：部分恢复边界明示——未勾选的会话不会被恢复（覆盖式，不留残影） */}
+        {props.selectedSessions.length > 0 && props.selectedSessions.length < state.sessions.length && (
+          <span data-recovery-partial style={{ ...text.faint(), fontSize: 9.5 }}>部分恢复：未勾选的 {state.sessions.length - props.selectedSessions.length} 个会话不会恢复</span>
+        )}
         <Button onClick={props.onFresh}>新建空白现场</Button>
         <Button variant="primary" icon={RotateCcw} onClick={props.onRestore} disabled={props.selectedSessions.length === 0}>恢复所选</Button>
       </div>
