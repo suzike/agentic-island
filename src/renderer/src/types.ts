@@ -338,6 +338,8 @@ export interface BarConfig {
   aiRefresh?: boolean
   /** 条体外观；旧数据缺失时回退 glass */
   appearance?: 'glass' | 'solid' | 'minimal'
+  /** 密度（spec §3.12 三套皮肤）：compact 紧凑（默认）/ cozy 舒适（+2px 高+大字）/ minimal 极简（只有主位无辅钮） */
+  density?: 'compact' | 'cozy' | 'minimal'
   /** 动效强度；系统“减少动态效果”仍拥有最高优先级 */
   motion?: 'calm' | 'balanced' | 'lively'
   /** 内容自动轮播间隔（秒，6–30） */

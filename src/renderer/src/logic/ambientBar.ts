@@ -1,4 +1,9 @@
-export type AmbientStatusKind = 'approval' | 'waiting' | 'due' | 'focus' | 'quiet' | 'running' | 'idle'
+export type AmbientStatusKind =
+  | 'approval' | 'waiting' | 'due' | 'loop' | 'meeting' | 'warning'
+  | 'focus' | 'quiet' | 'running' | 'loopwork' | 'next' | 'idle' | 'rest'
+
+/** 迷你条槽位可直达的分区（P4 每槽挂 target，消灭死文本） */
+export type AmbientTarget = 'agents' | 'todos' | 'loop' | 'term' | 'news' | 'notes' | 'prompts' | 'review' | 'repos' | null
 
 export interface AmbientStatus {
   kind: AmbientStatusKind
@@ -6,7 +11,23 @@ export interface AmbientStatus {
   detail: string
   count: number
   urgent: boolean
-  target: 'agents' | 'todos' | 'loop' | 'term' | null
+  target: AmbientTarget
+  /** 引擎栈级 0–4（P0 必知…P4 轮播兜底）；旧 deriveAmbientStatus 不输出，消费点须容缺省 */
+  level?: 0 | 1 | 2 | 3 | 4
+  /** 情境静态化（勿扰/深夜/外部让位）：无 ping、无插播、无响铃 */
+  calm?: boolean
+  /** 收纳态（空闲 30 分钟或手动收纳）：导航与进度轨淡出，最低功耗形态 */
+  stow?: boolean
+  /** P3 下一步待办的 id（点击直达待办分区并定位该项） */
+  todoId?: number
+  /** P2 倒计时基准（ms；本地 1Hz ref 渲染，不走 setState/数据通道） */
+  remainMs?: number
+  /** P1 运行耗时（分钟；随既有 5s 终端 tick 走字） */
+  elapsedMin?: number
+  /** 插播语义：仅 P0 新事件 peak-eligible；P1 静默更新永不插播；calm 强制降为 ping */
+  motion?: 'none' | 'ping' | 'peak'
+  /** 「稍后提醒」生效期的到期时刻（引擎输出；到期前 suppress 插播，到期后恢复 peak 资格） */
+  remindAt?: number
 }
 
 /** R8 终端池状态（终端分区模块只读快照：会话数 / 运行中命令 / 挂起 / 断连） */
@@ -28,30 +49,15 @@ export interface AmbientStatusInput {
   dnd?: boolean
 }
 
-/** 将多个实时信号压成迷你条唯一的主状态，优先级与主面板提醒策略保持一致。 */
+/**
+ * 将多个实时信号压成迷你条唯一的主状态，优先级与主面板提醒策略保持一致。
+ * 排序必修（2026-11-29）：approval/waiting/dueTodos 等 P0 必知信号 **必须先于** focus/dnd——
+ * 番茄运行或会议勿扰曾把「待裁决审批」压在下面（专注让位必知，spec §2.3）。
+ * 勿扰不再掩盖 P0：DnD 只在无必知事件时才占用状态舱（spec §4.2「P0 保留但静态化」）。
+ */
 export function deriveAmbientStatus(input: AmbientStatusInput): AmbientStatus {
   const attention = input.pending + input.waiting + input.dueTodos
 
-  if (input.focusLabel) {
-    return {
-      kind: 'focus',
-      label: '专注中',
-      detail: attention ? `${input.focusLabel} · ${attention} 项暂存` : input.focusLabel,
-      count: attention,
-      urgent: false,
-      target: null
-    }
-  }
-  if (input.dnd) {
-    return {
-      kind: 'quiet',
-      label: '会议勿扰',
-      detail: attention ? `${attention} 项通知已静默` : '通知已静默',
-      count: attention,
-      urgent: false,
-      target: null
-    }
-  }
   if (input.pending > 0) {
     return {
       kind: 'approval',
@@ -101,6 +107,26 @@ export function deriveAmbientStatus(input: AmbientStatusInput): AmbientStatus {
       count: input.loopPending || 0,
       urgent: true,
       target: 'loop'
+    }
+  }
+  if (input.dnd) {
+    return {
+      kind: 'quiet',
+      label: '会议勿扰',
+      detail: attention ? `${attention} 项通知已静默` : '通知已静默',
+      count: attention,
+      urgent: false,
+      target: null
+    }
+  }
+  if (input.focusLabel) {
+    return {
+      kind: 'focus',
+      label: '专注中',
+      detail: input.focusLabel,
+      count: 0,
+      urgent: false,
+      target: null
     }
   }
   if (input.runningAgents > 0) {

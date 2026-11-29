@@ -41,6 +41,8 @@ export interface SettingsFlags {
   clipWatch: boolean
   /** 常驻迷你条：岛收起后保留一条小状态条（名言/动态光带轮播）；关闭则完全收回 */
   ambientBar: boolean
+  /** 迷你条智能提醒总闸（spec §3.10）：休息提醒/git 建议/合并建议/晨间简报 HUD 一键全关 */
+  ambientRemindMaster: boolean
   /** 智能勿扰：检测到麦克风/摄像头占用（≈会议中）时自动静默弹窗与提示音 */
   meetingDnd: boolean
   /** 桌面挂件：独立小窗常驻桌面角，速览番茄/待办/Agent/媒体 */
@@ -179,6 +181,7 @@ const GENERAL: { key: keyof SettingsFlags; label: string; desc: string }[] = [
   { key: 'silentBg', label: '空闲时完全静默', desc: '无待办时隐藏胶囊' },
   { key: 'clipWatch', label: '剪贴板助手', desc: '记录剪贴板历史（仅内存不落盘），问答区 📋 面板可一键翻译/解释/清洗' },
   { key: 'ambientBar', label: '常驻迷你条', desc: '岛收起后保留实时状态舱与动态内容条；关闭则完全收回' },
+  { key: 'ambientRemindMaster', label: '迷你条智能提醒', desc: '休息提醒 / 晨间简报速报等主动提醒的总开关；关闭后迷你条只被动显示，绝不主动找你' },
   { key: 'meetingDnd', label: '智能勿扰（会议自动静默）', desc: '检测到麦克风/摄像头被占用（≈正在开会/录屏）时，自动不弹窗、不响铃；会议结束自动恢复' },
   { key: 'desktopWidget', label: '桌面挂件小窗', desc: '在桌面右下角常驻一个可拖动小窗，速览番茄钟 / 到期待办 / Agent / 正在播放；点「展开」回主岛' }
 ]

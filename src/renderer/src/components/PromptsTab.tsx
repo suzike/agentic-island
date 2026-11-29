@@ -777,12 +777,14 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
     }}>
       {(editing && draft) || sel ? (
         <>
-          {/* 头部 hero 带：该提示词颜色的 tinted band（12%，无标记回退强调色 8%）
-              —— 大标题 + meta pills 一行 + 齐整 icon 行（长尾动作仍收进 ⋯ 菜单）；圆角与卡片一致 */}
+          {/* 头部带：中性 tinted（fill(2)）+ 左缘 3px 该提示词颜色条——色彩身份一眼可辨但不再
+              大面积铺色（2026-11-29 用户反馈：色块过多、列表卡/详情各一副颜色，极不统一）。
+              与列表卡左缘色条同源，全模块色彩只留这一种身份表达。 */}
           <div style={{
             flex: 'none', marginBottom: SP.sm, padding: `${SP.sm + 2}px ${SP.sm + 4}px`,
-            borderRadius: R.lg, background: promptHero(promptMark((editing && draft ? draft : sel)?.color)),
-            border: `0.5px solid ${hairline(0.06)}`,
+            borderRadius: R.lg, background: fill(2),
+            borderLeft: `3px solid ${promptMark((editing && draft ? draft : sel)?.color) || accent(0.7, 0.4)}`,
+            borderTop: `0.5px solid ${hairline(0.06)}`, borderRight: `0.5px solid ${hairline(0.06)}`, borderBottom: `0.5px solid ${hairline(0.06)}`,
             display: 'flex', alignItems: 'flex-start', gap: 8,
           }}>
             {narrow && <IconButton icon={ChevronLeft} title="返回列表" onClick={goBackToList} size={26} style={{ flex: 'none', marginTop: 3 }} />}
@@ -1055,6 +1057,14 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
                     <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 48, background: 'linear-gradient(to bottom, transparent, rgba(0,0,0,0.18))', pointerEvents: 'none' }} />
                     <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs}px 0 0` }}>
                       <Button sm variant="tinted" onClick={() => setBodyOpen(true)}>展开全文（{sel.body.length} 字）</Button>
+                    </div>
+                  </div>
+                ) : LONG_BODY && bodyOpen ? (
+                  /* 展开态给明确的收起动作（2026-11-29 用户反馈：展开后没有折叠回去的按钮） */
+                  <div>
+                    <Markdown text={sel.body} reader />
+                    <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs}px 0 0` }}>
+                      <Button sm variant="ghost" onClick={() => setBodyOpen(false)}>收起正文</Button>
                     </div>
                   </div>
                 ) : (

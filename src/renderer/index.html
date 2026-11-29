@@ -227,11 +227,34 @@
       }
       .ambient-kind-approval,
       .ambient-kind-waiting,
-      .ambient-kind-due { --ambient-state: oklch(.82 .14 75); }
+      .ambient-kind-due,
+      .ambient-kind-loop,
+      .ambient-kind-meeting,
+      .ambient-kind-warning { --ambient-state: oklch(.82 .14 75); }
       .ambient-kind-focus { --ambient-state: oklch(.78 .12 275); }
       .ambient-kind-quiet { --ambient-state: oklch(.78 .09 150); }
-      .ambient-kind-running { --ambient-state: oklch(.78 .13 220); }
+      .ambient-kind-running,
+      .ambient-kind-loopwork { --ambient-state: oklch(.78 .13 220); }
+      .ambient-kind-next,
       .ambient-kind-idle { --ambient-state: var(--ambient-accent); }
+      /* P2 专注收缩小圆点（P0/P1 在场时共存；静态，随阶段换色） */
+      .ambient-focus-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; box-sizing: border-box; }
+      .ambient-focus-dot[data-phase="work"] { background: oklch(.78 .12 275); box-shadow: inset 0 0 0 1.5px oklch(0 0 1 / .18); }
+      .ambient-focus-dot[data-phase="break"] { background: oklch(.78 .09 150); box-shadow: inset 0 0 0 1.5px oklch(0 0 1 / .18); }
+      /* peak 插播事件卡：单行信息架构（图标+主文本+副文本+行动提示） */
+      .ambient-peak { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 0 2px; }
+      /* M3 清欠账（spec §6.2-3）：data-idle（栈级 P3/P4 且非紧急）时装饰层全部静止——悬停也不恢复装饰；
+         内容槽（P4 宠物/eq/flow/跑马灯）仍走既有 data-interacting 门控（悬停才动）。 */
+      .ambient-bar[data-idle="true"] .ambient-surface-flow,
+      .ambient-bar[data-idle="true"] .ambient-depth-grid,
+      .ambient-bar[data-idle="true"] .ambient-telemetry > span,
+      .ambient-bar[data-idle="true"] .ambient-state-rail,
+      .ambient-bar[data-idle="true"] .ambient-status-ping { animation: none; }
+      /* 勿扰/守夜/外部让位（data-calm）：即使悬停也全静态（无 ping 无动画），只留文本与计数 */
+      .ambient-bar[data-calm="true"] *,
+      .ambient-bar[data-calm="true"] *::before,
+      .ambient-bar[data-calm="true"] *::after { animation: none !important; }
+      /* 收纳态：导航与进度轨已条件卸载；装饰层静止由 data-idle 覆盖（stow 必然 level≥3） */
       .ambient-glass {
         background: linear-gradient(180deg, oklch(var(--panel-hi-l) var(--surface-c, calc(.025 * var(--css, 1))) var(--ths) / calc(var(--glass-a) * .92)), oklch(var(--panel-low-l) var(--surface-c, calc(.02 * var(--css, 1))) var(--ths) / var(--glass-a)));
         /* 窄条用高不透明度渐变模拟玻璃，不采样背面。历史 F 态测的是条已关闭，
@@ -812,6 +835,36 @@
       }
       /* 录制收起态由 body portal 独占视觉层；主应用仍运行，但不会残留在桌面上。 */
       body.recording-compact-active #root { visibility: hidden; }
+
+/* —— Stage 第二棒：peek/panel/HUD 入场（一次性 transform+opacity，符合约束 28/30） —— */
+@keyframes ambient-panel-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* —— 规格红线 §9-7：系统「减少动态效果」→ 全条动画旁路（可及性） —— */
+@media (prefers-reduced-motion: reduce) {
+  .ambient-bar *, .ambient-bar *::before, .ambient-bar *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+      /* —— Stage 完成庆祝（spec §3.3）：彩点扩散/微 pulse，一次性 transform+opacity —— */
+      @keyframes ambient-celebrate-pop {
+        0% { opacity: 1; transform: scale(1); }
+        60% { opacity: 0.9; transform: scale(2.6); }
+        100% { opacity: 0; transform: scale(4.2); }
+      }
+      @keyframes ambient-celebrate-pulse {
+        0% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.85; transform: scale(1.6); }
+        100% { opacity: 0; transform: scale(1); }
+      }
+
+      /* —— 密度皮肤（spec §3.12）：cozy 舒适档字号 —— */
+      .ambient-bar[data-density="cozy"] .ambient-copy,
+      .ambient-bar[data-density="cozy"] .ambient-status-copy strong { font-size: 13.5px; }
+      .ambient-bar[data-density="cozy"] .ambient-status-copy small { font-size: 11.5px; }
     </style>
   </head>
   <body>

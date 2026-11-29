@@ -3,7 +3,7 @@
 
 import type { TodoItem } from '../src/renderer/src/types.ts'
 import { dayStart, dueLabel, dailyDoneSeries, groupTodos, quadrantOf, todoStats, todosToMarkdown, markdownToTodos, buildExecutionPlan, executionScore, projectRollups } from '../src/renderer/src/logic/todo.ts'
-import { parseDue, parseJsonArray, parseJsonObject } from '../src/renderer/src/logic/todoAi.ts'
+import { parseDue, parseJsonArray, parseJsonObject, todoSystemPrompt } from '../src/renderer/src/logic/todoAi.ts'
 
 let failed = 0
 const ok = (cond: boolean, msg: string): void => {
@@ -69,6 +69,12 @@ ok(parseDue('今晚', now) === at(0, 20), 'parseDue 支持今晚默认 20:00')
 ok(parseDue('明天下午三点半', now) === at(1, 15, 30), 'parseDue 支持中文时段和半点')
 ok(parseDue('周五 14:00', now) === at(2, 14), 'parseDue 支持周几')
 ok(parseDue('2小时后', now) === now + 2 * 3600000, 'parseDue 支持相对时间')
+
+// 拆分铁律（2026-11-29 用户反馈：AI 把一件事拆碎）：保持原始粒度、只在明确列举多件事时才拆
+const sys = todoSystemPrompt()
+ok(sys.includes('保持用户说事的原始粒度'), 'system prompt 含「保持原始粒度」铁律')
+ok(sys.includes('绝不主动把一件事拆成步骤或多条'), 'system prompt 含「绝不主动拆」禁令')
+ok(!sys.includes('一句话包含多件事就拆成多条'), '旧的鼓励拆分句已移除')
 
 console.log(failed === 0 ? '\n✅ todo 全部通过' : `\n❌ ${failed} 项失败`)
 process.exit(failed === 0 ? 0 : 1)

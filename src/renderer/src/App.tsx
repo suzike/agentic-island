@@ -11,7 +11,8 @@ import { tagOf } from './logic/clip'
 import { CLUSTER_SYSTEM, clusterPrompt, parseClusters } from './logic/clipCluster'
 import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds } from './logic/noteAi'
 import { BUILTIN_POOLS, barRefreshPrompt, parseBarRefresh } from './logic/barContent'
-import { ambientTextWindow, buildAmbientTextDeck, clampBarRotation, deriveAmbientStatus, type AmbientTextItem } from './logic/ambientBar'
+import { ambientTextWindow, buildAmbientTextDeck, clampBarRotation, type AmbientTextItem, type AmbientTarget } from './logic/ambientBar'
+import { deriveAmbientCard, shouldRemind, type AmbientSnoozeLite } from './logic/ambientEngine'
 import { PRESET_FEEDS, DEFAULT_FEED_INTERESTS, linkId, dailyPrompt, parseDaily, processPrompt, parseProcess, titleBlocked } from './logic/rssAi'
 import { capsuleSystemPrompt, parseCapsule, type CapsuleResult } from './logic/capsuleAi'
 import { Capsule } from './components/Capsule'
@@ -34,7 +35,7 @@ import { CalcSheet } from './components/CalcSheet'
 import { LearnCenter, type RadarItem } from './components/LearnCenter'
 import { schedule, NEW_CARD, type SrsCard, type Grade } from './logic/srs'
 import { dayKey, buildFacts, hasContent, reviewPrompt, REVIEW_SYSTEM, morningPrompt, MORNING_SYSTEM, type MorningInput } from './logic/review'
-import { DEFAULT_POMO, POMO_IDLE, nextPhase, startWork, phaseLabel, remainSecs, fmtMMSS, type PomoState, type PomoConfig } from './logic/pomodoro'
+import { DEFAULT_POMO, POMO_IDLE, nextPhase, startWork, phaseLabel, phaseMinutes, remainSecs, fmtMMSS, type PomoState, type PomoConfig } from './logic/pomodoro'
 import { todoSystemPrompt, parseAiTodos } from './logic/todoAi'
 import { AgentsTab } from './components/AgentsTab'
 import { AcceptTab } from './components/AcceptTab'
@@ -249,6 +250,31 @@ export function App(): React.JSX.Element {
   notesRef.current = notes
   // 常驻迷你条自定义配置（持久化）
   const [barCfg, setBarCfg] = useState<BarConfig>(DEFAULT_BAR_CONFIG)
+  // 迷你条升级（M2/M3）：P3「换一件」排除项 / 待办定位请求 / 手动收纳（右键「收纳 30 分钟」）/ 指针活跃时间
+  const [ambientTodoExclude, setAmbientTodoExclude] = useState<number | null>(null)
+  const [ambientTodoFocus, setAmbientTodoFocus] = useState<{ id: number; n: number } | null>(null)
+  const [ambientStowUntil, setAmbientStowUntil] = useState(0)
+  // Stage 第三棒：场景模式（spec §3.5）——写码全开；会议/专注静默日程待办警示类；勿扰全静默
+  const [ambientScene, setAmbientScene] = useState<'code' | 'meeting' | 'focus' | 'dnd'>('code')
+  // 智能提醒（spec §3.10）：总闸挂 settings.ambientRemindMaster（持久化，重启不重置——验收 18 条）；各类上次提醒时刻会话内记忆
+  const [ambientLastReminders, setAmbientLastReminders] = useState<Record<string, number>>({})
+  // Stage 第二棒：P0「稍后提醒」的生效表（kind→remindAt）+ HUD 速报事件（终端 running→idle 沿生成）
+  const [ambientSnoozes, setAmbientSnoozes] = useState<Array<{ kind: string; remindAt: number }>>([])
+  const [ambientHud, setAmbientHud] = useState<{ text: string; ok: boolean; at: number; target?: AmbientTarget } | null>(null)
+  // 完成庆祝（spec §3.3 三档）：番茄自然完成=big 彩点扩散；审批通过=mid（裁决回调处触发）
+  const [ambientCelebrate, setAmbientCelebrate] = useState<{ tier: 'big' | 'mid' | 'small'; at: number } | null>(null)
+  const termAmbientPrevRef = useRef<{ running: number } | null>(null)
+  // 连续工作时长追踪（休息提醒用，spec §3.10）：空闲 ≥5 分钟=离席（清零），回来重开计——30s tick 复用既有节拍
+  const workStartRef = useRef(Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const idleMin = (Date.now() - ambientActiveRef.current) / 60000
+      if (idleMin >= 5) workStartRef.current = 0
+      else if (workStartRef.current === 0) workStartRef.current = Date.now()
+    }, 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  const ambientActiveRef = useRef(Date.now())
   // RSS 资讯（源/条目/隐藏列表持久化；AI 增强开关）
   const [feedSources, setFeedSources] = useState<FeedSource[]>(PRESET_FEEDS)
   const [feedItems, setFeedItems] = useState<FeedItem[]>([])
@@ -354,7 +380,7 @@ export function App(): React.JSX.Element {
   // 设置
   const [settings, setSettings] = useState<SettingsFlags>({
     autostart: true, multiMonitor: false, sound: true, silentBg: false, autoConnect: true, largeSize: false,
-    claudeCli: true, claudeApp: true, codexCli: true, codexApp: true, clipWatch: true, ambientBar: false, meetingDnd: false,
+    claudeCli: true, claudeApp: true, codexCli: true, codexApp: true, clipWatch: true, ambientBar: false, ambientRemindMaster: true, meetingDnd: false,
     ruleMorning: false, ruleEvening: false, rulePomoCapsule: false, ruleMeetingNote: false, desktopWidget: false
   })
   // 智能勿扰：主进程会议检测态
@@ -716,26 +742,73 @@ export function App(): React.JSX.Element {
   // WP-18：quiet 的前台审批/计划卡在队列里各占一条（每条 pending 恰好产出一项），
   // 迷你条「需要你」的 urgent 计数要把这部分扣掉，否则静默档下仍会 urgent
   const needsYouLoud = needsYouCount - (pending.length - pendingLoud.length)
-  const ambientStatus = useMemo(() => deriveAmbientStatus({
+  // ===== 迷你条情境优先级引擎（M1，spec docs/ambient-bar-upgrade-spec.md §4）=====
+  // P0 必知（审批/等待/循环待拍板/15min 日程/到期待办/警示）> P1 活动脉搏 > P2 专注 > P3 下一步待办 > P4 轮播兜底。
+  // 数据源全部复用既有（审批/needsYouLoud 事件驱动、termAmbient 5s 轮询、superSnap 推送）；纯函数每次渲染重算，
+  // 情境（勿扰/守夜/空闲收纳）随既有 5s 节拍刷新——零新增轮询。番茄/专注倒计时的走字在 AmbientBar 内 ref 直改。
+  const ambientTodos = useMemo(() => todos.filter((t) => !t.done && !t.archived), [todos])
+  useEffect(() => {
+    // 「换一件」的排除项被完成/删除后自动复位
+    if (ambientTodoExclude != null && !ambientTodos.some((t) => t.id === ambientTodoExclude)) setAmbientTodoExclude(null)
+  }, [ambientTodos, ambientTodoExclude])
+  const ambientHour = new Date().getHours()
+  const ambientStatus = deriveAmbientCard({
+    now: Date.now(),
     // WP-18：迷你条 urgent 用 loud 口径（quiet 的循环审批卡不算「等待审批」，仍计入 needsYou 统一队列）
     pending: pendingLoud.length,
+    pendingProject: pendingLoud[0]?.proj,
     waiting: waiting.length,
-    dueTodos: dueCount,
+    waitingProject: waiting[0]?.proj,
     loopPending: needsYouLoud,
     frozen: !!superSnap?.freeze?.frozen,
-    runningAgents: agents.filter((agent) => agent.status !== 'done').length,
-    // R8-10 终端池状态：有终端会话时迷你条可显示「终端执行中/断连」（Agent 之后、idle 之前）
+    meetings,
+    todos: ambientTodos,
+    todoExcludeId: ambientTodoExclude,
+    agents,
+    // R8-10 终端池状态：有终端会话时迷你条可显示「终端执行中/断连」
     terminals: termAmbient.sessions > 0 ? termAmbient : undefined,
-    project: (pendingLoud[0] || waiting[0] || agents.find((agent) => agent.status === 'running'))?.proj,
-    focusLabel: pomoWorking ? `番茄 ${pomoMMSS}` : focusActive ? focusMMSS : undefined,
-    dnd: dndActive
-  }), [pendingLoud, waiting, dueCount, needsYouCount, superSnap?.freeze, agents, termAmbient, pomoWorking, pomoMMSS, focusActive, focusMMSS, dndActive])
+    superWork: superSnap?.work,
+    superWarnings: superSnap?.warnings,
+    snoozes: ambientSnoozes,
+    restSuggest: { activeMs: workStartRef.current > 0 ? Date.now() - workStartRef.current : 0, masterOn: settings.ambientRemindMaster, lastAt: ambientLastReminders.rest },
+    pomo: pomo.phase !== 'idle' ? pomo : null,
+    focusRemainMs: focusActive ? focusUntil - Date.now() : null,
+    situation: {
+      dnd: dndActive || ambientScene === 'dnd',
+      // 守夜时段固定 23:00–07:00（设置入口见 spec §9-6，本版未加配置面）
+      night: ambientHour >= 23 || ambientHour < 7,
+      scene: ambientScene === 'code' ? undefined : ambientScene,
+      // 空闲 30 分钟收纳（Bartender 范式）：指针活跃由既有 mousemove 链路维护，随 5s 终端 tick 刷新
+      idleMinutes: (Date.now() - ambientActiveRef.current) / 60000,
+      forceStow: ambientStowUntil > Date.now()
+    }
+  })
   // R8-10 迷你条终端池快照轮询（仅迷你条启用时；5s 节拍足够，不给迷你条加常驻订阅）
   useEffect(() => {
     if (!settings.ambientBar) return
     const timer = setInterval(() => setTermAmbient(terminalAmbientSnapshot()), 5000)
     return () => clearInterval(timer)
   }, [settings.ambientBar])
+  // Stage HUD 速报（spec §3.2 双档制）：termAmbient 5s 快照的 running→idle 下沿生成「命令完成」事件
+  useEffect(() => {
+    const prev = termAmbientPrevRef.current
+    termAmbientPrevRef.current = { running: termAmbient.running }
+    if (!settings.ambientBar || prev == null) return
+    if (prev.running > 0 && termAmbient.running === 0) {
+      const last = terminalSendLogSnapshot(1)[0]
+      setAmbientHud({ text: last ? `命令完成 · ${last.command.slice(0, 40)}` : '终端命令完成', ok: true, at: Date.now() })
+    }
+  }, [termAmbient])
+  // 完成庆祝（spec §3.3）：番茄**自然完成**（endsAt 已过才结束，非手动停止）→ 大档彩点扩散
+  const pomoWasLiveRef = useRef(false)
+  useEffect(() => {
+    const live = pomo.phase !== 'idle' && (pomo.endsAt || 0) > Date.now()
+    const was = pomoWasLiveRef.current
+    pomoWasLiveRef.current = live
+    if (was && !live && settings.ambientBar && pomo.phase === 'idle') {
+      setAmbientCelebrate({ tier: 'big', at: Date.now() })
+    }
+  }, [pomo])
   // R8 已收录仓库路径的实时引用（脉冲匹配用；避免回调读到过期 repos）
   const reposListRef = useRef(repos)
   reposListRef.current = repos
@@ -755,8 +828,18 @@ export function App(): React.JSX.Element {
     if (!terminalGitPulseDue(gitPulseLastRef.current.get(key), now, 8000)) return
     gitPulseLastRef.current.set(key, now)
     const hit = matchRepoByCwd(cwd)
-    setRepoGitPulse({ path: (hit?.path || cwd).trim(), n: now })
-  }, [matchRepoByCwd])
+    const pulsePath = (hit?.path || cwd).trim()
+    setRepoGitPulse({ path: pulsePath, n: now })
+    // Stage gitStale（spec §3.10）：命令完成后该仓库有未提交改动超 1 小时 → HUD 轻提示（每天 ≤1 次，总闸管辖）
+    void island.gitStatus(pulsePath).then((s) => {
+      if (!settings.ambientBar || !s?.ok || !s.dirty || s.dirty <= 0) return
+      const staleMs = s.when ? Date.now() - Date.parse(s.when) : 0
+      if (!(staleMs > 3_600_000)) return
+      if (!shouldRemind('gitStale', ambientLastReminders.gitStale, Date.now(), settings.ambientRemindMaster)) return
+      setAmbientLastReminders((m) => ({ ...m, gitStale: Date.now() }))
+      setAmbientHud({ text: `${s.dirty} 个文件的改动还没提交 · 点击查看`, ok: false, at: Date.now(), target: 'repos' })
+    }).catch(() => {})
+  }, [matchRepoByCwd, settings.ambientBar, settings.ambientRemindMaster, ambientLastReminders])
   // 暂时收起：正在开会等场景，允许把"有待处理"的岛收回去；出现**新的**请求（签名变化）会重新弹出
   const [snoozeSig, setSnoozeSig] = useState('')
   const attentionSig = [
@@ -1602,6 +1685,8 @@ export function App(): React.JSX.Element {
     let pendingMove: MouseEvent | null = null
     const onMove = (e: MouseEvent): void => {
       lastMouseRef.current = { x: e.clientX, y: e.clientY }
+      // 迷你条收纳态的空闲计时：只写 ref（rAF 合并链路上零额外开销），由既有 5s 终端 tick 消费
+      ambientActiveRef.current = Date.now()
       pendingMove = e
       if (moveRaf) return
       moveRaf = requestAnimationFrame(() => {
@@ -1689,7 +1774,8 @@ export function App(): React.JSX.Element {
     if (!a.requestId || !a.command) return
     island.approvalSessionAllow(a.id, a.command)
     island.decide({ requestId: a.requestId, decision: 'allow' })
-  }, [])
+    if (settings.ambientBar) setAmbientCelebrate({ tier: 'mid', at: Date.now() })
+  }, [settings.ambientBar])
   const decide = useCallback((a: AgentVM, d: 'allow' | 'deny'): void => {
     if (!a.requestId) return
     const risk = riskOf(a.command)
@@ -1700,7 +1786,9 @@ export function App(): React.JSX.Element {
     }
     setArmed((m) => { const n = { ...m }; delete n[a.requestId!]; return n })
     island.decide({ requestId: a.requestId, decision: d })
-  }, [armed])
+    // 完成庆祝中档（spec §3.3）：审批通过=勾分段（迷你条启用时）
+    if (settings.ambientBar && d === 'allow') setAmbientCelebrate({ tier: 'mid', at: Date.now() })
+  }, [armed, settings.ambientBar])
 
   // ===== 聊天 =====
   const getComposer = useCallback((key: string): Composer => composers[key] || emptyComposer(), [composers])
@@ -2806,6 +2894,8 @@ export function App(): React.JSX.Element {
     copyTimer.current = setTimeout(() => setCopiedId(null), 1800)
   }
   const toggleFocus = (): void => setFocusUntil((f) => (f > 0 && Date.now() < f ? 0 : Date.now() + 25 * 60 * 1000))
+  // 休息番茄（spec §3.10 完全态联动）：休息提醒点击 → 直接开 5 分钟休息番茄（复用专注系统，P2 专注环接管）
+  const startRestBreak = useCallback((): void => setFocusUntil(Date.now() + 5 * 60 * 1000), [])
 
   // 拖拽投喂到问答
   const onDrop = (e: React.DragEvent): void => {
@@ -2837,6 +2927,8 @@ export function App(): React.JSX.Element {
     if (morningFiredRef.current === k) return
     morningFiredRef.current = k
     genReview(`m:${k}`, MORNING_SYSTEM, morningPrompt(morningInput), false)
+    // Stage 联动（spec §3.8 晨间简报）：作战地图生成后迷你条 HUD 速报一条，点击直达复盘页
+    if (settings.ambientBar) setAmbientHud({ text: '今日作战地图已生成 · 点击查看', ok: true, at: Date.now(), target: 'review' })
   }, [revealed, settings.ruleMorning, morningInput, genReview])
 
   // 规则②：每天 20:00 后 → 自动生成今日复盘草稿（有素材才生成）
@@ -3010,9 +3102,41 @@ export function App(): React.JSX.Element {
           width={barCfg.width || 340}
           status={ambientStatus}
           brief={ambientBrief}
+          pomo={pomo.phase !== 'idle' ? pomo : null}
+          pomoTotalMs={pomo.phase !== 'idle' ? phaseMinutes(pomo.phase, pomoCfg) * 60000 : 0}
+          onCapture={() => { setRevealed(true); setCapsuleOpen(true) }}
+          panel={{
+            termRecent: terminalSendLogSnapshot(24).slice(0, 4).map((e) => ({ command: e.command, ok: true, at: e.ts })),
+            termRunning: termAmbient.running > 0,
+            meetings: meetings.filter((m) => (m as unknown as { at?: number }).at ? (m as unknown as { at: number }).at > Date.now() - 3600_000 : true).slice(0, 5).map((m) => ({ title: m.title, at: (m as unknown as { at?: number }).at || Date.now() })),
+            todosToday: ambientTodos.slice(0, 6).map((t) => ({ id: t.id, title: t.text, done: false })),
+            todosDone: todos.filter((t) => t.done).length,
+            loop: superSnap ? { rules: Array.isArray(superSnap.rules) ? superSnap.rules.length : 0, todayRuns: Number((superSnap as unknown as { totals?: { todayRuns?: number } }).totals?.todayRuns ?? 0), pending: Number(needsYouLoud ?? 0) } : undefined
+          }}
+          onToggleTodo={(id) => setTodos((list) => list.map((t) => (t.id === id ? { ...t, done: true, completedAt: Date.now() } : t)))}
+          hud={ambientHud}
+          onSnooze={(kind) => setAmbientSnoozes((list) => [...list.filter((s) => s.kind !== kind), { kind, remindAt: Date.now() + 15 * 60_000 }])}
+          scene={ambientScene}
+          celebrate={ambientCelebrate}
+          onRestBreak={() => { startRestBreak(); setAmbientLastReminders((m) => ({ ...m, rest: Date.now() })) }}
+          onRerunCommand={(command) => { enqueueTerminalCommands([command]); goTab('term') }}
+          onPomoToggle={() => setPomo(POMO_IDLE)}
+          onNextTodoSwap={() => { if (ambientStatus.todoId != null) setAmbientTodoExclude(ambientStatus.todoId) }}
+          onBarCommand={(cmd, value) => {
+            if (cmd === 'focus25') toggleFocus()
+            else if (cmd === 'stow30') setAmbientStowUntil(Date.now() + 30 * 60 * 1000)
+            else if (cmd === 'settings') { setTab('settings'); setRevealed(true) }
+            else if (cmd === 'appearance' && value) setBarCfg((c) => ({ ...c, appearance: value as BarConfig['appearance'] }))
+            else if (cmd === 'scene' && value) setAmbientScene(value as 'code' | 'meeting' | 'focus' | 'dnd')
+            else if (cmd === 'density' && value) setBarCfg((c) => ({ ...c, density: value as BarConfig['density'] }))
+          }}
           onMediaKey={(cmd) => island.mediaKey(cmd)}
           onOpen={() => setRevealed(true)}
-          onOpenTarget={(target) => { setTab(target); setRevealed(true) }}
+          onOpenTarget={(target, detail) => {
+            setTab(target); setRevealed(true)
+            // P3 待办槽：直达待办分区并定位该项（AmbientBar 内「换一件」只切排除项，不走这里）
+            if (detail?.todoId != null) setAmbientTodoFocus({ id: detail.todoId, n: Date.now() })
+          }}
           fetchLyrics={(title, artist) => island.lyricsFetch(title, artist)}
         />
       )}
@@ -3336,6 +3460,7 @@ export function App(): React.JSX.Element {
                 onPatch={todoPatch} onBulkAdd={todoBulkAdd}
                 onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
                 llmReady={llmReady}
+                focusReq={ambientTodoFocus}
                 meetings={meetings} onJoinMeeting={(link) => island.openExternal(link)}
               />
             )}

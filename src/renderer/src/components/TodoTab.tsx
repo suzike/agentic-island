@@ -5,7 +5,7 @@
 // ④ 任务分组时间线：优先级色环勾选框（ai-pop 保留）+ 元信息 chips + 悬停操作 + 展开详情
 //    （子任务：进度条 / 连续快速添加 / AI 一键拆解 / 备注 Markdown / 专注）
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, ChevronDown, SkipForward, Undo2 } from 'lucide-react'
 import type { TodoItem, WorkbenchProject } from '../types'
 import type { CalendarEvent } from '../../../shared/protocol'
@@ -52,6 +52,8 @@ interface TodoTabProps {
   /** 通用 AI（子任务外的全部 AI 增强） */
   onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string }>
   llmReady: boolean
+  /** 迷你条 P3「下一步待办」定位请求：n 每次点击递增，同一项重复点击也能再次定位 */
+  focusReq?: { id: number; n: number } | null
 }
 
 const inputBase: React.CSSProperties = {
@@ -219,6 +221,24 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     if (view === 'plan') return []
     return groupTodos(filtered, now)
   }, [filtered, view, now])
+
+  // 迷你条 P3「下一步待办」点击直达：切回活动视图、清掉会藏住该项的筛选、展开分组，
+  // 再滚动定位 + 一次性透明度闪烁（transform/opacity，不新增动画类型）。
+  const focusReq = p.focusReq
+  useEffect(() => {
+    if (!focusReq) return
+    setView((v) => (v === 'done' || v === 'plan' ? 'active' : v))
+    setQuery(''); setQuickFilter('all'); setProjectFilter(null); setCollapsed({}); setColCollapse({})
+    const timer = setTimeout(() => {
+      const el = document.querySelector(`[data-todo-id="${focusReq.id}"]`) as HTMLElement | null
+      if (!el) return
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      el.style.transition = 'opacity .25s'
+      el.style.opacity = '0.35'
+      setTimeout(() => { el.style.opacity = '1' }, 850)
+    }, 80)
+    return () => clearTimeout(timer)
+  }, [focusReq])
 
   /* ---- 提交 ---- */
   const submit = (): void => {
@@ -850,6 +870,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                       return (
                         <div
                           key={t.id}
+                          data-todo-id={t.id}
                           className="ai-card"
                           draggable
                           onDragStart={() => setDragId(t.id)}
@@ -925,7 +946,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
             const subsDone = subs.filter((s) => s.done).length
             const dl = t.due ? dueLabel(t.due, now) : null
             return (
-              <div key={t.id} className={isOpen ? undefined : 'ai-card'} style={{ background: isOpen ? semBg(accent(), 0.1) : 'transparent', transition: 'background .2s', animation: 'ai-fadein .22s ease' }}>
+              <div key={t.id} data-todo-id={t.id} className={isOpen ? undefined : 'ai-card'} style={{ background: isOpen ? semBg(accent(), 0.1) : 'transparent', transition: 'background .2s', animation: 'ai-fadein .22s ease' }}>
                 {/* 主行 */}
                 <div className="msg" style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '8.5px 11px' }}>
                   {selecting && !t.done && (

@@ -8,8 +8,16 @@ assert.deepEqual(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runn
 assert.equal(deriveAmbientStatus({ pending: 2, waiting: 1, dueTodos: 3, runningAgents: 4, project: 'Vibe-Island' }).kind, 'approval')
 assert.equal(deriveAmbientStatus({ pending: 0, waiting: 1, dueTodos: 3, runningAgents: 4 }).kind, 'waiting')
 assert.equal(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 3, runningAgents: 4 }).target, 'todos')
-assert.equal(deriveAmbientStatus({ pending: 2, waiting: 1, dueTodos: 0, runningAgents: 4, focusLabel: '24:18' }).detail, '24:18 · 3 项暂存')
-assert.equal(deriveAmbientStatus({ pending: 1, waiting: 0, dueTodos: 0, runningAgents: 1, dnd: true }).kind, 'quiet')
+// 排序必修（spec §2.3）：番茄/勿扰不得掩盖 P0 必知事件——approval 先于 focus，先于 dnd
+assert.equal(deriveAmbientStatus({ pending: 2, waiting: 1, dueTodos: 0, runningAgents: 4, focusLabel: '24:18' }).kind, 'approval')
+assert.deepEqual(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runningAgents: 0, focusLabel: '24:18' }), {
+  kind: 'focus', label: '专注中', detail: '24:18', count: 0, urgent: false, target: null
+})
+assert.equal(deriveAmbientStatus({ pending: 1, waiting: 0, dueTodos: 0, runningAgents: 1, dnd: true }).kind, 'approval')
+assert.equal(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runningAgents: 1, dnd: true }).kind, 'quiet')
+assert.equal(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runningAgents: 0, loopPending: 4 }).label, '需要你')
+assert.equal(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runningAgents: 2, terminals: { sessions: 3, running: 1, suspended: 0, lost: 1 } }).kind, 'running')
+assert.equal(deriveAmbientStatus({ pending: 0, waiting: 0, dueTodos: 0, runningAgents: 0, terminals: { sessions: 3, running: 0, suspended: 0, lost: 2 } }).label, '终端断连')
 assert.equal(clampBarRotation(2), 6)
 assert.equal(clampBarRotation(40), 30)
 assert.equal(clampBarRotation(undefined), 12)

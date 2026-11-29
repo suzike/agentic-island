@@ -227,6 +227,25 @@ export function terminalAmbientSnapshot(): { sessions: number; running: number; 
   return { sessions: sessions.size, running: runningCommands.size, suspended: suspendedSessions.size, lost: lostSessions.size }
 }
 
+// ===== Stage2 迷你条 HUD：命令完成轻事件（spec §3.2/§3.9）=====
+// 事件驱动（resultObserver 的完成沿，termAmbient running→idle 同源），零新增轮询。
+// 终端分区未挂载时监听器自然收不到事件——HUD 优雅降级，不补轮询。
+export interface TermDoneEvent { id: string; command: string; exitCode: number; durationMs: number; tail: string; cwd?: string }
+let termDoneObserver: ((e: TermDoneEvent) => void) | null = null
+export function setTermDoneListener(cb: ((e: TermDoneEvent) => void) | null): void { termDoneObserver = cb }
+
+/** 最近命令行（终端面板用，spec §5.3）：只读历史尾窗，含运行中标记 */
+export interface TermRecentCommand { id: number; command: string; exitCode?: number; durationMs?: number; running: boolean }
+export function terminalRecentCommandsSnapshot(max = 3): TermRecentCommand[] {
+  const runningIds = new Set<number>()
+  for (const r of runningCommands.values()) runningIds.add(r.historyId)
+  return historyStore.slice(0, Math.max(0, max)).map((h) => ({
+    id: h.id, command: h.command, running: runningIds.has(h.id),
+    ...(h.exitCode !== undefined ? { exitCode: h.exitCode } : {}),
+    ...(h.durationMs !== undefined ? { durationMs: h.durationMs } : {})
+  }))
+}
+
 // ===== R6 空闲挂起：会话空闲 N 分钟自动挂起 PTY 释放资源（设置面板可关，默认 30 分）=====
 // 挂起 = 杀 PTY 进程但保留尺寸/profile/cwd/env 元数据（ptySuspend），回车按原配置自动重启（ptyInput
 // 的自动重启语义复用，"输入任意内容自动重启"不受影响）。命令运行中（runningCommands 有记录）绝不挂起——
@@ -1218,7 +1237,7 @@ function TerminalKeymapOverlay({ onClose }: { onClose: () => void }): React.JSX.
   )
 }
 
-export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAskPrefill, onNoteAdd, onLogActivity, prompts, shortcuts, onSavePrompt, onTodoAdd, onChainReq, onShotImage, soundOn, repoPaths, onGitPulse, onLocateInRepos }: {
+export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAskPrefill, onNoteAdd, onLogActivity, prompts, shortcuts, onSavePrompt, onTodoAdd, onChainReq, onShotImage, soundOn, repoPaths, onGitPulse, onLocateInRepos, createSessionRequest }: {
   tall: boolean
   full?: boolean
   agents: AgentVM[]
@@ -1250,6 +1269,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   onGitPulse?: (cwd: string) => void
   /** R8-2 在仓库分区定位当前 cwd（App 切分区 + 滚动高亮该卡片） */
   onLocateInRepos?: (cwd: string) => void
+  /** Stage2 迷你条终端面板「新会话」钮：编号变化即开新会话（App 递增编号下发） */
+  createSessionRequest?: number
 }): React.JSX.Element {
   const [tabs, setTabs] = useState<TermTab[]>(persisted.tabs)
   const [active, setActive] = useState(persisted.active)
@@ -1520,6 +1541,10 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       setHistory([...historyStore])
       setTabs((list) => list.map((tab) => tab.id === id ? { ...tab, lastExitCode: exitCode, lastDurationMs: durationMs, lastActiveAt: Date.now() } : tab))
       endTerminalBlock(id, exitCode, durationMs) // R2：块收敛 exit 码（几何延迟固化等提示行打完）
+      // Stage2 迷你条 HUD：命令完成轻事件（监听器在 App 侧常驻；分区未挂载时为 null 自然降级）
+      if (termDoneObserver) {
+        termDoneObserver({ id, command: doneCommand || '命令', exitCode, durationMs, tail: (outputTails.get(id) || '').slice(-600), cwd: observedCwds.get(id) })
+      }
       // R8-1 git 脉冲：命令完成 → 该 cwd 的仓库分区 git 重查（App 侧节流；无 cwd 时跳过）
       const pulseCwd = observedCwds.get(id) || tabsRef.current.find((tab) => tab.id === id)?.cwd
       if (pulseCwd) gitPulseObserver?.(pulseCwd)
@@ -2162,6 +2187,14 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     setTabs((list) => [...list, tab])
     setActive(tab.id)
   }
+  // Stage2 迷你条终端面板「新会话」：App 下发递增编号 → 这里开新会话（面板动作不新增 IPC）
+  const createSessionRef = useRef(createSessionRequest)
+  useEffect(() => {
+    if (createSessionRequest && createSessionRequest !== createSessionRef.current) {
+      createSessionRef.current = createSessionRequest
+      addTab()
+    }
+  }, [createSessionRequest]) // eslint-disable-line react-hooks/exhaustive-deps
   const closeTab = (id: string): void => {
     island.ptyKill(id)
     // R8-9 / R8-3：关闭时读块与历史（必须在 blocksStore 清理前）——
