@@ -99,7 +99,7 @@ type MenuItem =
   | { kind: 'sep' }
   | { kind: 'item'; icon?: LucideIcon; label: string; hint?: string; active?: boolean; danger?: boolean; disabled?: boolean; onClick(): void }
 
-function PopMenu(props: { open: boolean; onClose(): void; items: MenuItem[]; minWidth?: number }): React.JSX.Element | null {
+function PopMenu(props: { open: boolean; onClose(): void; items: MenuItem[]; minWidth?: number; up?: boolean }): React.JSX.Element | null {
   if (!props.open) return null
   return (
     <>
@@ -107,7 +107,11 @@ function PopMenu(props: { open: boolean; onClose(): void; items: MenuItem[]; min
       <motion.div
         variants={overlayPop} initial="initial" animate="animate"
         style={{
-          position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 61,
+          position: 'absolute',
+          // 面板 overflow:hidden 会裁掉下缘下方的内容：底部批量条上的菜单必须 up 向上弹，
+          // 否则分组列表只剩一条缝（真机实测选不了分组）
+          ...(props.up ? { bottom: 'calc(100% + 6px)' } : { top: 'calc(100% + 6px)' }),
+          right: 0, zIndex: 61,
           minWidth: props.minWidth || 200, maxWidth: 320, maxHeight: 340, overflowY: 'auto',
           ...surface.overlay(), padding: 5, display: 'flex', flexDirection: 'column', gap: 1,
         }}
@@ -1196,7 +1200,7 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
               移动到分组
             </button>
             <PopMenu
-              open={batchGroupOpen} onClose={() => setBatchGroupOpen(false)} minWidth={188}
+              open={batchGroupOpen} onClose={() => setBatchGroupOpen(false)} minWidth={188} up
               items={[
                 { kind: 'item', icon: Ico.inbox, label: '未分组', onClick: () => batchMove(null) },
                 ...(nodes.length ? [{ kind: 'sep' } as const] : []),

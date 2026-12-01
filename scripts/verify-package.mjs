@@ -6,8 +6,10 @@ import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
-const installer = join(root, 'dist', `Agentic-Island-Setup-${version}.exe`)
-const unpackedExe = join(root, 'dist', 'win-unpacked', 'Agentic-Island.exe')
+// 输出目录可覆盖（AIISLAND_VERIFY_OUT）：dist 被残留句柄锁死时用 dist2 等旁路目录打包后照常验证
+const outDir = process.env.AIISLAND_VERIFY_OUT || 'dist'
+const installer = join(root, outDir, `Agentic-Island-Setup-${version}.exe`)
+const unpackedExe = join(root, outDir, 'win-unpacked', 'Agentic-Island.exe')
 const tempRoot = await mkdtemp(join(tmpdir(), 'agentic-island-release-'))
 const installDir = join(tempRoot, 'installed')
 
