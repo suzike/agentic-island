@@ -117,6 +117,9 @@ interface SettingsTabProps {
   onSetFontChoice: (k: string) => void
   uiZoom: number
   onSetUiZoom: (z: number) => void
+  /** 底部倒角：面板与迷你条共用一档（迷你条自动钳到 ≤18） */
+  cornerR: number
+  onSetCornerR: (r: number) => void
   /** 退出应用（托盘菜单也可退出） */
   onQuitApp: () => void
   /** 自动更新（GitHub Releases）；开发版为 null */
@@ -142,6 +145,13 @@ const FONT_OPTIONS: { key: string; label: string }[] = [
   { key: 'yahei', label: '微软雅黑 UI' },
   { key: 'harmony', label: '鸿蒙 / MiSans' },
   { key: 'noto', label: '思源黑体' }
+]
+/** 底部倒角档位：面板按原值生效，迷你条自动钳到 ≤18 */
+const CORNER_OPTIONS: { r: number; label: string }[] = [
+  { r: 0, label: '直角' },
+  { r: 6, label: '浅倒角' },
+  { r: 14, label: '小圆角' },
+  { r: 28, label: '圆角' }
 ]
 
 /** 迷你条内容模式 */
@@ -631,6 +641,18 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
               <span style={{ ...text.faint(), fontSize: 9.5, flex: 'none' }}>880</span>
             </div>
             <span style={text.faint()}>标准模式生效（大尺寸固定 880）</span>
+          </div>
+          {/* 底部倒角：面板与迷你条共用一档；贴顶凹角不受该设置影响 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <span style={text.body()}>底部倒角</span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {CORNER_OPTIONS.map((c) => (
+                <Chip key={c.r} active={p.cornerR === c.r} onClick={() => p.onSetCornerR(c.r)}>
+                  {c.label}
+                </Chip>
+              ))}
+            </div>
+            <span style={text.faint()}>面板与迷你条的底部收边（迷你条最大 18；贴顶凹角不受影响）</span>
           </div>
           {/* 界面字体与缩放（清晰度） */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>

@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   ArrowUpRight, Check, ChevronDown, ClipboardCheck, ClipboardList, Clock, Copy,
-  FileCode2, Flag, ListPlus, Loader2, NotebookPen, Play, ShieldQuestion, Square, TerminalSquare, Trash2, Undo2, Wand2, XCircle
+  FileCode2, Flag, ListChecks, ListPlus, Loader2, NotebookPen, Play, ShieldQuestion, Square, TerminalSquare, Trash2, Undo2, Wand2, XCircle
 } from 'lucide-react'
 import type { AcceptanceGate, AcceptanceRecord, AgentVM } from '../types'
 import {
@@ -33,6 +33,8 @@ interface AcceptTabProps {
   onJumpRecord: (r: AcceptanceRecord) => void
   onMark: (id: string, status: AcceptanceRecord['status'], violations?: string[]) => void
   onRemove: (id: string) => void
+  /** 批量删除留档（多选模式） */
+  onRemoveMany: (ids: string[]) => void
   /** 计划项转待办，返回实际新增条数 */
   onPlanToTodos: (record: AcceptanceRecord, texts: string[]) => number
   /** 验收凭证存为便签 */
@@ -56,6 +58,12 @@ const VERDICT_META: Record<AcceptanceAnalysis['verdict'], { label: string; color
   clean: { label: '有验证证据', color: sem.calm },
   watch: { label: '需核对', color: sem.warn },
   nochange: { label: '无改动', color: ink(3) }
+}
+/** 批量条迷你按钮（对齐 PromptsTab 同款观感） */
+const miniBtn: React.CSSProperties = {
+  background: fill(2), border: `0.5px solid ${hairline(0.06)}`, borderRadius: R.sm,
+  padding: '2px 9px', color: ink(2), fontSize: FS.tiny, fontWeight: 600, fontFamily: 'inherit',
+  cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
 }
 
 /** 计划审阅卡（沿用原 Plan 页交互） */
@@ -151,6 +159,10 @@ function RecordCard(p: {
   open: boolean
   run?: FollowupRunView
   gate?: AcceptanceGate
+  /** 多选模式：整卡点击改为切换选中（详情强制收起） */
+  batchMode?: boolean
+  selected?: boolean
+  onToggleSelect?: () => void
   onToggle: () => void
   onJump: () => void
   onMark: (status: AcceptanceRecord['status'], violations?: string[]) => void
@@ -210,17 +222,25 @@ function RecordCard(p: {
     <div style={{
       ...surface.card(), padding: '10px 12px', borderRadius: R.lg,
       border: r.status === 'accepted' ? `0.5px solid ${semBg(sem.calm, 0.28)}` : `0.5px solid ${hairline(0.04)}`,
-      opacity: r.status === 'accepted' ? 0.88 : 1
+      opacity: r.status === 'accepted' ? 0.88 : 1,
+      ...(p.selected ? { borderColor: accent(0.6, 0.35), background: `linear-gradient(180deg, ${semBg(accent(), 0.07)}, ${fill(2)})` } : {})
     }}>
-      <div onClick={p.onToggle} style={{ display: 'flex', flexDirection: 'column', gap: 3, cursor: 'pointer', minWidth: 0 }}>
+      <div onClick={p.batchMode && p.onToggleSelect ? p.onToggleSelect : p.onToggle} style={{ display: 'flex', flexDirection: 'column', gap: 3, cursor: 'pointer', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <span style={{ width: 6, height: 6, borderRadius: 999, background: v.color, flex: 'none' }} />
+          {p.batchMode && (
+            <span title={p.selected ? '取消选择' : '选中'} style={{
+              width: 15, height: 15, borderRadius: 4.5, flex: 'none', display: 'grid', placeItems: 'center',
+              border: p.selected ? 'none' : `1px solid ${hairline(0.28)}`, background: p.selected ? accent() : fill(2)
+            }}>
+              {p.selected && <Check size={10} strokeWidth={3} style={{ color: accentText() }} />}
+            </span>
+          )}
           <span style={{ color: ink(1), fontSize: FS.small, fontWeight: 650, flex: 'none' }}>{r.tool}</span>
           <span style={{ ...text.mono(10), color: ink(3), flex: 'none' }}>{r.proj}</span>
           <span style={{ color: v.color, fontSize: 10, flex: 'none' }}>{v.label}</span>
           {a.followupCount > 0 && <span style={{ fontSize: 10, color: accentText(0.82), background: semBg(accent(), 0.12), padding: '0 5px', borderRadius: 4, flex: 'none' }}>补验证 {a.followupCount}</span>}
           <span style={{ ...text.faint(), fontSize: 10, marginLeft: 'auto', flex: 'none' }}>{fmtTime(r.endedAt)}</span>
-          <ChevronDown size={12} strokeWidth={2} style={{ color: ink(3), flex: 'none', transform: p.open ? 'rotate(180deg)' : 'none', transition: 'transform .18s' }} />
+          {!p.batchMode && <ChevronDown size={12} strokeWidth={2} style={{ color: ink(3), flex: 'none', transform: p.open ? 'rotate(180deg)' : 'none', transition: 'transform .18s' }} />}
         </div>
         {/* 统计单独一行：岛只有 468px 宽，挤在一行会把"未见验证命令"裁掉 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 13, minWidth: 0 }}>
@@ -504,6 +524,12 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
   const [openId, setOpenId] = useState<string | null>(null)
   const [project, setProject] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  // 批量删除：多选模式下整卡点击=切换选中（详情强制收起，避免与展开区按钮冲突）
+  const [multi, setMulti] = useState(false)
+  const [multiSel, setMultiSel] = useState<Set<string>>(new Set())
+  const [armedDel, setArmedDel] = useState(false)
+  const enterMulti = (): void => { setMulti(true); setMultiSel(new Set()); setArmedDel(false) }
+  const exitMulti = (): void => { setMulti(false); setMultiSel(new Set()); setArmedDel(false) }
   // 补验证的流式输出按记录 id 归集（主进程经 followup-event 推送）
   const [runs, setRuns] = useState<Record<string, FollowupRunView>>({})
   useEffect(() => island.onFollowupEvent((ev) => {
@@ -570,7 +596,36 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
         <Chip active={filter === 'pending'} onClick={() => setFilter('pending')}>待核对 {counts.pending}</Chip>
         <Chip active={filter === 'accepted'} onClick={() => setFilter('accepted')}>已验收 {counts.accepted}</Chip>
         <Chip active={filter === 'all'} onClick={() => setFilter('all')}>全部 {counts.all}</Chip>
+        {p.records.length > 0 && (
+          <IconButton
+            icon={ListChecks}
+            title={multi ? '退出多选' : '多选（批量删除留档）'}
+            active={multi}
+            onClick={() => (multi ? exitMulti() : enterMulti())}
+          />
+        )}
       </div>
+
+      {/* 批量条：全选只圈当前过滤范围内的记录；删除走两段式确认（与单条删除同约定） */}
+      {multi && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '6px 10px', borderRadius: R.md, background: fill(1), border: `0.5px solid ${hairline(0.05)}` }}>
+          <span style={{ ...text.faint(), fontSize: FS.tiny, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>已选 {multiSel.size}</span>
+          <button style={miniBtn} onClick={() => setMultiSel(new Set(visible.map((r) => r.id)))}>全选</button>
+          <button style={miniBtn} onClick={() => { setMultiSel(new Set()); setArmedDel(false) }}>清空</button>
+          <span style={{ flex: 1 }} />
+          {armedDel ? (
+            <Button sm variant="danger" icon={Trash2} onClick={() => { p.onRemoveMany([...multiSel]); exitMulti() }}>确认删除（{multiSel.size}）</Button>
+          ) : (
+            <button
+              style={{ ...miniBtn, color: multiSel.size ? sem.danger : undefined, opacity: multiSel.size ? 1 : 0.45, cursor: multiSel.size ? 'pointer' : 'default' }}
+              disabled={!multiSel.size} title="删除选中留档（再点一次确认）"
+              onClick={() => setArmedDel(true)}>
+              删除
+            </button>
+          )}
+          <button style={miniBtn} onClick={exitMulti}>退出多选</button>
+        </div>
+      )}
 
       {p.records.length > 1 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -605,8 +660,15 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
             <RecordCard
               key={r.id}
               r={r}
-              open={openId === r.id}
-              run={runs[r.id]}
+              open={openId === r.id && !multi}
+              batchMode={multi}
+              selected={multiSel.has(r.id)}
+              onToggleSelect={() => setMultiSel((s) => {
+                const n = new Set(s)
+                if (n.has(r.id)) n.delete(r.id)
+                else n.add(r.id)
+                return n
+              })}
               gate={p.gate}
               onToggle={() => setOpenId(openId === r.id ? null : r.id)}
               onJump={() => p.onJumpRecord(r)}

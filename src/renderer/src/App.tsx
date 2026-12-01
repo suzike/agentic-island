@@ -409,6 +409,8 @@ export function App(): React.JSX.Element {
   // 界面字体与缩放（清晰度：透明窗口无亚像素渲染，缩放+换字体可显著改善）
   const [fontChoice, setFontChoice] = useState('default')
   const [uiZoom, setUiZoom] = useState(1)
+  // 底部倒角：面板与迷你条共用一档（迷你条自动钳到 ≤18）；0=直角
+  const [cornerR, setCornerR] = useState(6)
   // 按通知类型的声效映射（等待回复/一般审批/危险审批/待办会议）
   const [soundMap, setSoundMap] = useState<SoundMap>(DEFAULT_SOUND_MAP)
   const [soundPickerOpen, setSoundPickerOpen] = useState(false)
@@ -537,6 +539,7 @@ export function App(): React.JSX.Element {
         if (typeof s.fullscreen === 'boolean') setFullscreen(s.fullscreen)
         if (typeof s.fontChoice === 'string') setFontChoice(s.fontChoice)
         if (typeof s.uiZoom === 'number') setUiZoom(Math.max(0.9, Math.min(1.3, s.uiZoom)))
+        if (typeof s.cornerR === 'number') setCornerR(Math.max(0, Math.min(28, s.cornerR)))
         if (s.llm) setLlm((v) => ({ ...v, ...hydratedLlm, open: false, testStatus: 'idle', testMsg: '' }))
       }
       // 权威同步一次多屏偏好：主进程默认 follow=true，与渲染层默认 multiMonitor=false 不一致，
@@ -1051,6 +1054,7 @@ export function App(): React.JSX.Element {
       fullscreen,
       fontChoice,
       uiZoom,
+      cornerR,
       feedSources,
       feedItems: feedItems.slice(0, 200),
       feedHidden: feedHidden.slice(0, 300),
@@ -1076,7 +1080,7 @@ export function App(): React.JSX.Element {
         providerCatalogVersion: llm.providerCatalogVersion
       }
     })
-  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
+  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
 
   // 字体与缩放应用（--font 变量 + 主进程 zoomFactor）
   useEffect(() => {
@@ -3119,6 +3123,7 @@ export function App(): React.JSX.Element {
           media={media}
           pools={barPools}
           width={barCfg.width || 340}
+          bottomR={Math.min(cornerR, 18)}
           status={ambientStatus}
           brief={ambientBrief}
           pomo={pomo.phase !== 'idle' ? pomo : null}
@@ -3208,7 +3213,7 @@ export function App(): React.JSX.Element {
             pointerEvents: isShown ? 'auto' : 'none',
             overflow: 'hidden',
             borderRadius: fullscreen ? 0 : undefined,
-            clipPath: !fullscreen && panelHeight > 0 ? `path("${panelOutline(settings.largeSize ? 880 : islandWidth, panelHeight)}")` : undefined,
+            clipPath: !fullscreen && panelHeight > 0 ? `path("${panelOutline(settings.largeSize ? 880 : islandWidth, panelHeight, cornerR)}")` : undefined,
             // 材质三层：顶部极光氛围光（主色相）+ 右上副色相补光 + 玻璃底。
             // 精修：氛围光压低一档，让内容与底色重新拉开，不再整屏泛蓝。
             background: `radial-gradient(125% 60% at 50% 0%, ${accent(0.62, 0.08)} 0%, transparent 64%), radial-gradient(90% 42% at 88% 0%, oklch(calc(0.62 + var(--accent2-l-shift, 0)) var(--accent2-c) var(--th2) / 0.065) 0%, transparent 62%), oklch(var(--panel-l) var(--surface-c) var(--ths) / var(--glass-a))`,
@@ -3411,6 +3416,7 @@ export function App(): React.JSX.Element {
                   gateOverride: status === 'accepted' && violations?.length ? { at: Date.now(), violations } : undefined
                 } : r))}
                 onRemove={(id) => setAcceptance((list) => list.filter((r) => r.id !== id))}
+                onRemoveMany={(ids) => setAcceptance((list) => list.filter((r) => !ids.includes(r.id)))}
                 onPlanToTodos={(record, texts) => {
                   const existing = new Set(todos.map((t) => t.text.trim()))
                   const unique = [...new Set(texts.map((text) => text.trim()).filter(Boolean))].filter((text) => !existing.has(text))
@@ -3677,6 +3683,7 @@ export function App(): React.JSX.Element {
               <SettingsTab
                 runtimeInfo={runtimeInfo} bridgeConnected={bridgeConnected}
                 updateState={updateState} onCheckUpdates={() => island.checkForUpdates()} onInstallUpdate={() => island.installUpdate()}
+                cornerR={cornerR} onSetCornerR={setCornerR}
                 approvalPolicy={approvalPolicy} onSetApprovalPolicy={setApprovalPolicy} approvalAudit={approvalAudit}
                 verificationRules={verificationRules} onSetVerificationRules={setVerificationRules} knownProjects={knownProjects}
                 acceptanceGate={acceptanceGate} onSetAcceptanceGate={setAcceptanceGate}
@@ -3868,24 +3875,24 @@ const islandWrap: React.CSSProperties = {
 }
 /** 面板顶部外扩凹角的半径（盒宽 = 内容宽 + 2R） */
 const FLARE_R = 21
-/** 面板底部圆角 */
-const PANEL_BOTTOM_R = 28
+/** 面板底部倒角默认档（可在设置页换档：直角 0 / 浅倒角 6 / 小圆角 14 / 圆角 28） */
+const PANEL_BOTTOM_R = 6
 /**
- * 岛面板的一体化轮廓：贴顶两侧外扩凹角 + 底部圆角。
+ * 岛面板的一体化轮廓：贴顶两侧外扩凹角 + 底部倒角（半径可设）。
  * 凹弧圆心落在 (R, 0)，与主体侧边在 y=R 处相切——接合点是数学相切，天然平滑无台阶。
  * 盒宽需为 bodyW + 2R（内容侧用等量内衬抵消），因此这里用绝对坐标直接描述整条外轮廓。
  */
-const panelOutline = (bodyW: number, height: number): string => {
+const panelOutline = (bodyW: number, height: number, bottomR = PANEL_BOTTOM_R): string => {
   const right = bodyW + FLARE_R * 2
-  const bottom = Math.min(PANEL_BOTTOM_R, Math.max(0, height - FLARE_R))
+  const bottom = Math.min(bottomR, Math.max(0, height - FLARE_R))
   return [
     'M 0 0',
     `H ${right}`,
     `A ${FLARE_R} ${FLARE_R} 0 0 0 ${right - FLARE_R} ${FLARE_R}`, // 右上凹弧（凹向主体）
     `V ${height - bottom}`,
-    `A ${bottom} ${bottom} 0 0 1 ${right - FLARE_R - bottom} ${height}`, // 右下圆角
+    `A ${bottom} ${bottom} 0 0 1 ${right - FLARE_R - bottom} ${height}`, // 右下倒角
     `H ${FLARE_R + bottom}`,
-    `A ${bottom} ${bottom} 0 0 1 ${FLARE_R} ${height - bottom}`, // 左下圆角
+    `A ${bottom} ${bottom} 0 0 1 ${FLARE_R} ${height - bottom}`, // 左下倒角
     `V ${FLARE_R}`,
     `A ${FLARE_R} ${FLARE_R} 0 0 0 0 0`, // 左上凹弧
     'Z'

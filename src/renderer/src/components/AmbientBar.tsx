@@ -53,6 +53,8 @@ interface AmbientBarProps {
   brief: string[]
   pools: Record<string, string[]>
   width: number
+  /** 底部倒角半径（面板设置档同步；钳到 ≤18，缺省 4） */
+  bottomR?: number
   status: AmbientStatus
   onMediaKey: (cmd: string) => void
   onOpen: () => void
@@ -153,7 +155,7 @@ const controlStyle: CSSProperties = {
   background: fill(2)
 }
 
-export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey, onOpen, onOpenTarget, fetchLyrics, pomo, pomoTotalMs, onCapture, onPomoToggle, onNextTodoSwap, onBarCommand, panel, onToggleTodo, hud, onSnooze, scene, onRestBreak, celebrate, onRerunCommand, onHotzoneChange }: AmbientBarProps): React.JSX.Element {
+export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, onMediaKey, onOpen, onOpenTarget, fetchLyrics, pomo, pomoTotalMs, onCapture, onPomoToggle, onNextTodoSwap, onBarCommand, panel, onToggleTodo, hud, onSnooze, scene, onRestBreak, celebrate, onRerunCommand, onHotzoneChange }: AmbientBarProps): React.JSX.Element {
   const modes = cfg.modes.length ? cfg.modes : ['quotes']
   const rotationSeconds = clampBarRotation(cfg.rotationSeconds)
   const [slot, setSlot] = useState(0)
@@ -495,14 +497,15 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
   const bodyW = peakOn ? peakW : barW
   const boxW = bodyW + R * 2
   const bodyRight = bodyW + R
+  const B = Math.max(0, Math.min(bottomR ?? 4, 18)) // 底部倒角（设置档同步，钳到 ≤18；0=直角）
   const outlinePath = [
     `M 0 0`,
     `H ${boxW}`,
     `A ${R} ${R} 0 0 0 ${bodyRight} ${R}`,          // 右上凹弧（凹向主体）
-    `V ${H - R}`,
-    `A ${R} ${R} 0 0 1 ${bodyRight - R} ${H}`,       // 右下圆角
-    `H ${R * 2}`,
-    `A ${R} ${R} 0 0 1 ${R} ${H - R}`,               // 左下圆角
+    `V ${H - B}`,
+    `A ${B} ${B} 0 0 1 ${bodyRight - B} ${H}`,       // 右下倒角
+    `H ${R + B}`,
+    `A ${B} ${B} 0 0 1 ${R} ${H - B}`,               // 左下倒角
     `V ${R}`,
     `A ${R} ${R} 0 0 0 0 0`,                          // 左上凹弧
     'Z'
@@ -512,7 +515,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, status, onMediaKey
         width: boxW,
         marginLeft: -R,
         clipPath: 'none',
-        borderRadius: `0 0 ${R}px ${R}px`,
+        borderRadius: `0 0 ${B}px ${B}px`,
         transition: `width ${peakLeaving ? 320 : 420}ms cubic-bezier(0.32, 0.72, 0, 1)`
       }
     : {

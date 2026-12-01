@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.5.3](https://img.shields.io/badge/release-v1.5.3-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.5.3)
+[![Release v1.6.0](https://img.shields.io/badge/release-v1.6.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.6.0)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/loop-v153.png" alt="Agentic-Island v1.5.3 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
+<img src="screenshots/loop-v160.png" alt="Agentic-Island v1.6.0 · 循环分区：后台自主 Agent 循环的监控与拍板真实截图" width="880"/>
 
 </div>
 
@@ -34,6 +34,11 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 | **成果没有沉淀** | 执行记录、情报简报、每日复盘与知识资料成为下一轮工作的上下文 |
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
+
+## v1.6.0 新能力：验收台批量治理 + 底部收边可调
+
+- **验收台批量删除**：「验收记录」标题行新增多选模式——整卡点击=勾选/取消（选中卡高亮），底部批量条 全选（只圈当前过滤/搜索/项目范围内的可见记录）/ 清空 / 删除（两段式确认）/ 退出多选；多选期间详情强制收起，删除前再点一次确认，与单条删除同一安全约定。留档积累多了之后批量治理不用一条条删。
+- **底部倒角设置项**：设置 → 通用 → 底部倒角，四档（直角 / 浅倒角 / 小圆角 / 圆角）。主面板贴顶凹角保持不变，底部收边按档即时生效；常驻迷你条吃同一档、自动收敛到自身比例（最大 18）。默认「浅倒角」。
 
 ## v1.5.3 根修
 
@@ -171,7 +176,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 <td width="50%" align="center"><img src="screenshots/recording-v131.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v131.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v160.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
@@ -277,7 +282,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.5.3.exe
+Agentic-Island-Setup-1.6.0.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。
