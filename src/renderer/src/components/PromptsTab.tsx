@@ -164,18 +164,17 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
 
   // —— 响应式两档（ResizeObserver 实测容器宽，跟着 islandWidth / largeSize / 全屏自动切）——
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const [availW, setAvailW] = useState(0)
+  const [narrow, setNarrow] = useState(true) // 首帧按窄档；只关心是否跨过 640px，不记录滚动条造成的像素摆动
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
     const ro = new ResizeObserver((es) => {
       const w = es[es.length - 1]?.contentRect.width
-      if (typeof w === 'number' && w > 0) setAvailW(Math.round(w))
+      if (typeof w === 'number' && w > 0) setNarrow(w < 640)
     })
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  const narrow = availW < 640 // 首帧按窄档渲染（标准岛 ~468px），RO 立即回调纠正
 
   // —— 填槽与使用记录状态（R3：复制/填槽/直发都计使用）——
   const [fillOpen, setFillOpen] = useState(false)
@@ -527,151 +526,7 @@ ${index}`)
     setFillOpen(false); setVarsOpen(false); setColorOpen(false); setVerOpen(false); setVerDiff(null)
   }
 
-// ===== 分组树 =====
-
-function isAncestorOf(nodes: { group: PromptGroup }[], ancId: string, selfId: string): boolean {
-  const byId = new Map(nodes.map((n) => [n.group.id, n.group.parentId]))
-  let cur = byId.get(selfId) || null
-  while (cur) {
-    if (cur === ancId) return true
-    cur = byId.get(cur) || null
-  }
-  return false
-}
-
-function GroupTree(props: {
-  nodes: { group: PromptGroup; depth: number; code: string }[]
-  groups: PromptGroup[]
-  selGroupId: string | null
-  /** 宽档三栏树视图：按 depth 画层级引导线（窄档分组管理面板不画，保持 chips 面板轻量） */
-  wide?: boolean
-  /** 分组身份色点（该组第一条带色标记提示词的颜色；无则 null） */
-  dotColor(gid: string | null): string | null
-  onSelect(id: string | null): void
-  onAddChild(parent: string | null): void
-  onRename(id: string, name: string): void
-  onDelete(id: string): void
-  onToggle(id: string): void
-  onDropOn(movedId: string | null, targetId: string | null): void
-}): React.JSX.Element {
-  const [renaming, setRenaming] = useState<string | null>(null)
-  const [renameVal, setRenameVal] = useState('')
-  const [dragId, setDragId] = useState<string | null>(null)
-  const [dropTarget, setDropTarget] = useState<string | null>(null)
-  const collapsed = new Set(props.groups.filter((g) => g.collapsed).map((g) => g.id))
-  const hidden = new Set<string>()
-  for (const n of props.nodes) {
-    if (hidden.has(n.group.id)) continue
-    if (collapsed.has(n.group.id)) {
-      for (const m of props.nodes) if (m.group.id !== n.group.id && isAncestorOf(props.nodes, n.group.id, m.group.id)) hidden.add(m.group.id)
-    }
-  }
-  const visibleNodes = props.nodes.filter((n) => !hidden.has(n.group.id))
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <div style={{ ...text.overline(), padding: `${SP.sm}px ${SP.md}px`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span>分组</span>
-        <button title="新建根分组" onClick={() => props.onAddChild(null)} style={{ background: 'none', border: 'none', color: ink(3), cursor: 'pointer', display: 'flex' }}><Ico.folderPlus size={14} /></button>
-      </div>
-      <div className="ai-scroll" style={{ overflowY: 'auto', flex: 1, padding: `0 ${SP.xs}px ${SP.sm}px` }}>
-        {visibleNodes.map((n) => {
-          const hasChildren = props.nodes.some((m) => m.group.parentId === n.group.id)
-          const collapsedFlag = collapsed.has(n.group.id)
-          return (
-            <GroupRow
-              key={n.group.id}
-              node={n}
-              hasChildren={hasChildren}
-              collapsedFlag={collapsedFlag}
-              wide={props.wide}
-              renaming={renaming === n.group.id}
-              renameVal={renameVal}
-              active={props.selGroupId === n.group.id}
-              dropTarget={dropTarget === n.group.id}
-              dot={props.dotColor(n.group.id)}
-              onRename={setRenameVal}
-              onRenameDone={(save) => { if (save && renameVal.trim()) props.onRename(n.group.id, renameVal.trim().slice(0, 80)); setRenaming(null) }}
-              onStartRename={() => { setRenaming(n.group.id); setRenameVal(n.group.name) }}
-              onSelect={() => props.onSelect(n.group.id)}
-              onToggle={() => props.onToggle(n.group.id)}
-              onAddChild={() => props.onAddChild(n.group.id)}
-              onDelete={() => props.onDelete(n.group.id)}
-              onDragStart={() => { setDragId(n.group.id) }}
-              onDragOverRow={() => setDropTarget(dragId && dragId !== n.group.id ? n.group.id : null)}
-              onDrop={() => { if (dragId && dragId !== n.group.id && !isAncestorOf(props.nodes, dragId, n.group.id)) props.onDropOn(dragId, n.group.id); setDragId(null); setDropTarget(null) }}
-            />
-          )
-        })}
-        <div onClick={() => props.onSelect(null)} className="hv" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: R.sm, fontSize: 12, marginTop: 2, cursor: 'pointer', background: props.selGroupId === null ? semBg(accent(), 0.16) : 'transparent', color: props.selGroupId === null ? accentText() : ink(3) }}>
-          <Ico.prompts size={12} /> 全部提示词
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// ===== 提示词行（两档共用：iOS inset-grouped 行；左缘 3px 色条=颜色身份，标题/两行摘要/meta 三层） =====
-
-function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectMode?: boolean; checked?: boolean; onToggleCheck?(): void }): React.JSX.Element {
-  const nvars = extractVars(props.p.body).length
-  const mark = promptMark(props.p.color)
-  // 左缘色条：选中态同色相压暗（promptMarkDeep），与选中底色叠层绘制（一张渐变背景即可，无额外节点）
-  const barColor = mark ? (props.active ? promptMarkDeep(mark) : mark) : null
-  const sub = props.p.summary?.trim() || bodyExcerpt(props.p.body) || (props.p.tags.length ? props.p.tags.slice(0, 3).map((t) => `#${t}`).join(' ') : '空提示词')
-  return (
-    <motion.div variants={staggerItem} className="hv" data-prompt-row onClick={props.onClick}
-      style={{
-        position: 'relative', display: 'flex', flexDirection: 'column', gap: 3,
-        padding: `${SP.sm + 1}px ${SP.md}px ${SP.sm + 1}px ${SP.md + 2}px`, cursor: 'pointer',
-        background: [
-          barColor ? `linear-gradient(90deg, ${barColor} 0, ${barColor} 3px, transparent 3px)` : null,
-          props.active ? semBg(accent(), 0.16) : 'transparent',
-        ].filter(Boolean).join(', ') || undefined,
-      }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        {props.selectMode && (
-          <button
-            onClick={(e) => { e.stopPropagation(); props.onToggleCheck?.() }}
-            title={props.checked ? '取消选择' : '选中'}
-            aria-label={props.checked ? '取消选择' : '选中'}
-            style={{
-              flex: 'none', width: 18, height: 18, padding: 0, cursor: 'pointer',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              borderRadius: R.pill, border: props.checked ? 'none' : `1px solid ${hairline(0.22)}`,
-              background: props.checked ? accent() : 'transparent', color: props.checked ? gradient.onPrimary() : 'transparent',
-            }}>
-            {props.checked && <Check size={12} strokeWidth={3} />}
-          </button>
-        )}
-        {props.p.pinned && <Ico.pin size={11} style={{ color: sem.warn, flex: 'none' }} />}
-        <span style={{ ...text.body(), fontWeight: 650, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: props.active ? accentText() : ink(1) }}>{props.p.title || '未命名'}</span>
-        <span style={{ ...text.faint(), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{relTime(props.p.updatedAt)}</span>
-      </div>
-      <span style={{
-        ...text.dim(), lineHeight: 1.45, display: '-webkit-box', WebkitBoxOrient: 'vertical',
-        WebkitLineClamp: 2, overflow: 'hidden', textOverflow: 'ellipsis', wordBreak: 'break-all',
-      }}>{sub}</span>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 15, overflow: 'hidden' }}>
-        {props.p.kind !== 'snippet' && (
-          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : props.p.kind === 'command' ? '命令' : '自动化'}</span>
-        )}
-        {props.p.tags.slice(0, 2).map((t) => <span key={t} style={tagPill}>#{t}</span>)}
-        <span style={{ flex: 1 }} />
-        {props.p.useCount > 0 && <span style={{ ...text.faint(), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{props.p.useCount} 次</span>}
-        {nvars > 0 && <Badge color="purple">{'{{}}'}{nvars}</Badge>}
-        {props.p.rating && (props.p.rating.good > 0 || props.p.rating.bad > 0) && (
-          <span style={{ fontSize: 10, fontWeight: 700, color: props.p.rating.good >= props.p.rating.bad ? sem.run : sem.danger, flexShrink: 0 }}>
-            {props.p.rating.good >= props.p.rating.bad ? '✓' : '✗'} {Math.abs(props.p.rating.good - props.p.rating.bad)}
-          </span>
-        )}
-      </div>
-    </motion.div>
-  )
-}
-
-// ===== 主组件渲染 =====
-// （两档共用：工具条 / 审计报告 / 列表 / 详情，通过 narrow 分支决定挂载形态）
-
+  // 两档共用工具条、列表和详情，通过 narrow 决定布局。
   const detailOpen = narrow && ((editing && !!draft) || !!sel)
 
   // 工具条溢出动作（严禁竖排单字——全收进「⋯更多」浮层）
@@ -713,10 +568,10 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
       groups={groups}
       selGroupId={groupId}
       wide={!narrow}
+      onRename={(id, name) => update((l) => ({ ...l, groups: l.groups.map((g) => g.id === id ? { ...g, name } : g) }))}
       dotColor={(gid) => groupDotColor(gid, prompts)}
       onSelect={(id) => { setGroupId(id); setShowTrash(false) }}
       onAddChild={(parent) => newGroup(parent)}
-      onRename={(id, name) => update((l) => ({ ...l, groups: l.groups.map((g) => (g.id === id ? { ...g, name } : g)) }))}
       onDelete={(id) => update((l) => {
         const affected = new Set<string>([id])
         let changed = true
@@ -1231,6 +1086,179 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
   )
 }
 
+// ===== 分组树 =====
+
+function isAncestorOf(nodes: { group: PromptGroup }[], ancId: string, selfId: string): boolean {
+  const byId = new Map(nodes.map((n) => [n.group.id, n.group.parentId]))
+  let cur = byId.get(selfId) || null
+  while (cur) {
+    if (cur === ancId) return true
+    cur = byId.get(cur) || null
+  }
+  return false
+}
+
+// GroupTree 和 PromptRow 须定义在模块作用域；否则每次父级刷新都会替换 DOM，打断拖拽和 IME 合成。
+function GroupTree(props: {
+  nodes: { group: PromptGroup; depth: number; code: string }[]
+  groups: PromptGroup[]
+  selGroupId: string | null
+  /** 宽档三栏树视图：按 depth 画层级引导线（窄档分组管理面板不画，保持 chips 面板轻量） */
+  wide?: boolean
+  onRename(id: string, name: string): void
+  /** 分组身份色点（该组第一条带色标记提示词的颜色；无则 null） */
+  dotColor(gid: string | null): string | null
+  onSelect(id: string | null): void
+  onAddChild(parent: string | null): void
+  onDelete(id: string): void
+  onToggle(id: string): void
+  onDropOn(movedId: string | null, targetId: string | null): void
+}): React.JSX.Element {
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const collapsed = new Set(props.groups.filter((g) => g.collapsed).map((g) => g.id))
+  const hidden = new Set<string>()
+  for (const n of props.nodes) {
+    if (hidden.has(n.group.id)) continue
+    if (collapsed.has(n.group.id)) {
+      for (const m of props.nodes) if (m.group.id !== n.group.id && isAncestorOf(props.nodes, n.group.id, m.group.id)) hidden.add(m.group.id)
+    }
+  }
+  const visibleNodes = props.nodes.filter((n) => !hidden.has(n.group.id))
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+      <div style={{ ...text.overline(), padding: `${SP.sm}px ${SP.md}px`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span>分组</span>
+        <button title="新建根分组" onClick={() => props.onAddChild(null)} style={{ background: 'none', border: 'none', color: ink(3), cursor: 'pointer', display: 'flex' }}><Ico.folderPlus size={14} /></button>
+      </div>
+      <div className="ai-scroll" style={{ overflowY: 'auto', flex: 1, padding: `0 ${SP.xs}px ${SP.sm}px` }}>
+        {visibleNodes.map((n) => {
+          const hasChildren = props.nodes.some((m) => m.group.parentId === n.group.id)
+          const collapsedFlag = collapsed.has(n.group.id)
+          return (
+            <GroupRow
+              key={n.group.id}
+              node={n}
+              hasChildren={hasChildren}
+              collapsedFlag={collapsedFlag}
+              wide={props.wide}
+              renaming={renamingId === n.group.id}
+              active={props.selGroupId === n.group.id}
+              dropTarget={dropTarget === n.group.id}
+              dot={props.dotColor(n.group.id)}
+              onRenameDone={(value) => {
+                const name = value?.trim().slice(0, 80)
+                if (name && name !== n.group.name) props.onRename(n.group.id, name)
+                setRenamingId(null)
+              }}
+              onStartRename={() => setRenamingId(n.group.id)}
+              onSelect={() => props.onSelect(n.group.id)}
+              onToggle={() => props.onToggle(n.group.id)}
+              onAddChild={() => props.onAddChild(n.group.id)}
+              onDelete={() => props.onDelete(n.group.id)}
+              onDragStart={() => { setDragId(n.group.id) }}
+              onDragOverRow={() => setDropTarget(dragId && dragId !== n.group.id ? n.group.id : null)}
+              onDrop={() => { if (dragId && dragId !== n.group.id && !isAncestorOf(props.nodes, dragId, n.group.id)) props.onDropOn(dragId, n.group.id); setDragId(null); setDropTarget(null) }}
+            />
+          )
+        })}
+        <div onClick={() => props.onSelect(null)} className="hv" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '4px 10px', borderRadius: R.sm, fontSize: 12, marginTop: 2, cursor: 'pointer', background: props.selGroupId === null ? semBg(accent(), 0.16) : 'transparent', color: props.selGroupId === null ? accentText() : ink(3) }}>
+          <Ico.prompts size={12} /> 全部提示词
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ===== 提示词行（两档共用：iOS inset-grouped 行；左缘 3px 色条=颜色身份，标题/两行摘要/meta 三层） =====
+
+function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectMode?: boolean; checked?: boolean; onToggleCheck?(): void }): React.JSX.Element {
+  const nvars = extractVars(props.p.body).length
+  const mark = promptMark(props.p.color)
+  // 左缘色条：选中态同色相压暗（promptMarkDeep），与选中底色叠层绘制（一张渐变背景即可，无额外节点）
+  const barColor = mark ? (props.active ? promptMarkDeep(mark) : mark) : null
+  const sub = props.p.summary?.trim() || bodyExcerpt(props.p.body) || (props.p.tags.length ? props.p.tags.slice(0, 3).map((t) => `#${t}`).join(' ') : '空提示词')
+  return (
+    <motion.div variants={staggerItem} className="hv" data-prompt-row onClick={props.onClick}
+      style={{
+        position: 'relative', display: 'flex', flexDirection: 'column', gap: 3,
+        padding: `${SP.sm + 1}px ${SP.md}px ${SP.sm + 1}px ${SP.md + 2}px`, cursor: 'pointer',
+        background: [
+          barColor ? `linear-gradient(90deg, ${barColor} 0, ${barColor} 3px, transparent 3px)` : null,
+          props.active ? semBg(accent(), 0.16) : 'transparent',
+        ].filter(Boolean).join(', ') || undefined,
+      }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        {props.selectMode && (
+          <button
+            onClick={(e) => { e.stopPropagation(); props.onToggleCheck?.() }}
+            title={props.checked ? '取消选择' : '选中'}
+            aria-label={props.checked ? '取消选择' : '选中'}
+            style={{
+              flex: 'none', width: 18, height: 18, padding: 0, cursor: 'pointer',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              borderRadius: R.pill, border: props.checked ? 'none' : `1px solid ${hairline(0.22)}`,
+              background: props.checked ? accent() : 'transparent', color: props.checked ? gradient.onPrimary() : 'transparent',
+            }}>
+            {props.checked && <Check size={12} strokeWidth={3} />}
+          </button>
+        )}
+        {props.p.pinned && <Ico.pin size={11} style={{ color: sem.warn, flex: 'none' }} />}
+        <span style={{ ...text.body(), fontWeight: 650, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: props.active ? accentText() : ink(1) }}>{props.p.title || '未命名'}</span>
+        <span style={{ ...text.faint(), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{relTime(props.p.updatedAt)}</span>
+      </div>
+      <span style={{
+        ...text.dim(), lineHeight: 1.45, display: '-webkit-box', WebkitBoxOrient: 'vertical',
+        WebkitLineClamp: 2, overflow: 'hidden', textOverflow: 'ellipsis', wordBreak: 'break-all',
+      }}>{sub}</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 15, overflow: 'hidden' }}>
+        {props.p.kind !== 'snippet' && (
+          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : props.p.kind === 'command' ? '命令' : '自动化'}</span>
+        )}
+        {props.p.tags.slice(0, 2).map((t) => <span key={t} style={tagPill}>#{t}</span>)}
+        <span style={{ flex: 1 }} />
+        {props.p.useCount > 0 && <span style={{ ...text.faint(), fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{props.p.useCount} 次</span>}
+        {nvars > 0 && <Badge color="purple">{'{{}}'}{nvars}</Badge>}
+        {props.p.rating && (props.p.rating.good > 0 || props.p.rating.bad > 0) && (
+          <span style={{ fontSize: 10, fontWeight: 700, color: props.p.rating.good >= props.p.rating.bad ? sem.run : sem.danger, flexShrink: 0 }}>
+            {props.p.rating.good >= props.p.rating.bad ? '✓' : '✗'} {Math.abs(props.p.rating.good - props.p.rating.bad)}
+          </span>
+        )}
+      </div>
+    </motion.div>
+  )
+}
+
+// 名称草稿由原生输入框保管到提交；拼音预编辑和候选选择不能触发重命名。
+function GroupNameInput(props: { name: string; onDone(value?: string): void }): React.JSX.Element {
+  const composing = useRef(false)
+  const finished = useRef(false)
+  const finish = (value?: string): void => {
+    if (finished.current) return // Enter/Esc 卸载输入框引发的 blur 不再二次提交
+    finished.current = true
+    props.onDone(value)
+  }
+  return (
+    <input autoFocus aria-label="分组名称" defaultValue={props.name}
+      onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+      onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={(e) => {
+        composing.current = false
+        if (document.activeElement !== e.currentTarget) finish(e.currentTarget.value)
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' && e.key !== 'Escape') return
+        e.stopPropagation()
+        if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+        e.preventDefault()
+        finish(e.key === 'Enter' ? e.currentTarget.value : undefined)
+      }}
+      onBlur={(e) => { if (!composing.current) finish(e.currentTarget.value) }}
+      style={{ flex: 1, minWidth: 0, fontSize: 12.5, background: fill(1), border: 'none', borderRadius: R.sm, padding: '2px 6px', color: ink(1), outline: 'none' }} />
+  )
+}
+
 // ===== 分组树行 =====
 
 function GroupRow(props: {
@@ -1240,12 +1268,10 @@ function GroupRow(props: {
   /** 宽档树视图开关：depth>0 时按祖先层画 1px hairline 竖向引导线（连接父子；窄档不画） */
   wide?: boolean
   renaming: boolean
-  renameVal: string
   active: boolean
   dropTarget: boolean
   dot: string | null
-  onRename(v: string): void
-  onRenameDone(save: boolean): void
+  onRenameDone(value?: string): void
   onStartRename(): void
   onSelect(): void
   onToggle(): void
@@ -1285,10 +1311,7 @@ function GroupRow(props: {
       <span style={{ ...text.mono(10.5), color: ink(3), background: fill(2), borderRadius: R.pill, padding: '1px 6px', minWidth: 16, textAlign: 'center' }}>{props.node.code}</span>
       {props.dot && <span title="组内带色标记" style={{ width: 6, height: 6, borderRadius: R.pill, background: props.dot, flex: 'none' }} />}
       {props.renaming ? (
-        <input autoFocus value={props.renameVal} onChange={(e) => props.onRename(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') props.onRenameDone(true); if (e.key === 'Escape') props.onRenameDone(false) }}
-          onBlur={() => props.onRenameDone(true)}
-          style={{ flex: 1, minWidth: 0, fontSize: 12.5, background: fill(1), border: 'none', borderRadius: R.sm, padding: '2px 6px', color: ink(1), outline: 'none' }} />
+        <GroupNameInput name={g.name} onDone={props.onRenameDone} />
       ) : (
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.name}</span>
       )}

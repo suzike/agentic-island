@@ -591,6 +591,10 @@ async function audit(f, cdp) {
 function killTree(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode) return
   const result = spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+  // 子进程可能在 exitCode 检查和 taskkill 之间已退出（128）。仅确认 PID 已不存在才视为清理完成。
+  if (!result.error && result.status === 128) {
+    try { process.kill(child.pid, 0) } catch (e) { if (e.code === 'ESRCH') return }
+  }
   if (result.error || result.status !== 0) throw Error(`无法清理本次 Electron 进程树（PID ${child.pid}）：${result.error?.message || result.status}`)
 }
 let interrupted = false
@@ -613,6 +617,11 @@ async function run(mode) {
   } catch (e) { failure = e }
   finally {
     const errors = []; if (failure) errors.push(failure)
+    // 先让本次隔离实例自行退出并收好子进程；仍运行才用 taskkill /T 兜底。
+    if (cdp && active && active.exitCode === null && !active.signalCode) {
+      await cdp.eval('window.island.quitApp(); true').catch(() => {})
+      for (let i = 0; i < 30 && active.exitCode === null && !active.signalCode; i++) await delay(100)
+    }
     try { cdp?.close() } catch (e) { errors.push(e) }
     try { killTree(active) } catch (e) { errors.push(e) } finally { active = undefined }
     try { await rm(f.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }) } catch (e) { errors.push(e) }

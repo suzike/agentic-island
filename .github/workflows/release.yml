@@ -37,6 +37,9 @@ jobs:
       - name: Build NSIS installer
         run: npm run package
 
+      - name: Verify packaged app and clean NSIS install/uninstall
+        run: npm run verify:package
+
       - name: Generate checksum
         shell: pwsh
         run: |

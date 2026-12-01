@@ -661,6 +661,7 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
               key={r.id}
               r={r}
               open={openId === r.id && !multi}
+              run={runs[r.id]}
               batchMode={multi}
               selected={multiSel.has(r.id)}
               onToggleSelect={() => setMultiSel((s) => {

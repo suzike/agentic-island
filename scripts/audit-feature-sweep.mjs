@@ -9,9 +9,11 @@ const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const profile = await mkdtemp(join(tmpdir(), 'aiisland-feature-sweep-'))
 const port = 9366
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const TABS = ['agents', 'accept', 'ask', 'shortcuts', 'todos', 'notes', 'news', 'review', 'repos', 'term', 'settings']
+const TABS = ['agents', 'loop', 'accept', 'ask', 'prompts', 'shortcuts', 'todos', 'notes', 'news', 'review', 'repos', 'term', 'settings']
 const EXPECT = {
   agents: ['暂无活动 Agent'],
+  loop: ['规则'],
+  prompts: ['新建', '分组'],
   accept: ['还没有可验收'],
   ask: ['我们应该如何降低'],
   shortcuts: ['写周报'],

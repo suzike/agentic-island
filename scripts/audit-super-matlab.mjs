@@ -86,7 +86,7 @@ async function audit() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), PREFIX))), home = join(root, 'hub'), work = join(root, 'matlab')
   const controller = new AbortController(), { signal } = controller
   const cancel = () => controller.abort(new Finding('审计收到终止信号'))
-  const timer = setTimeout(() => controller.abort(new Finding('审计超时，未取得全部证据')), 120_000)
+  const timer = setTimeout(() => controller.abort(new Finding(`${phase}超时，未取得全部证据`)), 120_000)
   const guarded = (p) => new Promise((done, fail) => {
     const stop = () => fail(signal.reason)
     if (signal.aborted) return stop()

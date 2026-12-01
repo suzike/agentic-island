@@ -289,6 +289,19 @@ async function main() {
     await sleep(800)
     ok((await evalJs('document.body.innerText')).includes('验收 · 未验证'), '复盘事实卡出现验收统计')
 
+    // 两条有真实证据的隔离留档，一条已验收、一条待核对；批删不得越过当前筛选。
+    await evalJs(`document.querySelector('[data-main-tab="accept"]').click(); true`)
+    const clickExact = label => waitFor(`(() => { const b = [...document.querySelectorAll('#main-tab-panel button')].find(x => x.textContent.trim() === ${JSON.stringify(label)}); if (!b || b.disabled) return false; b.click(); return true })()`)
+    const storedIds = `window.island.loadState().then(s => (s.acceptance || []).map(r => ({ id: r.id, status: r.status })))`
+    const before = await evalJs(storedIds)
+    if (before.length !== 2 || before.filter(r => r.status === 'accepted').length !== 1) throw new Error('批删前两条验收夹具的状态不符')
+    const survivor = before.find(r => r.status !== 'accepted').id
+    ok(await clickExact('已验收 1'), '按已验收筛选')
+    ok(await evalJs(`(() => { const b = document.querySelector('#main-tab-panel [title="多选（批量删除留档）"]'); b?.click(); return !!b })()`), '进入留档多选')
+    ok(await clickExact('全选') && await clickExact('删除'), '只全选当前筛选结果并显示确认')
+    ok(await waitFor(`document.querySelector('#main-tab-panel').textContent.includes('确认删除（1）')`) && (await evalJs(storedIds)).length === 2, '确认前两条留档均保留')
+    ok(await clickExact('确认删除（1）'), '确认删除选中的一条留档')
+    ok(await waitFor(`(${storedIds}).then(rows => rows.length === 1 && rows[0].id === ${JSON.stringify(survivor)})`), '删除持久化且筛选外的留档原样保留')
   } finally {
     try { ws.close() } catch { /* */ }
   }

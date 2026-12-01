@@ -10,7 +10,8 @@ const outputDir = process.env.AIISLAND_CAPTURE_DIR || join(root, 'screenshots')
 const captureOnly = process.env.AIISLAND_CAPTURE_ONLY || ''
 const profile = await mkdtemp(join(tmpdir(), 'agentic-island-docs-'))
 // 截图文件名带版本后缀（README 引用同一批名字）：从 package.json 派生，发版时不会再漏改
-const versionTag = 'v' + JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version.split('.').join('')
+const version = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version
+const versionTag = 'v' + version.split('.').join('')
 
 const now = Date.now()
 const day = 86_400_000
@@ -225,7 +226,7 @@ try {
 
   const ready = await evaluate(`(async () => {
     for (let i = 0; i < 60; i++) {
-      if (window.island && document.querySelector('[data-main-tab="ask"]') && getComputedStyle(document.documentElement).getPropertyValue('--accent-text-max-l').trim() === '0.40') {
+      if (window.island && document.querySelector('[data-main-tab="ask"]') && document.querySelector('.brand-version')?.textContent.trim() === ${JSON.stringify('v' + version)} && getComputedStyle(document.documentElement).getPropertyValue('--accent-text-max-l').trim() === '0.40') {
         const s = await window.island.loadState(), r = await window.island.superRulesRead();
         return s?.theme === ${JSON.stringify(demoState.theme)} && s?.islandWidth === ${demoState.islandWidth} && r.path === ${JSON.stringify(join(profile, 'demo-autoloop', 'rules.json'))};
       }
@@ -255,6 +256,18 @@ try {
       return Boolean(tab?.textContent?.trim().startsWith(${JSON.stringify(tab)}))
     })()`)
     if (!active) throw new Error(`Main tab did not switch to ${tab}`)
+    if (tab === '提示词') {
+      // 只操作隔离演示分组，不拍系统输入法候选窗（候选词可能含机器上的私人词库）。
+      const opened = await evaluate(`(() => {
+        const row = document.querySelector('#main-tab-panel [draggable="true"]')
+        row?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        return Boolean(row)
+      })()`)
+      if (!opened) throw new Error('未找到演示分组，无法截取重命名界面')
+      await sleep(150)
+      if (!await evaluate(`(() => { const input = document.querySelector('#main-tab-panel input[aria-label="分组名称"]:focus'); input?.select(); return Boolean(input) })()`)) throw new Error('截图前分组编辑框未获焦')
+      await cdp.send('Input.insertText', { text: '工程模板' })
+    }
     if (tab === '终端') {
       const terminalCwd = 'C:\\Windows\\System32'
       const toolsOpened = await evaluate(`(() => { const button=[...document.querySelectorAll('[title]')].find((item)=>item.title?.includes('命令工具、历史与收藏')); button?.click(); return Boolean(button) })()`)
@@ -368,7 +381,7 @@ try {
   }
 
   // captureOnly：只重截一个分区（迭代调样式用）。键 = 分区中文名的小写英文别名。
-  const ONLY = { terminal: ['终端', 'terminal'], loop: ['循环', 'loop'], ask: ['问答', 'ask'], settings: ['设置', 'settings'] }
+  const ONLY = { terminal: ['终端', 'terminal'], loop: ['循环', 'loop'], ask: ['问答', 'ask'], prompts: ['提示词', 'prompts'], settings: ['设置', 'settings'] }
   if (captureOnly && ONLY[captureOnly]) {
     const [label, file] = ONLY[captureOnly]
     await capture(label, `${file}-${versionTag}.png`)
@@ -376,6 +389,7 @@ try {
     await capture('问答', `ask-${versionTag}.png`)
   }
   if (!captureOnly) {
+    await capture('提示词', `prompts-${versionTag}.png`)
     await capture('快捷', `shortcuts-${versionTag}.png`)
     await capture('待办', `todos-${versionTag}.png`)
     await capture('灵感便签', `notes-${versionTag}.png`)
