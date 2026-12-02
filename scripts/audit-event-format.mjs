@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 const root = process.cwd()
 // 审计跑 out/ 产物：源码比构建新时必须停下，避免把旧构建的失败误判成产品问题。
 const bundle = join(root, 'out', 'main', 'index.js')
-const sources = ['src/main/super/ingress-server.ts', 'src/main/super/source-format-store.ts', 'src/main/super/emit.ts', 'src/renderer/src/components/SuperSourceEmit.tsx', 'src/renderer/src/components/SuperConfigStudio.tsx', 'src/renderer/src/components/SuperSourceKeys.tsx', 'src/renderer/src/logic/super-format-draft.ts']
+const sources = ['src/main/super/ingress-server.ts', 'src/main/super/source-format-store.ts', 'src/main/super/emit.ts', 'src/main/net-header-safety.ts', 'src/renderer/src/components/SuperSourceEmit.tsx', 'src/renderer/src/components/SuperConfigStudio.tsx', 'src/renderer/src/components/SuperSourceKeys.tsx', 'src/renderer/src/logic/super-format-draft.ts']
 if (!existsSync(bundle)) { console.error('缺少 out/ 构建产物；先运行 npm run build'); process.exit(1) }
 const newest = Math.max(...sources.map((file) => statSync(join(root, file)).mtimeMs))
 if (statSync(bundle).mtimeMs < newest) { console.error('out/ 比源码旧；先运行 npm run build 再审计'); process.exit(1) }

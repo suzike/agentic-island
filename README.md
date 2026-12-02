@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.9.0](https://img.shields.io/badge/release-v1.9.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.0)
+[![Release v1.9.1](https://img.shields.io/badge/release-v1.9.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.0 · 循环编排中的通用事件映射与本机入站口" width="880"/>
+<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.1 · 循环编排中的通用事件映射与本机入站口" width="880"/>
 
 </div>
 
@@ -35,7 +35,7 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.9.0 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
+## v1.9.1 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
 
 循环编排不再只接受手填的 type/subject：任意来源的 JSON 在来源卡里声明路径映射，本机脚本/CI 用来源密钥 POST 到入站口，就会自动归一化并触发规则。想要新接入，不再需要改代码或写上游适配器，在编排工作台里自己配。
 
@@ -45,7 +45,8 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 - **去重与排错**：事件 id 透传上游去重，Webhook 重试不会重复启动 Agent；回执显示派发/暂停条数与“重复事件，已去重”。错误密钥、超限、坏报文、转发失败都会进入“本次运行最近入站”，但绝不记录密钥或原始载荷。
 - **安全与前提**：仅回环监听、来源密钥常量时间比较、错误预检、损坏映射文件先备份、发现文件不抢存活实例；面板用“来源已保存/中台可用 · API 密钥 · 入站口”三项检查明确告诉你还差什么；改名/删除不会自动迁移或吊销已有密钥，会显式提示重新生成。
 - **范围**：本机入站服务脚本/CI，云端 Webhook 仍需上游适配器或本机中继；一次 POST 一个事件，映射只支持简单路径，不替代上游的签名验证与批量能力。
-- **验证**：108 个离线测试；`audit:event-format` 隔离 Electron 真实 HTTP 全链（样例校验 / 401 / 映射转发 / 就绪检查 / 折叠态重挂载 / 保存后迁移）；类型检查、生产构建、对比度硬失败 0；回归循环平台与飞书审批全部真实隔离审计。
+- **稳定性补丁（1.9.1）**：某些本机缓存/Cookie/旧配置会把 U+2018 等非 Latin1 字符带进出站请求头，Electron 会抛未捕获异常并弹模态框，阻塞主进程。现在在 `global fetch` / `net.fetch` 的 `init.headers` 边界处理：非敏感头（如 `link`）丢弃，敏感头/控制字符显式失败，ASCII 原样；不再让整岛卡死。
+- **验证**：109 个离线测试（新增 `test-header-safety`）；`audit:event-format` 隔离 Electron 真实 HTTP 全链（样例校验 / 401 / 映射转发 / 就绪检查 / 折叠态重挂载 / 保存后迁移）；类型检查、生产构建、对比度硬失败 0；回归循环平台与飞书审批全部真实隔离审计。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -202,7 +203,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.9.0.exe
+Agentic-Island-Setup-1.9.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。
@@ -301,7 +302,7 @@ npm run demo:plan       # 向运行中的应用注入计划审阅演示
 npm run probe           # hooks 接入诊断与事件跟踪
 ```
 
-`npm test` 当前顺序执行 108 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；通用事件接入覆盖任意 JSON 路径映射、本机入站鉴权/事件 id 去重/失败日志/规则保存后对账；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决与 CLI 参数隔离。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
+`npm test` 当前顺序执行 109 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；通用事件接入覆盖任意 JSON 路径映射、本机入站鉴权/事件 id 去重/失败日志/规则保存后对账；请求头安全边界覆盖非 Latin1 降级与 Headers 幂等包装；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决与 CLI 参数隔离。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
 
 `.github/workflows/release.yml` 提供可重复的 Windows Release 门禁：在 GitHub Windows runner 上重新安装依赖、执行类型检查和全部离线测试、生成 NSIS 安装包与 SHA-256，并上传到指定草稿 Release 后发布。
 
