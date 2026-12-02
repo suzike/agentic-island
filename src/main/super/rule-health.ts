@@ -20,8 +20,16 @@ export type RuleDay = {
   retries: number
 }
 
-/** 重启不重复计数：已入账的 run 键（环形封顶）+ 每规则上次健康等级（恶化沿基线）。 */
-type HealthCache = { seen: string[]; days: RuleDay[]; grades?: Record<string, SuperRuleHealth['grade']> }
+/** 重启不重复计数：已入账的 run/ask 键（环形封顶）、每个 run 已计过的重试次数、每规则上次健康等级（恶化沿基线）。 */
+type HealthCache = {
+  seen: string[]
+  days: RuleDay[]
+  grades?: Record<string, SuperRuleHealth['grade']>
+  /** 已计过的 ask 卡键（provider:cardId）——同一张卡只算一次"打断" */
+  seenAsks?: string[]
+  /** provider:runId → 已计入 retries 的 attempts 水位（重启后继续增量计数） */
+  retrySeen?: Record<string, number>
+}
 
 const DAY_MS = 86400000
 /** 横幅条目存活窗（与 freeze 警示同量级）；恶化沿只在边沿响一次，超时自然消失。 */
@@ -31,6 +39,12 @@ const dayKey = (ms: number): string => new Date(ms).toISOString().slice(0, 10)
 export class RuleHealth {
   private days: RuleDay[] = []
   private seen = new Set<string>()
+  /** 已入账的 ask 卡键（provider:cardId）：同一张卡在多次快照里只算一次 */
+  private seenAsks = new Set<string>()
+  /** provider:runId → 已计入的 attempts 水位（重试次数按增量入账） */
+  private retrySeen = new Map<string, number>()
+  /** load() 的并发去重句柄：未 ready 时的 decide/ingestAsks 排队到加载完成 */
+  private loading: Promise<void> | null = null
   /** WP-7 恶化沿基线：每规则上次评分等级（持久化，重启不重响） */
   private grades = new Map<string, SuperRuleHealth['grade']>()
   /** 横幅表（字段名避让 warnings() 方法，否则实例字段会遮蔽原型方法） */
@@ -51,6 +65,12 @@ export class RuleHealth {
       const cache: HealthCache = JSON.parse(await readFile(join(this.dir, 'health.json'), 'utf8'))
       this.days = Array.isArray(cache.days) ? cache.days : []
       this.seen = new Set(cache.seen ?? [])
+      this.seenAsks = new Set(cache.seenAsks ?? [])
+      if (cache.retrySeen && typeof cache.retrySeen === 'object') {
+        for (const [key, n] of Object.entries(cache.retrySeen)) {
+          if (typeof n === 'number' && Number.isFinite(n) && n >= 0) this.retrySeen.set(key, n)
+        }
+      }
       if (cache.grades && typeof cache.grades === 'object') {
         for (const [rule, grade] of Object.entries(cache.grades)) {
           if (grade === 'A' || grade === 'B' || grade === 'C' || grade === 'D') this.grades.set(rule, grade)
@@ -58,6 +78,13 @@ export class RuleHealth {
       }
     } catch { /* 首次运行无缓存 */ }
     this.ready = true
+  }
+
+  /** 保证 load 只跑一次（未 ready 时 decide/ingestAsks 用它排队，避免被异步水合覆盖）。 */
+  ensureLoaded(): Promise<void> {
+    if (this.ready) return Promise.resolve()
+    if (!this.loading) this.loading = this.load()
+    return this.loading
   }
 
   /** 每次快照调用：新终态 run 入账（done/nothing/cancelled + tokens/cost）。返回本次新入账的条目（index.ts 据此挂完成提醒与 autoPromote 观察）。 */
@@ -84,8 +111,45 @@ export class RuleHealth {
     return fresh
   }
 
+  /** 每次快照调用：未拍板的 ask 卡按卡入账一次（askPerOutcome 的"打断"分子）。
+   *  只统计 kind==='ask' 且有规则归属的卡；notice 是通知不是决策，不污染人工负担指标。
+   *  岛离线期间创建又关闭的卡不会出现在快照里——如实少计，不推断。 */
+  ingestAsks(asks: { provider: string; cardId: number; kind: 'ask' | 'notice'; rule: string | null }[]): void {
+    if (!this.ready) return
+    let changed = false
+    for (const a of asks) {
+      if (a.kind !== 'ask' || !a.rule) continue
+      const key = `${a.provider}:${a.cardId}`
+      if (this.seenAsks.has(key)) continue
+      this.seenAsks.add(key)
+      this.day(a.rule, dayKey(this.now())).asks += 1
+      changed = true
+    }
+    if (changed) { this.prune(); void this.flush() }
+  }
+
+  /** 每次快照调用：按 attempts 增量累计重试（同一轮的多次重试都算，重启后从持久化水位继续）。
+   *  attempts 只在运行/排队轮上可见；轮终态后从 work 消失，水位保留在 retrySeen 里等待清理。 */
+  ingestWork(work: { provider: string; runId: number; rule: string; attempts: number }[]): void {
+    if (!this.ready) return
+    let changed = false
+    for (const w of work) {
+      if (w.attempts <= 0) continue
+      const key = `${w.provider}:${w.runId}`
+      const prev = this.retrySeen.get(key) ?? 0
+      const delta = w.attempts - prev
+      if (delta <= 0) continue
+      this.retrySeen.set(key, w.attempts)
+      this.day(w.rule, dayKey(this.now())).retries += delta
+      changed = true
+    }
+    if (changed) { this.prune(); void this.flush() }
+  }
+
   /** 裁决入账：answer=签收（resolve=nothing 语义并入当日 asks 计数之外单独记） */
   decide(rule: string, action: 'answer' | 'resolve'): void {
+    // 启动早期 health.json 尚未水合：排队到 load 完成后再记，否则会被 load 覆盖丢失
+    if (!this.ready) { void this.ensureLoaded().then(() => this.decide(rule, action)); return }
     const row = this.day(rule, dayKey(this.now()))
     if (action === 'answer') row.accepted += 1
     else row.rejected += 1
@@ -101,11 +165,16 @@ export class RuleHealth {
     return row
   }
 
-  /** 缓存只保 30 天聚合 + 最近 5000 个 run 键。 */
+  /** 缓存只保 30 天聚合 + 最近 5000 个 run/ask 键 + 最近 2000 个重试水位。 */
   private prune(): void {
     const cutoff = dayKey(this.now() - 30 * DAY_MS)
     this.days = this.days.filter((r) => r.day >= cutoff)
     this.seen = new Set([...this.seen].slice(-5000))
+    this.seenAsks = new Set([...this.seenAsks].slice(-5000))
+    if (this.retrySeen.size > 2000) {
+      const keep = [...this.retrySeen.entries()].slice(-2000)
+      this.retrySeen = new Map(keep)
+    }
   }
 
   private async flush(): Promise<void> {
@@ -113,7 +182,13 @@ export class RuleHealth {
       try {
         await mkdir(this.dir, { recursive: true })
         const grades = this.grades.size ? Object.fromEntries(this.grades) : undefined
-        await writeFile(join(this.dir, 'health.json'), JSON.stringify({ seen: [...this.seen], days: this.days, ...(grades ? { grades } : {}) } satisfies HealthCache), 'utf8')
+        await writeFile(join(this.dir, 'health.json'), JSON.stringify({
+          seen: [...this.seen],
+          days: this.days,
+          ...(grades ? { grades } : {}),
+          ...(this.seenAsks.size ? { seenAsks: [...this.seenAsks] } : {}),
+          ...(this.retrySeen.size ? { retrySeen: Object.fromEntries(this.retrySeen) } : {})
+        } satisfies HealthCache), 'utf8')
       } catch { /* 磁盘异常不阻塞主链路 */ }
     })
     this.queue.catch(() => {})
@@ -141,9 +216,9 @@ export class RuleHealth {
     return [...this.warnMap.values()].sort((a, b) => a.at - b.at).map((w) => ({ ...w }))
   }
 
-  /** 渲染层快照合并用：近 14 天评分。 */
-  score(rule: string): SuperRuleHealth {
-    return score(this.days.filter((r) => r.rule === rule), this.now())
+  /** 渲染层快照合并用：近 14 天评分（verifyPassRate 来自最近轮次的验证证据，无证据不传）。 */
+  score(rule: string, verifyPassRate?: number): SuperRuleHealth {
+    return score(this.days.filter((r) => r.rule === rule), this.now(), verifyPassRate)
   }
 
   /** WP-7 周回顾（super-health.weekly 下发）：单规则的周桶（按周升序）。 */

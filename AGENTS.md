@@ -13,7 +13,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ```bash
 npm run dev          # 开发运行（app ready 会自动安装全局 hooks；AIISLAND_SKIP_HOOKS=1 可跳过）
 npm run typecheck    # 两套 tsconfig（node=main/preload+shared, web=renderer+shared）
-npm test             # 顺序执行 94 个离线 test-*.ts（排除真实 Claude 登录探针）
+npm test             # 顺序执行 104 个离线 test-*.ts（排除真实 Claude 登录探针）
 npm run build        # electron-vite 三端构建
 npm run package      # NSIS 安装包（原生模块经 asarUnpack **/*.node）
 npm run verify:package # 隔离启动 unpacked、静默安装/启动/卸载 NSIS
@@ -41,6 +41,13 @@ node --experimental-strip-types scripts/test-recording-export-e2e.ts # 真实 FF
 node --experimental-strip-types scripts/test-terminal-workspace.ts # 终端现场迁移、加密与脱敏
 node --experimental-strip-types scripts/test-terminal-project.ts # 项目任务发现与健康检查
 node --experimental-strip-types scripts/test-super-agent.ts  # 循环分区：归一化 + 假中台端到端（拍板/停止/规则/why）
+node --experimental-strip-types scripts/test-rule-routing.ts # 配置面路由体检：断链/重叠/自触发/回发环/事件试投
+node --experimental-strip-types scripts/test-super-loop-e2e.ts # 计划→部署→绑定→追踪→验收→反馈 全链离线集成
+npm run audit:super     # 流水线节点语义跳转
+npm run audit:super-chain -- --both # 建链/断点续写/Profile/未路由入口（fresh+demo+narrow）
+npm run audit:super-plans   # 计划真实 IPC 入库→部署→绑定→计划库→计划图节点 Inspector
+npm run audit:super-routing # 编排工作台路由体检与事件试投（命中/无人接手）
+npm run audit:startup   # 冷启动到窗口可见耗时与桥端口
 npm run audit:terminal # 隔离 Electron 验证输入、退出码、危险确认与恢复
 npm run audit:ask      # 隔离 Electron 验证回答方法、气泡分析与窄宽布局
 npm run audit:contrast # 全岛像素级对比度审计（2 主题 × 12 分区，硬失败线 3.0）

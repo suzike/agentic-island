@@ -8,6 +8,7 @@
 // raw-node 可加载：仅类型导入 protocol + node 内置，运行时依赖全部由 index.ts 注入。
 
 import { EventEmitter } from 'events'
+import type { SuperProviderManifest } from '../shared/super-provider-manifest'
 import type {
   SuperActionResult,
   SuperAgentSnapshot,
@@ -21,6 +22,7 @@ import type {
   SuperRule,
   SuperSkippedEvent,
   SuperSpend,
+  SuperSpendWindow,
   SuperTimer,
   SuperUnroutedEvent,
   SuperWhyLine,
@@ -80,6 +82,8 @@ export interface SuperProvider extends EventEmitter {
   readonly id: string
   readonly label: string
   status(): SuperProviderStatus
+  /** SDK v2：可选 manifest（版本/传输/本机性或远程/能力声明） */
+  manifest?(): SuperProviderManifest
   collect(): SuperProviderData
   /** 开始周期性拉取（幂等；未启用时是空操作） */
   start(): void
@@ -106,6 +110,17 @@ const EMPTY_PIPELINE: SuperPipeline = {
   sources: 0, rules: 0, pausedRules: 0, queued: 0, retrying: 0, running: 0,
   unknown: 0, doneToday: 0, nothingToday: 0, attention: 0, timers: 0
 }
+
+/** 多提供方用量合并：轮数与缺失计数相加；token/cost 只加已上报部分（null 不折成 0 参与判断，
+ *  但缺报轮数由 missing* 如实单列——与单中台部分上报的口径一致）。 */
+const mergeSpendWindow = (a: SuperSpendWindow, b: SuperSpendWindow): SuperSpendWindow => ({
+  rounds: a.rounds + b.rounds,
+  tokens: a.tokens === null && b.tokens === null ? null : (a.tokens ?? 0) + (b.tokens ?? 0),
+  cached: a.cached === null && b.cached === null ? null : (a.cached ?? 0) + (b.cached ?? 0),
+  costUsd: a.costUsd === null && b.costUsd === null ? null : (a.costUsd ?? 0) + (b.costUsd ?? 0),
+  missingTokens: a.missingTokens + b.missingTokens,
+  missingCost: a.missingCost + b.missingCost
+})
 
 const EMPTY_DATA: SuperProviderData = {
   decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [],
@@ -140,7 +155,8 @@ export class SuperAgentStore extends EventEmitter {
     const history: SuperHistoryItem[] = []
     const timers: SuperTimer[] = []
     const components: SuperComponent[] = []
-    const facts: SuperFactPulse[] = []
+    // 各实例 seq 独立：先按实例分组保留最近 12 条，再公平合并，避免新实例的低 seq 被老实例的高 seq 全部挤掉
+    const factGroups: SuperFactPulse[][] = []
     const skipped: SuperSkippedEvent[] = []
     const elsewhere: SuperElsewhere[] = []
     const unrouted: SuperUnroutedEvent[] = []
@@ -155,15 +171,28 @@ export class SuperAgentStore extends EventEmitter {
       history.push(...data.history)
       timers.push(...data.timers)
       components.push(...data.components)
-      facts.push(...data.facts)
+      factGroups.push((data.facts || []).slice(-12))
       skipped.push(...data.skipped)
       elsewhere.push(...data.elsewhere)
       unrouted.push(...data.unrouted || [])
-      if (data.spend) spend = data.spend
+      if (data.spend) {
+        spend = spend
+          ? { today: mergeSpendWindow(spend.today, data.spend.today), week: mergeSpendWindow(spend.week, data.spend.week) }
+          : data.spend
+      }
       for (const k of Object.keys(pipeline) as (keyof SuperPipeline)[]) pipeline[k] += data.pipeline[k] || 0
     }
-    // 事实按 seq 升序（多提供方时各自 seq 独立，排序只为渲染稳定；渲染层按 seq 去重播放）
-    facts.sort((a, b) => a.seq - b.seq)
+    // 事实合并：每个实例先拿到基础配额（至少 1 条），剩余名额按时间新旧补齐；最终按时间/seq 稳定排序。
+    const factBase = Math.max(1, Math.floor(12 / Math.max(1, factGroups.length)))
+    const picked: SuperFactPulse[] = []
+    const rest: SuperFactPulse[] = []
+    for (const g of factGroups) {
+      picked.push(...g.slice(-factBase))
+      rest.push(...g.slice(0, Math.max(0, g.length - factBase)))
+    }
+    rest.sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || b.seq - a.seq)
+    while (picked.length < 12 && rest.length) picked.push(rest.shift() as SuperFactPulse)
+    picked.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.seq - b.seq)
     return {
       providers: this.providers.map((p) => p.status()),
       decisions,
@@ -177,7 +206,7 @@ export class SuperAgentStore extends EventEmitter {
       skipped: skipped.sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 20),
       elsewhere,
       unrouted: unrouted.slice(0, 20),
-      facts: facts.slice(-12),
+      facts: picked.slice(-12),
       updatedAt: Date.now()
     }
   }

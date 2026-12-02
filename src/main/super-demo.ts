@@ -4,6 +4,8 @@
 
 import { EventEmitter } from 'events'
 import type { SuperProviderStatus } from '../shared/protocol'
+// @ts-expect-error 5097: raw-node tests need the .ts suffix
+import { manifestOf, type SuperProviderManifest } from '../shared/super-provider-manifest.ts'
 import { normalizeAutoloopState } from './autoloop-provider'
 import type { SuperProvider, SuperProviderData } from './super-agent'
 
@@ -98,6 +100,10 @@ export class DemoSuperProvider extends EventEmitter implements SuperProvider {
   private factTimer: NodeJS.Timeout | null = null
   private factCycle = ['ingest', 'started', 'result', 'createCard', 'ask', 'tick']
 
+  manifest(): SuperProviderManifest {
+    return manifestOf(this, { runtime: 'demo', supportsCursor: false, supportsActionTicket: false })
+  }
+
   status(): SuperProviderStatus {
     return {
       id: this.id,
@@ -109,6 +115,7 @@ export class DemoSuperProvider extends EventEmitter implements SuperProvider {
       url: 'demo://agent-autoloop',
       detail: '演示模式',
       keyConfigured: true,
+      capabilities: { answer: true, ruleAction: true, historyPage: true, why: true, verify: true, freeze: true, budget: true, checkpoint: false, handoff: false },
       updatedAt: this.last || Date.now()
     }
   }

@@ -21,10 +21,11 @@ import { SuperSourceRaw } from './SuperSourceRaw'
 import { SuperElsewhere } from './SuperElsewhere'
 import { SuperRuleTemplates } from './SuperRuleTemplates'
 import { SuperChainComposer } from './SuperChainComposer'
-import { SuperAiComposer, type AiReplaceResult } from './SuperAiComposer'
+import { SuperAiComposer, type AiBundleResult, type AiReplaceResult, type AiRollbackResult } from './SuperAiComposer'
 import { SuperChainGraph } from './SuperChainGraph'
+import { SuperRoutingDiagnostics } from './SuperRoutingDiagnostics'
 import { SuperToolMatrix } from './SuperToolMatrix'
-import { buildChain, messageOf, prettyChain, type ChainDoc, type ChainSeed } from '../logic/chainComposer'
+import { buildBundle, buildChain, messageOf, prettyChain, type ChainBundleDoc, type ChainDoc, type ChainSeed } from '../logic/chainComposer'
 import type { PackTemplateInfo } from '../logic/aiOrchestrator'
 import { SuperProfilePanel } from './SuperProfilePanel'
 import type { ProfileSide } from '../logic/reviewGate'
@@ -44,6 +45,9 @@ interface SuperConfigStudioProps {
   initialAiOpen?: boolean
   /** 打开时预填的需求文本（终端「转 AI 编排」把失败现场灌进来） */
   initialRequirement?: string
+  /** 诊断 → 修订：直接进入该规则修订态（问题描述预填诊断建议） */
+  initialReviseRule?: string
+  initialProblem?: string
   initialChain?: ChainSeed
   profileSide: ProfileSide
   onProfileSave: (side: ProfileSide) => void
@@ -137,7 +141,7 @@ function TagInput({ values, onChange, placeholder }: { values: string[]; onChang
   )
 }
 
-export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen, initialRequirement, initialChain, profileSide, onProfileSave, recentCwds, demo, llmReady, liveSchedules, onOpenTerminalRun }: SuperConfigStudioProps): React.JSX.Element {
+export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen, initialRequirement, initialReviseRule, initialProblem, initialChain, profileSide, onProfileSave, recentCwds, demo, llmReady, liveSchedules, onOpenTerminalRun }: SuperConfigStudioProps): React.JSX.Element {
   const [nav, setNav] = useState<StudioNav>(initialNav || 'rules')
   const [draft, setDraft] = useState<AutoloopRules | null>(null)
   const [path, setPath] = useState('')
@@ -160,6 +164,11 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
   const { packs } = useDomainPacks()
   const packInfos = useMemo<PackTemplateInfo[]>(
     () => flattenPackTemplates(packs).map(t => ({ id: t.id, label: t.label, ...(t.desc ? { desc: t.desc } : {}) })),
+    [packs]
+  )
+  // Domain Pack v2：自然语言任务种子 → AI 编排输入态 chips（只预填，用户可改写）
+  const planSeeds = useMemo(
+    () => packs.flatMap(p => (p.planSeeds || []).map(s => ({ label: s.label, requirement: s.requirement }))).slice(0, 6),
     [packs]
   )
   useEffect(() => {
@@ -226,6 +235,94 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
       setDirty(true)
     }
     return { ok: true, rules, ruleName: newName, ...(warn ? { warn } : {}) }
+  }
+
+  // ===== 多规则 Bundle：读最新 → buildBundle（只引用已有资源）→ 整批官方 check → 原子写盘 → 逐条验证门 =====
+  const saveAiBundle = async (bundle: ChainBundleDoc): Promise<AiBundleResult> => {
+    const gate = aiChainGate()
+    if (gate) return { ok: false, error: gate }
+    let freshRules: AutoloopRules
+    let built: ReturnType<typeof buildBundle>
+    try {
+      const fresh = await island.superRulesRead()
+      if (!fresh.ok || !fresh.rules) return { ok: false, error: fresh.error || '未读到最新 rules.json，未写入' }
+      freshRules = fresh.rules
+      built = buildBundle(freshRules, bundle)
+    } catch (e) {
+      return { ok: false, error: messageOf(e) }
+    }
+    const next: AutoloopRules = { ...freshRules, rules: [...freshRules.rules, ...built.rules] }
+    const saved = await island.superRulesSave(prettyChain(next))
+    if (!saved.ok) return { ok: false, error: saved.error || '保存被官方 check 拒绝——原文件未改动' }
+    const rules = saved.rules || next
+    const warns: string[] = []
+    if (built.verify) {
+      for (const r of built.rules) {
+        try {
+          const v = await island.superVerifySet(r.name, built.verify)
+          if (!v.ok) warns.push(`${r.name}：${v.error || '验证门未写入'}`)
+        } catch (e) { warns.push(`${r.name}：${messageOf(e)}`) }
+      }
+    }
+    setDraft(clone(rules))
+    setSavedNames(rules.rules.map(r => r.name))
+    setDirty(false)
+    setPendingSide(null)
+    setCheck({ ok: true })
+    onSaved?.()
+    return {
+      ok: true,
+      rules,
+      ruleNames: built.rules.map(r => r.name),
+      ...(warns.length ? { warn: `规则已保存；验证门部分失败：${warns.join('；')}` } : {})
+    }
+  }
+
+  // ===== 计划回滚：只替换"仍绑定到该计划"的规则；任一缺失/脱离绑定即拒绝，绝不覆盖手工改动 =====
+  const rollbackAiPlan = async (planId: string, revision: number): Promise<AiRollbackResult> => {
+    const gate = aiChainGate()
+    if (gate) return { ok: false, error: gate }
+    const p = await island.superPlanGet(planId, revision)
+    if (!p.ok || !p.plan) return { ok: false, error: p.error || '计划读取失败' }
+    const artifact = p.plan.compiledArtifacts?.find(a => a.target === 'autoloop-rules')
+    if (!artifact?.rules?.length) return { ok: false, error: '该版本没有编译产物，不能回滚' }
+    const names = artifact.rules.map(r => r.name)
+    const fresh = await island.superRulesRead()
+    if (!fresh.ok || !fresh.rules) return { ok: false, error: fresh.error || '未读到最新 rules.json，未回滚' }
+    const missing = names.filter(n => !fresh.rules!.rules.some(r => r.name === n))
+    if (missing.length) return { ok: false, error: `规则已不存在：${missing.join('、')}（回滚会变成新增，已拒绝）` }
+    const bindings = await island.superPlanBindings()
+    if (!bindings.ok) return { ok: false, error: bindings.error || '读取计划绑定失败' }
+    for (const n of names) {
+      const b = (bindings.bindings || []).find(x => x.rule === n)
+      if (!b || b.planId !== planId) return { ok: false, error: `规则「${n}」当前未绑定到该计划，拒绝覆盖手工改动` }
+    }
+    const byName = new Map(artifact.rules.map(r => [r.name, r]))
+    const nextRules = fresh.rules.rules.map(r => byName.get(r.name) ? { ...byName.get(r.name)! } : r)
+    const next: AutoloopRules = { ...fresh.rules, rules: nextRules }
+    const saved = await island.superRulesSave(prettyChain(next))
+    if (!saved.ok) return { ok: false, error: saved.error || '保存被官方 check 拒绝——原文件未改动' }
+    const rules = saved.rules || next
+    const warns: string[] = []
+    if (artifact.verify) {
+      for (const n of names) {
+        try {
+          const r = await island.superVerifySet(n, artifact.verify)
+          if (!r.ok) warns.push(`${n}：${r.error || '写入失败'}`)
+        } catch (e) { warns.push(`${n}：${String((e as Error)?.message || e)}`) }
+      }
+    }
+    await island.superPlanMark(planId, revision, 'deployed', { ruleNames: names })
+    for (const n of names) {
+      try { await island.superPlanBind(planId, revision, p.hash || '', n) } catch { /* 绑定失败不影响规则已回滚 */ }
+    }
+    setDraft(clone(rules))
+    setSavedNames(rules.rules.map(r => r.name))
+    setDirty(false)
+    setPendingSide(null)
+    setCheck({ ok: true })
+    onSaved?.()
+    return { ok: true, ...(warns.length ? { warn: `规则已回滚；验证门部分失败：${warns.join('；')}` } : {}) }
   }
 
   const load = useCallback(async (): Promise<void> => {
@@ -348,14 +445,19 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
       <SuperAiComposer
         base={draft}
         packTemplates={packInfos}
+        planSeeds={planSeeds}
         llmReady={llmReady}
         demo={demo}
         initialRequirement={initialRequirement}
+        initialReviseRule={initialReviseRule}
+        initialProblem={initialProblem}
         onClose={() => { setAiOpen(false); aiPendingRule.current = null; aiNotify.current = null }}
         onSaved={handleAiSaved}
         openChain={(seed, aiRuleName) => { aiPendingRule.current = aiRuleName || null; setChain({ seed }) }}
         chainGate={aiChainGate}
         saveReplace={saveAiReplace}
+        saveBundle={saveAiBundle}
+        rollbackPlan={rollbackAiPlan}
         bindNotify={cb => { aiNotify.current = cb }}
         onOpenTerminalRun={onOpenTerminalRun}
       />
@@ -614,6 +716,9 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
           {draft && nav === 'rules' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <SuperChainGraph draft={draft} />
+              {draft.rules.length > 0 && (
+                <SuperRoutingDiagnostics rules={draft.rules} sources={draft.sources || {}} agents={draft.agents || {}} />
+              )}
               {firstChain && (
                 <div style={{ ...surface.section(), padding: 10 }}>
                   <strong style={text.subtitle()}>先建一条链路</strong>

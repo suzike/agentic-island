@@ -15,11 +15,14 @@
 // raw-node 可加载：运行时依赖（fetch/spawn）全部注入，顶层只有 node 内置与类型导入。
 
 import { EventEmitter } from 'events'
-import { existsSync, readFileSync, watch } from 'fs'
-import { join } from 'path'
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { homedir } from 'os'
 import type { SuperActionResult, SuperAgentSettings, SuperComponent, SuperDecision, SuperElsewhere, SuperFactPulse, SuperHistoryItem, SuperPipeline, SuperProviderStatus, SuperRule, SuperSkippedEvent, SuperSpend, SuperTimer, SuperUnroutedEvent, SuperWhyLine, SuperWork } from '../shared/protocol'
 import type { SuperCardSettled, SuperProvider, SuperProviderData } from './super-agent'
+// raw-node 测试直载本文件：运行时相对导入必须带 .ts（tsconfig.node 未开 allowImportingTsExtensions）
+// @ts-expect-error 5097: allowImportingTsExtensions is off, but raw-node tests need the .ts suffix
+import { manifestOf, type SuperProviderManifest } from '../shared/super-provider-manifest.ts'
 
 // ---- 注入面（index.ts / 测试提供实现） ----
 
@@ -39,6 +42,8 @@ export interface AutoloopProviderOptions {
   id?: string
   /** WP-10：覆盖显示名（默认 'Agent Autoloop'） */
   label?: string
+  /** 事实流水位持久化路径（字符串或惰性函数；缺省=不持久化）。用于重启后从上次 seq 续读 SSE */
+  cursorFile?: string | (() => string)
 }
 
 // ---- 防御式取值（协议允许新增字段，这里只取文档写明的键） ----
@@ -101,7 +106,7 @@ const normalizeBase = (raw: string): string | null => {
  *  与 docs/protocol.md 的文字描述有出入处一律按实现：runs 编号键是 id（不是 run）、时间戳驼峰
  *  （createdAt/finishedAt）、卡片时间 createdAt、tokens 在 usage.input+output、lines 用 every/next
  *  描述定时而非 when.cron、sources 无 online（只有事件计数）。防御式兼容旧文档形态作回退。 */
-export function normalizeAutoloopState(raw: unknown, now: number): SuperProviderData {
+export function normalizeAutoloopState(raw: unknown, now: number, providerId = 'autoloop'): SuperProviderData {
   const root = asObj(raw)
   if (!root) return { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], unrouted: [], facts: [] }
 
@@ -137,8 +142,8 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     if (cardId === null) continue
     const kind = str(o.kind) === 'notice' ? 'notice' : 'ask'
     decisions.push({
-      id: `autoloop:${cardId}`,
-      provider: 'autoloop',
+      id: `${providerId}:${cardId}`,
+      provider: providerId,
       cardId,
       kind,
       title: str(o.title) || '(无标题)',
@@ -179,8 +184,8 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     const state = str(o.state)
     if (state === 'queued' || state === 'claimed' || state === 'unknown') {
       work.push({
-        id: `autoloop:${runId}`,
-        provider: 'autoloop',
+        id: `${providerId}:${runId}`,
+        provider: providerId,
         runId,
         rule,
         lane: str(o.lane) || null,
@@ -197,10 +202,11 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
       })
     } else if (state === 'done' || state === 'nothing' || state === 'cancelled') {
       history.push({
-        id: `autoloop:${runId}`,
-        provider: 'autoloop',
+        id: `${providerId}:${runId}`,
+        provider: providerId,
         runId,
         rule,
+        lane: str(o.lane) || null,
         agent,
         outcome: state,
         finishedAt: ts(o.finishedAt) ?? ts(o.finished_at),
@@ -244,7 +250,7 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
         }
       : null
     rules.push({
-      provider: 'autoloop',
+      provider: providerId,
       name,
       agent: (agentId && agentName.get(agentId)) || agentId || null,
       every: str(o.every) || str(asObj(o.when)?.cron),
@@ -267,7 +273,7 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     const at = ts(o.at)
     const rule = str(o.rule)
     if (at === null || !rule) continue
-    timers.push({ provider: 'autoloop', rule, lane: str(o.lane) || null, key: str(o.key) || '', about: str(o.about) || '', at })
+    timers.push({ provider: providerId, rule, lane: str(o.lane) || null, key: str(o.key) || '', about: str(o.about) || '', at })
   }
   timers.sort((a, b) => a.at - b.at)
 
@@ -302,6 +308,7 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     } catch { /* 保留空 */ }
     skipped.push({
       id,
+      provider: providerId,
       source,
       type,
       subject: str(o.subject),
@@ -336,7 +343,7 @@ export function normalizeAutoloopState(raw: unknown, now: number): SuperProvider
     const type = str(o?.type)
     const source = str(o?.source)
     if (!o || id === null || !type || !source) continue
-    unrouted.push({ id, source, type, subject: str(o?.subject), summary: str(o?.summary), at: ts(o?.receivedAt) ?? ts(o?.received_at) ?? ts(o?.at) })
+    unrouted.push({ id, provider: providerId, source, type, subject: str(o?.subject), summary: str(o?.summary), at: ts(o?.receivedAt) ?? ts(o?.received_at) ?? ts(o?.at) })
   }
 
   // 部件在线状态：Agent 接单程序 / 通道（online=心跳 2 分钟）/ 事件源（无心跳，online=null + 事件计数）
@@ -508,6 +515,12 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   private timer: NodeJS.Timeout | null = null
   private watcher: ReturnType<typeof watch> | null = null
   private watchDebounce: NodeJS.Timeout | null = null
+  /** 事实流 cursor 持久化（streamSeq 重启续读；仅本机/远程 HTTP 实例用） */
+  private cursorFile: string | (() => string) | null
+  private cursorLoaded = false
+  private cursorTimer: NodeJS.Timeout | null = null
+  /** SSE 曾在线过：只有在线过才把“当前离线且水位落后”标成 gap */
+  private streamEverLive = false
   private inFlight: Promise<void> | null = null
   private cliState: 'unknown' | 'yes' | 'no' = 'unknown'
   private cliProbedAt = 0
@@ -540,7 +553,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.generation++; this.inFlight = null; this.leases.clear(); this.seq = null; this.nextBefore = null
     this.streamSeq = 0; this.facts = []; this.connected = false; this.updatedAt = null; this.mode = 'off'; this.detail = null
     this.settledSeen.clear(); this.prevOpen.clear()
-    this.data = normalizeAutoloopState(null, Date.now()); this.verify?.reset()
+    this.data = normalizeAutoloopState(null, Date.now(), this.id); this.verify?.reset()
   }
 
   /** §F.3 结案事件广播（每卡一次：幂等集去重，环形封顶防长期膨胀）。 */
@@ -598,6 +611,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.home = opts.homeDir || AUTOLOOP_HOME()
     this.id = opts.id || 'autoloop'
     this.label = opts.label || 'Agent Autoloop'
+    this.cursorFile = opts.cursorFile || null
   }
 
   /** 配置更新（save-state / 启动装载）。enabled 变化即时启停；地址/密钥变化重建流。 */
@@ -626,12 +640,37 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     return normalizeBase(this.cfg.url) || normalizeBase(discoverAutoloopUrl(this.home) || '')
   }
 
+  manifest(): SuperProviderManifest {
+    return manifestOf(this, { runtime: 'autoloop', supportsCursor: !!this.cursorFile, supportsActionTicket: true })
+  }
+
   status(): SuperProviderStatus {
+    // 陈旧判定：已连接但最近一次成功拉取超过 3 个轮询周期（或至少 60s）。
+    // 旧帧继续展示是诚实（带"数据截至"），但必须让 UI 能把它标记成延迟。
+    const stale = this.connected && this.updatedAt !== null &&
+      Date.now() - this.updatedAt > Math.max(60_000, clampPollSec(this.cfg.pollMs) * 1000 * 3)
+    // 事实流曾在线、当前离线且水位落后状态 seq → UI 标「事实流缺口」（状态仍由轮询更新，不冒充完整事实）
+    const gap = this.connected && this.streamEverLive && !this.streamLive && this.seq !== null && this.streamSeq < this.seq
     return {
       id: this.id,
       label: this.label,
       connected: this.connected,
       live: this.streamLive,
+      stale,
+      gap,
+      // 能力按实例真实条件声明：动作需要密钥+地址；验证/冻结/预算是本机中台的岛侧能力
+      capabilities: {
+        answer: !!this.cfg.ownerKey && !!this.base,
+        ruleAction: !!this.cfg.ownerKey && !!this.base,
+        historyPage: !!this.cfg.ownerKey && !!this.base,
+        why: !!this.cfg.ownerKey && !!this.base,
+        verify: this.id === 'autoloop',
+        freeze: this.id === 'autoloop',
+        budget: this.id === 'autoloop',
+        // autoloop 没有节点级检查点与多 Agent 交接原语：如实声明 false，计划编译器会显式拒绝这些节点
+        checkpoint: false,
+        handoff: false
+      },
       hubDetected: autoloopInstalled(this.home),
       mode: this.mode,
       url: this.base,
@@ -651,8 +690,41 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     // 定期轮询（SSE 流/目录监听只是加速，轮询是兜底——前者在远程中台/受限环境可能不可用）
     this.armInterval()
     this.attachWatcher()
+    void this.bootstrap()
+  }
+
+  /** 先读回持久 cursor 再拉状态/连流：重启后从上次事实水位续读，不整段重放。 */
+  private async bootstrap(): Promise<void> {
+    await this.loadCursor()
     void this.refresh()
     void this.connectStream()
+  }
+
+  private async loadCursor(): Promise<void> {
+    if (this.cursorLoaded) return
+    this.cursorLoaded = true
+    if (!this.cursorFile) return
+    try {
+      const path = typeof this.cursorFile === 'function' ? this.cursorFile() : this.cursorFile
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+      const s = num(raw.streamSeq)
+      if (s !== null && s > 0) this.streamSeq = s
+    } catch { /* 首次运行/坏文件：从 0 开始 */ }
+  }
+
+  /** 水位持久化（节流 500ms；失败静默——cursor 只是加速，不是真相源）。 */
+  private scheduleCursorSave(): void {
+    const cursor = this.cursorFile
+    if (!cursor || this.cursorTimer) return
+    this.cursorTimer = setTimeout(() => {
+      this.cursorTimer = null
+      try {
+        const path = typeof cursor === 'function' ? cursor() : cursor
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, JSON.stringify({ streamSeq: this.streamSeq, seq: this.seq, at: Date.now() }), 'utf8')
+      } catch { /* 静默 */ }
+    }, 500)
+    this.cursorTimer.unref?.()
   }
 
   stop(): void {
@@ -660,6 +732,8 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.timer = null
     if (this.watchDebounce) clearTimeout(this.watchDebounce)
     this.watchDebounce = null
+    if (this.cursorTimer) clearTimeout(this.cursorTimer)
+    this.cursorTimer = null
     this.watcher?.close()
     this.watcher = null
     this.teardownStream()
@@ -707,6 +781,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
       if (!current()) return
       if (!res.ok || !res.body) { this.scheduleStreamRetry(); return }
       this.streamLive = true
+      this.streamEverLive = true
       this.streamRetry = 0
       this.emit('change')
       const reader = res.body.getReader()
@@ -747,6 +822,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
         data += line.slice(5).trim()
       }
     }
+    if (seq > 0) this.scheduleCursorSave()
     // 追赶窗口（after=0 的历史重放）只推进水位：不播动画、不触发刷新
     const catchingUp = Date.now() < catchupUntil
     // 真实事实 → 动画脉冲。Fact 形状：{ version, seq, at, type, changes }（type 是上游输入类型）
@@ -778,7 +854,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
             }
             if (table === 'events' && !source) source = str(row.source)
           }
-          this.facts.push({ seq, type, at: Date.now(), rule, lane, source })
+          this.facts.push({ provider: this.id, seq, type, at: Date.now(), rule, lane, source })
           if (this.facts.length > 12) this.facts.splice(0, this.facts.length - 12)
           // 立即广播：动画不等全量刷新（这才是"实时看到管道在流"）
           this.emit('change')
@@ -844,7 +920,8 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   private async refreshHttp(gen: number, base: string, key: string): Promise<void> {
     this.mode = 'http'
     try {
-      const res = await this.fetchImpl(`${base}/v1/state`, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error' })
+      // 显式超时：中台半死不活时轮询不能无限挂起（连不上按离线处理，下一轮自然重试）
+      const res = await this.fetchImpl(`${base}/v1/state`, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(15_000) })
       if (gen !== this.generation) return
       if (res.status === 401 || res.status === 403) {
         this.setOffline(`本人密钥被拒绝（${res.status}）——请检查设置里的密钥`)
@@ -900,9 +977,12 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
 
   private async applyState(raw: unknown, modeLabel: string, gen: number, http?: { base: string; key: string }): Promise<void> {
     if (gen !== this.generation) return
-    const root = asObj(raw), seq = num(root?.seq), data = normalizeAutoloopState(raw, Date.now())
+    const root = asObj(raw), seq = num(root?.seq), data = normalizeAutoloopState(raw, Date.now(), this.id)
     if (http && seq !== null && this.seq !== null && seq < this.seq) return
+    // 上游重置（持久水位超过当前状态 seq）：把事实水位收回，避免续读 after 永远超前
+    if (http && seq !== null && this.streamSeq > seq) this.streamSeq = seq
     this.data = data; this.seq = seq; this.nextBefore = num(root?.nextBefore)
+    this.scheduleCursorSave()
     this.connected = true; this.updatedAt = Date.now()
     this.detail = `${modeLabel}${http && seq !== null ? ` · seq ${seq}` : ''}${this.streamLive ? ' · 实时流' : ''}`
     const verification = http && this.verify && this.cfg.enabled && positive(seq) ? this.observeVerified(data, root!, seq, gen, http) : undefined
@@ -969,15 +1049,37 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
 
   // ---- 动作（仅 HTTP 直连；不把用户文本拼进命令行） ----
 
+  /** 动作幂等护栏：同一路径+同一 JSON 体 2 秒内重复提交视为重复点击/重复 IPC，直接拒绝。
+   *  上游没有幂等原语；这层只防"用户在岛侧连点/双通道同时到达"，不承诺跨进程恰好一次。 */
+  private actionSeen = new Map<string, number>()
+
   private async post(path: string, body: Record<string, unknown>): Promise<SuperActionResult> {
+    const actionKey = `${path}:${JSON.stringify(body)}`
+    const now = Date.now()
+    const last = this.actionSeen.get(actionKey)
+    if (last !== undefined && now - last < 2000) return { ok: false, error: '重复动作已忽略（2 秒内相同请求）' }
+    this.actionSeen.set(actionKey, now)
+    if (this.actionSeen.size > 100) {
+      for (const [k, t] of this.actionSeen) if (now - t > 10_000) this.actionSeen.delete(k)
+    }
+    return this.postOnce(path, body)
+  }
+
+  private async postOnce(path: string, body: Record<string, unknown>): Promise<SuperActionResult> {
     if (!this.base || !this.cfg.ownerKey) {
       return { ok: false, error: '需要先在板块设置里配置中台地址与本人密钥（只读兜底无法执行动作）' }
     }
     try {
       const res = await this.fetchImpl(`${this.base}${path}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.cfg.ownerKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
+        headers: {
+          Authorization: `Bearer ${this.cfg.ownerKey}`,
+          'Content-Type': 'application/json',
+          // 可审计动作票据（上游忽略未知头也无害；岛侧日志/排障可对照）
+          'X-Island-Action-Ticket': `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000)
       })
       if (!res.ok) {
         const t = await res.text()
@@ -1036,11 +1138,11 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     if (this.nextBefore === null) return { ok: true, items: [], nextBefore: null }
     try {
       const res = await this.fetchImpl(`${this.base}/v1/state?before=${this.nextBefore}`, {
-        headers: { Authorization: `Bearer ${this.cfg.ownerKey}` }
+        headers: { Authorization: `Bearer ${this.cfg.ownerKey}` }, signal: AbortSignal.timeout(15_000)
       })
       if (!res.ok) return { ok: false, error: `中台返回 ${res.status}` }
       const raw = JSON.parse(await res.text()) as unknown
-      const data = normalizeAutoloopState(raw, Date.now())
+      const data = normalizeAutoloopState(raw, Date.now(), this.id)
       this.nextBefore = num(asObj(raw)?.nextBefore)
       return { ok: true, items: data.history, nextBefore: this.nextBefore }
     } catch (e) {
@@ -1051,7 +1153,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   async why(runId: number): Promise<{ ok: boolean; lines?: SuperWhyLine[]; error?: string }> {
     if (!this.base || !this.cfg.ownerKey) return { ok: false, error: '需要配置本人密钥才能查看来龙去脉' }
     try {
-      const res = await this.fetchImpl(`${this.base}/v1/runs/${runId}/why`, { headers: { Authorization: `Bearer ${this.cfg.ownerKey}` } })
+      const res = await this.fetchImpl(`${this.base}/v1/runs/${runId}/why`, { headers: { Authorization: `Bearer ${this.cfg.ownerKey}` }, signal: AbortSignal.timeout(15_000) })
       if (!res.ok) return { ok: false, error: `中台返回 ${res.status}` }
       return { ok: true, lines: normalizeAutoloopWhy(JSON.parse(await res.text())) }
     } catch (e) {

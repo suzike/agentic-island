@@ -21,18 +21,27 @@
 // LLM 配置懒读持久化状态（只供澄清问题打磨；规划与诊断都不再依赖 llmReady）。
 // logic 层新能力（澄清/诊断/重叠预警）一律「能力探测」式调用：函数缺失/抛错/返回畸形时回退
 // 本组件内置的降级路径，绝不硬耦合（aiOrchestrator 由独立代理并行升级，微小签名出入由集成轮对齐）。
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AiPlanResult, AiPlanSession, AiPlanSessionStatus, AutoloopRuleDef, AutoloopRules, LlmRequestConfig, SuperHistoryItem, SuperVerifyResult } from '../../../shared/protocol'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import type { AiPlanPreviewResult, AiPlanResult, AiPlanSession, AiPlanSessionStatus, AutoloopRuleDef, AutoloopRules, LlmRequestConfig, SuperAgentRuntime, SuperHistoryItem, SuperVerifyConfig, SuperVerifyResult } from '../../../shared/protocol'
 import { island } from '../bridge'
 import {
   buildClarifyUser, buildDiagnoseUser, buildHistoryMd, clarifyQuestions, detectScenario, diffChain,
-  extractClarify, extractDiagnose, extractPlanReply, needsClarification, orchestrationContext,
-  planSystemFor, triggerOverlap, withDefaultVerify
+  extractBundleReply, extractClarify, extractDiagnose, extractPlanReply, needsClarification, orchestrationContext,
+  planSystemFor, planSystemForBundle, triggerOverlap, withDefaultVerify
 } from '../logic/aiOrchestrator'
 import type { ChainDiffRow, OrchestratorTurn, PackTemplateInfo, PlanScenario } from '../logic/aiOrchestrator'
-import { messageOf, prettyChain, triggerOf } from '../logic/chainComposer'
-import type { ChainDoc, ChainSeed } from '../logic/chainComposer'
+import { bundleActivationHint, messageOf, prettyChain, triggerOf } from '../logic/chainComposer'
+import type { ChainBundleDoc, ChainDoc, ChainSeed } from '../logic/chainComposer'
+import { chainBundleFromPlan, chainDocFromPlan, diffPlans, planFlowOrder, planFromChainDoc, planFromRuleBundle, stableStringify } from '../../../shared/plan-compiler'
+import type { OrchestrationPlan, PlanSummary } from '../../../shared/super-orchestration'
 import { Button, Card, Chip, Input, Switch } from '../ui/components'
+import { SuperPlanWorkbench } from './SuperPlanWorkbench'
+import { SuperPlanTranscript } from './SuperPlanTranscript'
+import { SuperPlanSimulation } from './SuperPlanSimulation'
+import { SuperPlanRisk } from './SuperPlanRisk'
+import { SuperPlanBundleReview } from './SuperPlanBundleReview'
+import { SuperPlanGraph } from './SuperPlanGraph'
+import { SuperCandidateVerify } from './SuperCandidateVerify'
 import { Ico } from '../ui/icons'
 import { accent, accentText, fill, FS, gradient, hairline, ink, paneRecessed, promptHero, promptMark, R, sem, semBg, SP, surface, text } from '../ui/tokens'
 
@@ -41,6 +50,10 @@ const POLL_MS = 5000
 const POLL_TIMEOUT_MS = 360000
 // 修复轮预算：与主进程规划基座的反馈回路共用语义（工作区 feedback.md → Agent 修订 → 重读 plan.json）
 const MAX_REPAIRS = 2
+const fmtElapsed = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
 
 // ===== 规划 Agent（本机 CLI）：默认 claude；选择只在组件态，不持久化 =====
 type PlanAgent = 'claude' | 'codex'
@@ -128,14 +141,18 @@ const CLARIFY_SYSTEM = '你是循环链路编排助手：在动手编排前，�
 
 // ===== spec.md 契约文本：场景感知系统提示（planSystemFor = PLAN_SYSTEM + 场景适配段）+ 无头工作区的输出方式 =====
 // 主进程把它原样写进工作区 spec.md；Agent 按它产出 plan.json，渲染层再用 extractPlanReply 校验读回。
-const buildSpecMd = (requirement: string): string => [
-  planSystemFor(requirement),
+const buildSpecMd = (requirement: string, bundle = false): string => [
+  bundle ? planSystemForBundle(requirement) : planSystemFor(requirement),
   '',
   '## 工作区输出方式（无头模式；覆盖上面「只输出一个 ```json 代码块」的对话协议）',
   '',
   '- 把最终候选编排写入工作区根目录的 plan.json：UTF-8 原始 JSON 文本——不要 Markdown 围栏、不要代码块标记、不要任何额外说明文字。',
-  '- plan.json 顶层字段：rationale（≤80字，说明触发方式/Agent/验证的设计取舍）、sources、agents、rules、verify（verify 可省略，缺省时岛侧按「仅 git 证据」容错处理）。',
-  '- 上面「逐字段约束」就是岛侧校验规则（readChainJson 同款形状）：rules 恰一条、已有资源只写引用 id、绝不发明字段。',
+  bundle
+    ? '- plan.json 顶层字段：rationale（≤80字，说明为什么拆成这几条）、rules（1-5 条）、verify（可省略，整批共用）。不要出现 sources/agents（只引用已有资源）。'
+    : '- plan.json 顶层字段：rationale（≤80字，说明触发方式/Agent/验证的设计取舍）、sources、agents、rules、verify（verify 可省略，缺省时岛侧按「仅 git 证据」容错处理）。',
+  bundle
+    ? '- 岛侧校验：rules 是 1-5 条数组、每条字段与单链路一致、rule.name 唯一、to 必须是已有 Agent id、when.source 必须是已有来源 id；绝不发明字段。'
+    : '- 上面「逐字段约束」就是岛侧校验规则（readChainJson 同款形状）：rules 恰一条、已有资源只写引用 id、绝不发明字段。',
   '- 若工作区存在 feedback.md：那是上一版被驳回的修改意见，先读它，修订后整体重写 plan.json。',
   '- 若工作区存在 history.md：那是本次会话的迭代脉络摘要（每轮需求 / 候选说明 / 用户问题），修订时按它延续上下文，不要推翻已确认的方向。'
 ].join('\n')
@@ -196,14 +213,21 @@ const agentMissingIn = (error: string, agent: PlanAgent): boolean => {
 }
 
 export interface AiReplaceResult { ok: boolean; rules?: AutoloopRules; ruleName?: string; warn?: string; error?: string }
+export interface AiBundleResult { ok: boolean; rules?: AutoloopRules; ruleNames?: string[]; warn?: string; error?: string }
+export interface AiRollbackResult { ok: boolean; error?: string; warn?: string }
 
 export interface SuperAiComposerProps {
   base: AutoloopRules
   packTemplates: PackTemplateInfo[]
+  /** Domain Pack v2 任务种子（只预填输入，不进规划上下文以外的东西） */
+  planSeeds?: { label: string; requirement: string }[]
   llmReady: boolean
   demo?: boolean
   /** 全岛入口预填需求（终端「转 AI 编排」等）：初始 requirement，用户仍可改写后再编排 */
   initialRequirement?: string
+  /** 诊断 → 修订：打开时直接进入该规则的修订态，问题描述预填诊断建议 */
+  initialReviseRule?: string
+  initialProblem?: string
   onClose: () => void
   /** AI 流保存成功（向导保存命中候选 / 修订原位替换）后面板调用；Studio 据此刷新草稿与外层快照 */
   onSaved: (rules: AutoloopRules) => void
@@ -213,6 +237,10 @@ export interface SuperAiComposerProps {
   chainGate?: () => string | null
   /** 修订态原位替换保存（Studio：读最新盘上规则 → buildChain replaceRule → 官方 check 保存 → 验证门跟随） */
   saveReplace: (doc: ChainDoc, replaceRule: string) => Promise<AiReplaceResult>
+  /** 多规则 Bundle 原子合并保存（Studio：读最新 → buildBundle → 官方 check → 写盘 + 逐条验证门） */
+  saveBundle?: (bundle: ChainBundleDoc) => Promise<AiBundleResult>
+  /** 回滚到某个已部署计划版本：只替换仍绑定到该计划的规则，官方 check 后原子写盘 */
+  rollbackPlan?: (planId: string, revision: number) => Promise<AiRollbackResult>
   /** Studio 注册回调：向导保存命中 AI 候选时通知面板（触发自动试跑 / 已保存态） */
   bindNotify?: (notify: (rules: AutoloopRules, ruleName: string) => void) => void
   /** R8-6 结论卡「在终端查看」：把该轮次输出摘要送进终端分区的只读视图（App 切分区；不执行任何内容） */
@@ -221,7 +249,24 @@ export interface SuperAiComposerProps {
 
 type PanelState = 'input' | 'planning' | 'clarify' | 'candidate' | 'await' | 'watch' | 'done'
 
-interface Candidate { doc: ChainDoc; rationale: string; revise: boolean; replaceRule: string; repairs: number; note?: string }
+interface Candidate {
+  doc: ChainDoc
+  /** 多规则候选：存在时走 Bundle 合并保存，doc 只是第一条规则的兼容视图 */
+  bundle?: ChainBundleDoc
+  rationale: string
+  revise: boolean
+  replaceRule: string
+  repairs: number
+  note?: string
+  /** Plan Store 记录（候选生成即记一版）：planId 稳定、revision 由主进程分配、hash 为内容指纹 */
+  planId?: string
+  planRevision?: number
+  planHash?: string
+  /** Plan IR 原文：候选卡的结构化预览（节点流 + 策略 + 验收项） */
+  plan?: OrchestrationPlan
+  /** 与同 planId 上一版的结构差异（仅 revision>1 时可得） */
+  planDiff?: { added: string[]; removed: string[]; ruleChanged: string[]; policyChanged: string[] }
+}
 interface RunResult { rule: string; item?: SuperHistoryItem; timeout?: boolean; runError?: string; warn?: string; tip?: string }
 interface ClarifySession { questions: ClarifyQuestion[]; answers: Record<string, string>; polished: boolean }
 interface DiagSession { rule: string; loading: boolean; info?: DiagnoseInfo; error?: string }
@@ -291,25 +336,40 @@ const outcomeLabel = (h?: SuperHistoryItem, timeout?: boolean, savedOnly?: boole
   return { icon: '⚠️', title: '已取消', tone: 'warn' }
 }
 
-export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, initialRequirement, onClose, onSaved, openChain, chainGate, saveReplace, bindNotify, onOpenTerminalRun }: SuperAiComposerProps): React.JSX.Element {
+export function SuperAiComposer({ base, packTemplates, planSeeds = [], llmReady, demo = false, initialRequirement, initialReviseRule, initialProblem, onClose, onSaved, openChain, chainGate, saveReplace, saveBundle, rollbackPlan, bindNotify, onOpenTerminalRun }: SuperAiComposerProps): React.JSX.Element {
   const [panel, setPanel] = useState<PanelState>('input')
-  const [reviseRule, setReviseRule] = useState<string | null>(null)
-  const [requirement, setRequirement] = useState(initialRequirement || '')
-  const [problem, setProblem] = useState('')
+  const [reviseRule, setReviseRule] = useState<string | null>(initialReviseRule || null)
+  /** 多规则拆解模式（默认关）：AI 一次产出 1-5 条独立规则，审阅后原子合并保存 */
+  const [bundleMode, setBundleMode] = useState(false)
+  const [requirement, setRequirement] = useState(initialReviseRule ? '' : (initialRequirement || ''))
+  const [problem, setProblem] = useState(initialProblem || '')
   const [status, setStatus] = useState('')
   const [error, setErrorState] = useState('')
+  const [notice, setNotice] = useState('')
   const [cand, setCand] = useState<Candidate | null>(null)
   const [clarify, setClarify] = useState<ClarifySession | null>(null)
   const [diag, setDiag] = useState<DiagSession | null>(null)
   const [autoRun, setAutoRun] = useState(!demo)
   const [saving, setSaving] = useState(false)
   const [saveArmed, setSaveArmed] = useState(false)
+  const [bundleArmed, setBundleArmed] = useState(false)
+  /** 回滚两步确认：'planId:revision' */
+  const [rollbackArmed, setRollbackArmed] = useState<string | null>(null)
+  const [copyHint, setCopyHint] = useState('')
   const [watch, setWatch] = useState<{ rule: string; startedAt: number; note: string } | null>(null)
   const [result, setResult] = useState<RunResult | null>(null)
   const [evidence, setEvidence] = useState<{ loading: boolean; data?: SuperVerifyResult; error?: string } | null>(null)
   const [taFocus, setTaFocus] = useState(false)
   const [stage, setStage] = useState(0)
   const [retryFn, setRetryFn] = useState<(() => void) | null>(null)
+  // Agent Runtime Catalog：本机 CLI 可用性（65s 缓存；只影响提示，不阻塞用户继续操作）
+  const [runtimes, setRuntimes] = useState<SuperAgentRuntime[]>([])
+  useEffect(() => {
+    let alive = true
+    island.superAgentRuntimes().then((r) => { if (alive && r.ok && r.runtimes) setRuntimes(r.runtimes) }).catch(() => { /* 探测失败不阻塞 */ })
+    return () => { alive = false }
+  }, [])
+
   // 规划 Agent 选择（组件态，不持久化；ref 供异步流程读到最新值，切换指引卡立即生效）
   const [agent, setAgent] = useState<PlanAgent>('claude')
   const agentRef = useRef<PlanAgent>('claude')
@@ -331,11 +391,20 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
   const lastReqRef = useRef('')
   // ===== 会话历史（「最近 AI 编排」折叠区）：规划开始即记一条，终态（保存/放弃/失败）回写 =====
   const [recentPlans, setRecentPlans] = useState<AiPlanSession[]>([])
+  /** 计划库（Plan Store）：候选生成时已按 revision 落盘，这里展示最近更新的计划并支持恢复审阅 */
+  const [planLibrary, setPlanLibrary] = useState<PlanSummary[]>([])
+  /** 展开某计划的版本历史（点版本数切换；一次只展开一个，避免面板过长） */
+  const [expandedPlan, setExpandedPlan] = useState<string | null>(null)
   const activeSessionRef = useRef<string | null>(null)
   const loadRecent = (): void => {
     island.superAiPlanHistory('list').then((r) => {
       if (r.ok && r.sessions) setRecentPlans(r.sessions.slice(0, 5))
     }).catch(() => { /* 历史读不到就不展示，绝不阻塞规划 */ })
+  }
+  const loadPlanLibrary = (): void => {
+    island.superPlanList().then((r) => {
+      if (r.ok && r.plans) setPlanLibrary(r.plans.slice(0, 5))
+    }).catch(() => { /* 计划库读不到就不展示 */ })
   }
   /** 终态回写（fire-and-forget）：历史记录失败不影响任何主流程；置空 ref 防重复结算。 */
   const settleSession = (status: 'saved' | 'discarded' | 'failed', extra?: { ruleName?: string; rationale?: string }): void => {
@@ -386,21 +455,31 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 输入态（含从候选/结论卡回到输入态）刷新「最近 AI 编排」——会话刚结算完，列表要跟上
+  // 输入态（含从候选/结论卡回到输入态）刷新「最近 AI 编排」与计划库——会话刚结算完 / 候选刚记版，列表要跟上
   useEffect(() => {
-    if (panel === 'input') loadRecent()
+    if (panel === 'input') { loadRecent(); loadPlanLibrary() }
   }, [panel])
 
   // ===== 真实进度信号：规划期间 1s 轮询工作区文件名（super-ai-plan-progress 只报名单，绝不读内容）。
   // 首个非空名单记为基线（装配三文件）；此后出现新文件名 = Agent 开始写文件（如 plan.json），
   // 阶段从「Agent 分析中」推进到「生成编排中」。只在 planning 态存活；读不到/异常一律静默停在原阶段。
   const planProgressRef = useRef<{ baseline: string[]; advanced: boolean }>({ baseline: [], advanced: false })
+  const [planPreview, setPlanPreview] = useState<AiPlanPreviewResult | null>(null)
+  const [planningElapsed, setPlanningElapsed] = useState(0)
+  const [cancelling, setCancelling] = useState(false)
+  const [repairReason, setRepairReason] = useState('')
   useEffect(() => {
-    if (panel !== 'planning') return
+    if (panel !== 'planning') { setCancelling(false); return }
     planProgressRef.current = { baseline: [], advanced: false }
+    setPlanPreview(null)
+    setCancelling(false)
+    setRepairReason('')
+    const startedAt = Date.now()
+    setPlanningElapsed(0)
     let stopped = false
     let timer: ReturnType<typeof setInterval> | null = null
     const tick = (): void => {
+      setPlanningElapsed(Date.now() - startedAt)
       island.superAiPlanProgress().then((r) => {
         if (stopped || !aliveRef.current) return
         if (!r.ok || !Array.isArray(r.files)) return
@@ -413,6 +492,11 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
           setStage((s) => (s === 1 ? 2 : s)) // 只在「Agent 分析中」推进；校验/修复轮态不回跳
         }
       }).catch(() => { /* 进度读不到就停在「Agent 分析中」，绝不影响规划主流程 */ })
+      // 实时产出预览：文件时间线 + plan.json 只读原文（只读这一个产出，不碰其它文件内容）
+      island.superAiPlanPreview().then((r) => {
+        if (stopped || !aliveRef.current) return
+        if (r.ok) setPlanPreview(r)
+      }).catch(() => { /* 预览失败不影响规划 */ })
     }
     tick()
     timer = setInterval(tick, 1000)
@@ -424,6 +508,11 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
     const t = setTimeout(() => setSaveArmed(false), 3200)
     return () => clearTimeout(t)
   }, [saveArmed])
+  useEffect(() => {
+    if (!bundleArmed) return
+    const t = setTimeout(() => setBundleArmed(false), 3200)
+    return () => clearTimeout(t)
+  }, [bundleArmed])
 
   // ===== 澄清问题打磨（可选增强）：本地默认问题先行渲染，LLM 可用则后台把问题润色得更贴合诉求 =====
   const polishClarify = async (local: ClarifyQuestion[], req: string): Promise<void> => {
@@ -473,7 +562,7 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
     const retry = (): void => { void runAgentPlan(reqText, opts) }
     try {
       const contextJson = orchestrationContext(base, packTemplates)
-      const specMd = buildSpecMd(reqText)
+      const specMd = buildSpecMd(reqText, bundleMode)
       let res: AiPlanResult
       if (opts.wsDir) {
         // 崩溃重试：任务书/上下文/契约都在盘上，直接走修复回路（history.md 随 extraFiles 更新）
@@ -498,19 +587,62 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
         setStage(3)
         setStatus(repairs ? `修复轮 ${repairs} 候选校验中…` : '校验候选…')
         const parsed = planRaw.trim()
-          ? extractPlanReply(planRaw)
+          ? (bundleMode ? extractBundleReply(planRaw) : extractPlanReply(planRaw))
           : { ok: false as const, error: res.ok ? '结果里没有 plan 文本' : (res.error || 'Agent 没有产出可校验的 plan.json') }
         if (parsed.ok) {
           // 候选持久化：plan 原文随会话存（≤64KB 由存储层截断保护）——岛重启后「继续优化/重新打开」
           // 仍能凭它恢复候选态。fire-and-forget：历史写不进去绝不阻塞候选展示。
           const sid = activeSessionRef.current
           if (sid && planRaw.trim()) void island.superAiPlanHistory('update', { id: sid, planText: planRaw }).catch(() => { /* 少一份候选存档，流程照常 */ })
+          // Plan Store：候选生成即记一版（主进程分配 revision 并读回核对）。写失败不阻塞候选展示——
+          // 计划库是追溯与审阅的增强，不是生成链路的单点。
+          let planMeta: Pick<Candidate, 'planId' | 'planRevision' | 'planHash' | 'plan' | 'planDiff'> = {}
+          if (parsed.plan) {
+            planMeta = { plan: parsed.plan }
+            try {
+              const rec = await island.superPlanRecord(parsed.plan)
+              if (rec.ok) {
+                planMeta = { ...planMeta, planId: rec.planId, planRevision: rec.revision, planHash: rec.hash }
+                // 同 planId 的后续 revision：给出与上一版的结构差异（审阅才知道改了什么）
+                if (rec.revision && rec.revision > 1 && rec.planId) {
+                  const prev = await island.superPlanGet(rec.planId, rec.revision - 1)
+                  if (prev.ok && prev.plan) planMeta = { ...planMeta, planDiff: diffPlans(prev.plan, parsed.plan) }
+                }
+              }
+            } catch { /* 计划库异常 → 候选照常 */ }
+          }
+          // 多规则：候选里携带完整 bundle；doc 只做第一条规则的兼容视图（向导不参与多规则保存）
+          if (bundleMode) {
+            const bundle = (parsed as Extract<typeof parsed, { ok: true }>).doc as ChainBundleDoc
+            const first = bundle.rules[0]
+            const filledDoc: ChainDoc = {
+              sources: {},
+              agents: {},
+              rules: [first] as [AutoloopRuleDef],
+              ...(bundle.verify ? { verify: bundle.verify } : {})
+            }
+            setCand({
+              doc: filledDoc,
+              bundle,
+              rationale: parsed.rationale || '',
+              revise: false,
+              replaceRule: first.name,
+              repairs,
+              note: bundleActivationHint(bundle.rules.length),
+              ...planMeta
+            })
+            pushTurn({ role: 'assistant', text: (parsed.rationale || '').trim() || `候选：${bundle.rules.length} 条规则` })
+            setPanel('candidate')
+            return
+          }
           // 容错：plan.json 缺顶层 verify → 补默认 {enabled:false,commands:[]}（仅 git 证据），候选摘要带标注
-          const filled = withDefaultVerify(parsed.doc)
+          const singleDoc = (parsed as Extract<typeof parsed, { ok: true }>).doc as ChainDoc
+          const filled = withDefaultVerify(singleDoc)
           setCand({
             doc: filled.doc, rationale: parsed.rationale || '', revise: opts.revise,
-            replaceRule: opts.replaceRule || parsed.doc.rules[0].name, repairs,
-            ...(filled.defaulted ? { note: 'AI 未含验证门，已默认仅 git 证据' } : {})
+            replaceRule: opts.replaceRule || singleDoc.rules[0].name, repairs,
+            ...(filled.defaulted ? { note: 'AI 未含验证门，已默认仅 git 证据' } : {}),
+            ...planMeta
           })
           pushTurn({ role: 'assistant', text: (parsed.rationale || '').trim() || `候选：${filled.doc.rules[0].name}` })
           setPanel('candidate')
@@ -529,6 +661,7 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
         }
         repairs++
         setRepairRound(repairs)
+        setRepairReason(parsed.error || '候选未通过校验')
         setStage(4)
         setStatus(`校验未通过 · 修复轮 ${repairs}/${MAX_REPAIRS}：${AGENT_LABEL[ag]} 按驳回意见修订…`)
         res = await superAiRepairEx(wsDir, buildAgentFeedback(parsed.error, contextJson), ag, undefined, undefined, historyFiles())
@@ -695,13 +828,60 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
   }
 
   // ===== 保存成功（两个路径汇合）：通知外层刷新 → 自动试跑或进入已保存态；一次性场景提示按诉求/规则触发判定 =====
-  const handleSaved = (rules: AutoloopRules, ruleName: string, warn?: string): void => {
+  /** 保存后把计划库对账到「实际落盘的规则」：候选未被向导改动 → 只推进状态；
+   *  向导里改过规则 → 在同一 planId 下记一版新 revision 并标 saved（计划库不保留与生产配置不一致的假快照）。 */
+  const reconcileSavedPlan = async (rules: AutoloopRules, ruleName: string, bundleNames?: string[]): Promise<void> => {
+    // 多规则 Bundle：一个计划版本绑定到本批每条规则（同一 planId/revision/hash）
+    if (bundleNames?.length && cand?.planId && cand.planRevision) {
+      try {
+        await island.superPlanMark(cand.planId, cand.planRevision, 'deployed', { ruleNames: bundleNames })
+        for (const name of bundleNames) {
+          await island.superPlanBind(cand.planId, cand.planRevision, cand.planHash || '', name)
+        }
+        loadPlanLibrary()
+      } catch { /* 计划库对账失败不影响保存 */ }
+      return
+    }
+    const savedRule = rules.rules.find((r) => r.name === ruleName)
+    if (!savedRule) return
+    const unchanged = !!cand?.planId && !!cand.planRevision && !!cand.doc.rules[0] &&
+      stableStringify(cand.doc.rules[0]) === stableStringify(savedRule)
+    try {
+      if (unchanged && cand?.planId && cand.planRevision) {
+        await island.superPlanMark(cand.planId, cand.planRevision, 'deployed', { ruleNames: [ruleName] })
+        // 绑定规则 → 当前计划版本（运行/历史条目据此显示"按哪版计划在跑"）
+        await island.superPlanBind(cand.planId, cand.planRevision, cand.planHash || '', ruleName)
+      } else {
+        const plan = planFromChainDoc(
+          { rules: [savedRule] as [AutoloopRuleDef], verify: cand?.doc.verify },
+          { planId: cand?.planId, title: ruleName, source: ruleName }
+        )
+        const rec = await island.superPlanRecord(plan)
+        if (rec.ok && rec.planId && rec.revision) {
+          await island.superPlanMark(rec.planId, rec.revision, 'deployed', { ruleNames: [ruleName] })
+          await island.superPlanBind(rec.planId, rec.revision, rec.hash || '', ruleName)
+        }
+      }
+      loadPlanLibrary()
+    } catch { /* 计划库对账失败不影响保存 */ }
+  }
+
+  const handleSaved = (rules: AutoloopRules, ruleName: string, warn?: string, bundleNames?: string[]): void => {
     onSaved(rules)
     settleSession('saved', { ruleName, rationale: cand?.rationale })
+    void reconcileSavedPlan(rules, ruleName, bundleNames)
     // 后置建议：定时规则直接给 schedule 提示；其余按本轮诉求文本（新建=requirement，修订=problem）做场景判定
     const tip = currentRule && triggerOf(currentRule.when) === 'cron'
       ? scenarioTip('schedule')
       : scenarioTip(detectScenario(reviseRule !== null ? problem : lastReqRef.current))
+    // 多规则 Bundle：不自动只试跑第一条（会误导成"整批已验证"）；逐条试跑交给循环分区
+    if (bundleNames?.length) {
+      runStartRef.current = 0
+      setDiag(null)
+      setResult({ rule: bundleNames.join('、'), warn: warn || `已合并保存 ${bundleNames.length} 条规则；未自动试跑——请到循环分区逐条运行。`, ...(tip ? { tip } : {}) })
+      setPanel('done')
+      return
+    }
     if (autoRunRef.current) {
       void startRun(ruleName, warn, tip)
     } else {
@@ -743,6 +923,98 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
       setError(messageOf(e), () => void doSaveReplace())
     } finally {
       setSaving(false)
+    }
+  }
+
+  // ===== 多规则 Bundle 保存：两步 armed 确认 → 读最新 → buildBundle → 官方 check → 原子写盘 =====
+  /** 候选验收配置：更新 doc/bundle 的 verify，重算 Plan IR 并记一版新 revision。 */
+  const applyCandidateVerify = async (verify: SuperVerifyConfig): Promise<void> => {
+    if (!cand) return
+    const doc: ChainDoc = { ...cand.doc, verify }
+    const bundle: ChainBundleDoc | undefined = cand.bundle ? { ...cand.bundle, verify } : undefined
+    const plan = bundle
+      ? planFromRuleBundle(bundle, { planId: cand.planId, source: bundle.rules[0]?.name })
+      : planFromChainDoc({ rules: doc.rules, verify }, { planId: cand.planId, source: doc.rules[0]?.name })
+    let meta: Pick<Candidate, 'plan' | 'planId' | 'planRevision' | 'planHash'> = {
+      plan, planId: cand.planId, planRevision: cand.planRevision, planHash: cand.planHash
+    }
+    try {
+      const rec = await island.superPlanRecord(plan)
+      if (rec.ok) meta = { plan: { ...plan, revision: rec.revision ?? plan.revision }, planId: rec.planId, planRevision: rec.revision, planHash: rec.hash }
+    } catch { /* 计划库失败：本地仍更新验收配置与预览 */ }
+    setCand(c => c ? { ...c, doc, bundle, note: bundle ? bundleActivationHint(bundle.rules.length) : c.note, ...meta } : c)
+    setSaveArmed(false)
+    setBundleArmed(false)
+  }
+
+  /** Bundle 编辑（删除/排序）：立即重算 Plan IR 并记一版新 revision，保存时以最新版本绑定。 */
+  const editBundle = async (rules: AutoloopRuleDef[]): Promise<void> => {
+    if (!cand?.bundle || !rules.length) return
+    const bundle: ChainBundleDoc = { ...cand.bundle, rules }
+    const doc: ChainDoc = {
+      ...cand.doc,
+      rules: [rules[0]] as [AutoloopRuleDef],
+      ...(bundle.verify ? { verify: bundle.verify } : {})
+    }
+    const plan = planFromRuleBundle(bundle, { planId: cand.planId, source: rules[0].name })
+    let meta: Pick<Candidate, 'planId' | 'planRevision' | 'planHash' | 'plan'> = { plan }
+    try {
+      const rec = await island.superPlanRecord(plan)
+      if (rec.ok) meta = { plan, planId: rec.planId, planRevision: rec.revision, planHash: rec.hash }
+    } catch { /* 计划库失败：至少本地预览更新 */ }
+    setCand(c => c ? { ...c, bundle, doc, note: bundleActivationHint(rules.length), ...meta } : c)
+  }
+
+  /** 复制计划摘要（可贴到飞书/工单/PR）：不自动外发，避免把计划泄露到未授权通道。 */
+  const copyPlanSummary = async (): Promise<void> => {
+    if (!cand) return
+    const lines: string[] = []
+    if (cand.planId) lines.push(`计划 ${cand.planId} rev ${cand.planRevision} #${cand.planHash}`)
+    if (cand.plan) lines.push(`目标：${cand.plan.intent.goal || '—'}`)
+    const rules = cand.bundle?.rules || cand.doc.rules
+    rules.forEach((r, i) => lines.push(`${i + 1}. ${r.name} · ${r.when?.cron ? `定时 ${r.when.cron}` : r.when?.source ? `事件 ${r.when.source}` : '未配置'} · ${r.to} · ${r.cwd || '未设目录'}`))
+    if (cand.doc.verify?.enabled) {
+      const v = cand.doc.verify
+      lines.push(`验收：命令 ${v.commands?.length || 0} · 产物 ${v.artifacts?.length || 0} · JSON ${v.jsonArtifacts?.length || 0} · 读回 ${v.readback?.length || 0}`)
+    } else lines.push('验收：未启用（只有 Agent 自述）')
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'))
+      setCopyHint('计划摘要已复制（可贴到飞书/工单）')
+      setTimeout(() => setCopyHint(''), 3000)
+    } catch { setCopyHint('复制失败：请手动选择文本') }
+  }
+
+  const doSaveBundle = async (): Promise<void> => {
+    if (!cand?.bundle || saving) return
+    if (!saveBundle) { setError('当前入口不支持多规则保存'); return }
+    if (!bundleArmed) { setBundleArmed(true); return }
+    setBundleArmed(false)
+    setSaving(true)
+    setError('')
+    try {
+      const r = await saveBundle(cand.bundle)
+      if (!r.ok) { setError(r.error || '合并保存失败', () => void doSaveBundle()); return }
+      handleSaved(r.rules || base, r.ruleNames?.[0] || cand.bundle.rules[0].name, r.warn, r.ruleNames || cand.bundle.rules.map((x) => x.name))
+    } catch (e) {
+      setError(messageOf(e), () => void doSaveBundle())
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const doRollback = async (planId: string, revision: number): Promise<void> => {
+    if (!rollbackPlan) return
+    const key = `${planId}:${revision}`
+    if (rollbackArmed !== key) { setRollbackArmed(key); return }
+    setRollbackArmed(null)
+    try {
+      const r = await rollbackPlan(planId, revision)
+      if (!r.ok) { setError(r.error || '回滚失败'); return }
+      setError('')
+      setNotice(r.warn || '')
+      loadPlanLibrary()
+    } catch (e) {
+      setError(messageOf(e))
     }
   }
 
@@ -790,6 +1062,7 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
           setCand({
             doc: filled.doc, rationale: parsed.rationale || s.rationale || '', revise,
             replaceRule: revise ? s.ruleName! : parsed.doc.rules[0].name, repairs: 0,
+            ...(parsed.plan ? { plan: parsed.plan } : {}),
             ...(filled.defaulted ? { note: 'AI 未含验证门，已默认仅 git 证据' } : {})
           })
           if (revise) setProblem(trunc(s.requirement, 500))
@@ -810,6 +1083,67 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
       resetTurns()
       setRequirement(s.requirement)
       setPanel('input')
+    }
+  }
+
+  // ===== 「打开审阅」（计划库）：从 Plan Store 取指定 revision → 还原为单规则候选走同一审阅面 =====
+  const resumePlan = async (p: PlanSummary, revision = p.latestRevision): Promise<void> => {
+    settleSession('discarded')
+    try {
+      const r = await island.superPlanGet(p.planId, revision)
+      if (!r.ok || !r.plan) { setError(r.error || '计划读取失败'); return }
+      // 多规则计划：恢复成 Bundle 候选（合并保存），不假装成单规则向导
+      const bundle = chainBundleFromPlan(r.plan)
+      const isBundle = bundle.ok && bundle.rules.length > 1
+      if (isBundle) {
+        const first = bundle.rules[0]
+        const doc: ChainDoc = { sources: {}, agents: {}, rules: [first] as [AutoloopRuleDef], ...(bundle.verify ? { verify: bundle.verify } : {}) }
+        setReviseRule(null)
+        setError('')
+        setCand(null)
+        setClarify(null)
+        setDiag(null)
+        resetTurns()
+        setCand({
+          doc,
+          bundle: { sources: {}, agents: {}, rules: bundle.rules, ...(bundle.verify ? { verify: bundle.verify } : {}) },
+          rationale: `从计划库恢复 ${p.planId} rev ${revision}（多规则）`,
+          revise: false,
+          replaceRule: first.name,
+          repairs: 0,
+          note: bundleActivationHint(bundle.rules.length),
+          planId: p.planId,
+          planRevision: revision,
+          planHash: r.hash,
+          plan: r.plan
+        })
+        setPanel('candidate')
+        return
+      }
+      const back = chainDocFromPlan(r.plan)
+      if (!back.ok) { setError(back.error); return }
+      const filled = withDefaultVerify(back.doc)
+      setReviseRule(null)
+      setError('')
+      setCand(null)
+      setClarify(null)
+      setDiag(null)
+      resetTurns()
+      setCand({
+        doc: filled.doc,
+        rationale: `从计划库恢复 ${p.planId} rev ${revision}`,
+        revise: false,
+        replaceRule: back.doc.rules[0].name,
+        repairs: 0,
+        planId: p.planId,
+        planRevision: revision,
+        planHash: r.hash,
+        plan: r.plan,
+        ...(filled.defaulted ? { note: '该计划未含验证门，已默认仅 git 证据' } : {})
+      })
+      setPanel('candidate')
+    } catch (e) {
+      setError(messageOf(e))
     }
   }
 
@@ -891,6 +1225,20 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
               : panel === 'watch' ? (watch?.note || '自动试跑中（真实执行）')
                 : '试跑结论'
 
+  // 编排预检（零模型调用）：实时判断诉求是否具备触发/目录/目标三要素，缺哪项提示哪项
+  const activeInput = reviseRule !== null ? problem : requirement
+  const precheck = useMemo(() => {
+    try {
+      const missing = needsClarification(activeInput || '', base)
+      return { scenario: detectScenario(activeInput || ''), missing }
+    } catch { return { scenario: 'general' as const, missing: [] as string[] } }
+  }, [activeInput, base])
+
+  // 输入态展示"将发送的上下文"：与真正规划用同一个白名单装配函数，所见即所发
+  const contextPreview = useMemo(() => {
+    try { return orchestrationContext(base, packTemplates) } catch { return '{（上下文装配失败，规划时会再次尝试）}' }
+  }, [base, packTemplates])
+
   const autoRunBlock = (hint: string): React.JSX.Element => (
     <div style={{ ...surface.section(), padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
       <span style={{ ...text.dim(), color: sem.warn, fontWeight: 650 }}>
@@ -945,6 +1293,12 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
 
       <div className="ai-scroll" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, overflowY: 'auto', overscrollBehavior: 'contain' }}>
         <div style={column}>
+          {notice && (
+            <div role="status" style={{ ...surface.card(), padding: '9px 11px', background: semBg(sem.warn, 0.12), border: `0.5px solid ${semBg(sem.warn, 0.3)}`, display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+              <span style={{ fontSize: FS.small, color: sem.warn, flex: 1, minWidth: 0, lineHeight: 1.5 }}>{notice}</span>
+              <Button sm variant="ghost" style={{ flex: 'none' }} onClick={() => setNotice('')}>知道了</Button>
+            </div>
+          )}
           {error && (
             <div role="alert" style={{ ...surface.card(), padding: '9px 11px', background: semBg(sem.danger, 0.12), border: `0.5px solid ${semBg(sem.danger, 0.3)}`, display: 'flex', alignItems: 'flex-start', gap: 8 }}>
               <pre style={{ ...code, color: sem.danger, fontSize: FS.small, flex: 1, minWidth: 0 }}>{error}</pre>
@@ -1011,6 +1365,63 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
                   </div>
                 </details>
               )}
+              {/* 计划库（Plan Store）：候选每次生成按 revision 落盘；恢复走同一候选审阅面，不绕过向导 */}
+              {planLibrary.length > 0 && (
+                <details data-ai-plan-library="" style={{ ...surface.section(), borderRadius: R.md, padding: '7px 10px' }}>
+                  <summary style={{ ...text.overline(), cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, listStyle: 'none' }}>
+                    计划库
+                    <span style={{ ...text.faint(), fontWeight: 500 }}>{planLibrary.length} 个</span>
+                  </summary>
+                  <div style={{ ...stack, gap: 0, marginTop: 4 }}>
+                    {planLibrary.map((p, i) => {
+                      const state = p.revisions.find(r => r.revision === p.latestRevision)?.state || 'candidate'
+                      const open = expandedPlan === p.planId
+                      return (
+                      <Fragment key={p.planId}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderTop: i ? `0.5px solid ${hairline(0.06)}` : undefined, minWidth: 0 }}>
+                        <span title={p.title} style={{ flex: 1, minWidth: 0, ...text.body(), fontSize: FS.small, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{trunc(p.title, 40)}</span>
+                        <span style={{ flex: 'none', fontSize: FS.tiny, fontWeight: 700, padding: '1px 7px', borderRadius: R.sm, background: state === 'deployed' ? semBg(accent(), 0.2) : state === 'saved' ? semBg(accent(), 0.14) : fill(2), color: state === 'deployed' || state === 'saved' ? accentText() : ink(3) }}>{state === 'deployed' ? '已部署' : state === 'saved' ? '已保存' : state === 'discarded' ? '已放弃' : '候选'}</span>
+                        <span style={{ flex: 'none', fontSize: FS.tiny, fontWeight: 700, padding: '1px 7px', borderRadius: R.sm, background: fill(2), color: ink(3) }}>rev {p.latestRevision}</span>
+                        <span style={{ flex: 'none', ...text.faint(), fontSize: FS.tiny, fontVariantNumeric: 'tabular-nums' }}>#{p.latestHash}</span>
+                        <span style={{ flex: 'none', ...text.faint(), fontSize: FS.tiny, fontVariantNumeric: 'tabular-nums' }}>{timeLabel(p.updatedAt)}</span>
+                        <Button sm variant="ghost" title={`展开 ${p.revisions.length} 个版本的审阅入口`} onClick={() => setExpandedPlan(open ? null : p.planId)}>版本 {p.revisions.length}</Button>
+                        <Button sm variant="ghost" title={`读取 ${p.planId} rev ${p.latestRevision} 并回到候选审阅`} onClick={() => { void resumePlan(p) }}>打开审阅</Button>
+                      </div>
+                      {open && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, padding: '2px 0 7px 12px' }}>
+                          {[...p.revisions].sort((a, b) => b.revision - a.revision).map((r) => (
+                            <div key={r.revision} style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                              <span style={{ ...text.mono(8.5), color: ink(3), flex: 'none', fontVariantNumeric: 'tabular-nums' }}>rev {r.revision}</span>
+                              <span style={{
+                                flex: 'none', fontSize: FS.tiny, fontWeight: 700, padding: '0 6px', borderRadius: R.sm,
+                                background: r.state === 'deployed' ? semBg(accent(), 0.18) : r.state === 'saved' ? semBg(accent(), 0.12) : fill(1), color: r.state === 'deployed' || r.state === 'saved' ? accentText() : ink(3)
+                              }}>{r.state === 'deployed' ? '已部署' : r.state === 'saved' ? '已保存' : r.state === 'discarded' ? '已放弃' : '候选'}</span>
+                              <span style={{ flex: 'none', ...text.faint(), fontSize: FS.tiny, fontVariantNumeric: 'tabular-nums' }}>{timeLabel(r.at)}</span>
+                              <span style={{ flex: 'none', ...text.faint(), fontSize: FS.tiny }}>#{r.hash}</span>
+                              {r.state === 'deployed' && (
+                                <span title={`部署于 ${r.deployedAt ? new Date(r.deployedAt).toLocaleString() : '—'}${r.ruleNames?.length ? ` · 规则 ${r.ruleNames.join('、')}` : ''}`} style={{ flex: 'none', ...text.faint(), fontSize: FS.tiny }}>
+                                  {r.deployedAt ? new Date(r.deployedAt).toLocaleDateString() : ''}
+                                </span>
+                              )}
+                              <Button sm variant="ghost" title={`读取 ${p.planId} rev ${r.revision} 并回到候选审阅`} onClick={() => { void resumePlan(p, r.revision) }}>打开</Button>
+                              {r.state === 'deployed' && rollbackPlan && (
+                                <Button
+                                  sm
+                                  variant={rollbackArmed === `${p.planId}:${r.revision}` ? 'warn' : 'ghost'}
+                                  title="把仍绑定到本计划的规则回滚到这一版（先核对影响再确认）"
+                                  onClick={() => { void doRollback(p.planId, r.revision) }}
+                                >{rollbackArmed === `${p.planId}:${r.revision}` ? '确认回滚' : '回滚'}</Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      </Fragment>
+                      )
+                    })}
+                  </div>
+                </details>
+              )}
               <div style={{ ...row, gap: 2, ...surface.inset(), alignSelf: 'flex-start', padding: 2, borderRadius: R.md }}>
                 {([{ k: false, label: '规划新链路' }, { k: true, label: '修订已有规则' }] as const).map(m => (
                   <button
@@ -1025,6 +1436,14 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
                   >{m.label}</button>
                 ))}
               </div>
+
+              {reviseRule === null && (
+                <div style={{ ...row, gap: 8 }}>
+                  <Switch on={bundleMode} onChange={setBundleMode} label="多规则拆解" />
+                  <span style={{ ...text.body(), fontSize: FS.small, fontWeight: 650, color: ink(2), flex: 'none' }}>多规则拆解</span>
+                  <span style={text.faint()}>适合并行检查 / 多来源任务：AI 一次拆成 1-5 条独立规则，审阅后原子合并保存</span>
+                </div>
+              )}
 
               {reviseRule !== null && (
                 <div style={stack}>
@@ -1074,23 +1493,75 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
                   {EXAMPLES.map((ex, i) => (
                     <Chip key={i} onClick={() => setRequirement(ex)} title={ex}>示例 {i + 1}</Chip>
                   ))}
+                  {planSeeds.map((s, i) => (
+                    <Chip key={`seed-${i}`} onClick={() => setRequirement(s.requirement)} title={s.requirement}>领域 · {s.label}</Chip>
+                  ))}
                 </div>
               )}
+
+              {/* 编排预检：零模型调用，实时告诉用户诉求还缺什么（触发/目录/目标） */}
+              {reviseRule === null && activeInput.trim().length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ ...text.overline(), color: ink(3) }}>编排预检</span>
+                  <span style={{ fontSize: 8.5, fontWeight: 700, padding: '1px 7px', borderRadius: R.sm, background: semBg(accent(), 0.12), color: accentText(0.85) }}>
+                    {({ schedule: '定时', event: '事件', watch: '监控', general: '通用' } as const)[precheck.scenario]}
+                  </span>
+                  {([['触发', 'trigger'], ['目录', 'cwd'], ['目标', 'target']] as const).map(([label, key]) => {
+                    const missing = precheck.missing.includes(key)
+                    return (
+                      <span key={key} title={missing ? `诉求里还没识别到${label}信息；可以补充，或在规划时由 Agent 推断` : `${label}信息已识别`} style={{
+                        fontSize: 8.5, fontWeight: 700, padding: '1px 7px', borderRadius: R.sm,
+                        background: missing ? semBg(sem.warn, 0.12) : semBg(sem.calm, 0.1),
+                        color: missing ? sem.warn : sem.calm
+                      }}>{missing ? `缺${label}` : `${label} ✓`}</span>
+                    )
+                  })}
+                  {precheck.missing.length > 0 && <span style={{ ...text.faint(), fontSize: 8.5 }}>直接规划也行——Agent 会按上下文推断</span>}
+                </div>
+              )}
+
+              {/* 发送前透明：本次规划上下文白名单预览（密钥/记忆/终端现场天然不在里面） */}
+              <details data-ai-context-preview="" style={{ ...surface.section(), background: paneRecessed(), padding: '7px 10px' }}>
+                <summary style={{ ...text.dim(), cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  本次规划会发送什么
+                  <span style={{ ...text.faint(), fontSize: 9 }}>
+                    {Object.keys(base.sources || {}).length} 来源 · {Object.keys(base.agents || {}).length} Agent · {base.rules?.length || 0} 规则 · {packTemplates.length} 模板
+                  </span>
+                </summary>
+                <div style={{ ...stack, gap: 4, marginTop: SP.sm }}>
+                  <span style={{ ...text.faint(), fontSize: 9, lineHeight: 1.5 }}>
+                    白名单装配：密钥 / 记忆 / 终端现场不进入上下文；外部卡片与事件文本按不可信纯文本处理。
+                  </span>
+                  <pre style={{ ...code, maxHeight: 180, overflow: 'auto' }}>{contextPreview}</pre>
+                </div>
+              </details>
 
               {/* 规划 Agent 选择（组件态，不持久化）：规划走本机 CLI Agent，不再依赖 LLM 配置 */}
               <div style={row} data-agent-chips="">
                 <span style={text.overline()}>规划 Agent</span>
-                {(['claude', 'codex'] as PlanAgent[]).map(a => (
-                  <Chip
-                    key={a}
-                    active={agent === a}
-                    title={`用本机 ${AGENT_LABEL[a]}（${a}）无头规划：能真实检查磁盘、仓库与命令`}
-                    onClick={() => { setAgent(a); setError('') }}
-                  >{AGENT_LABEL[a]}</Chip>
-                ))}
+                {(['claude', 'codex'] as PlanAgent[]).map(a => {
+                  const rt = runtimes.find((x) => x.id === a)
+                  const missing = rt !== undefined && !rt.installed
+                  return (
+                    <Chip
+                      key={a}
+                      active={agent === a}
+                      title={rt?.installed
+                        ? `${AGENT_LABEL[a]} ${rt.version || ''}（${a}）· 本机无头规划，可检查磁盘/仓库`
+                        : rt?.error ? `未检测到 ${AGENT_LABEL[a]}：${rt.error}` : `用本机 ${AGENT_LABEL[a]}（${a}）无头规划`}
+                      onClick={() => { setAgent(a); setError('') }}
+                    >{AGENT_LABEL[a]}{missing ? '（未装）' : ''}</Chip>
+                  )
+                })}
                 <span style={text.faint()}>由本机 CLI Agent 真实规划（可核实磁盘与仓库），不消耗 LLM 配置。</span>
               </div>
 
+              {(() => {
+                const rt = runtimes.find((x) => x.id === agent)
+                return rt && !rt.installed
+                  ? <span style={{ ...text.dim(), color: sem.warn }}>本机未检测到 {AGENT_LABEL[agent]}：{rt.error || '请先安装'}；也可切换另一个 Agent。</span>
+                  : null
+              })()}
               {missingHint && <span style={{ ...text.dim(), color: sem.warn }}>{missingHint}</span>}
               {contextNote && <span style={text.faint()}>{contextNote}</span>}
               <div style={row}>
@@ -1105,31 +1576,38 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
             </div>
           )}
 
-          {/* ===== 规划中：阶段指示（装配任务书→Agent 分析中→校验候选→修复轮 N，纯文字+opacity 过渡） ===== */}
+          {/* ===== 规划中：真实过程工作台（任务书 / 现场上下文 / 工作区产出 / 阶段 / 实时 plan.json 预览） ===== */}
           {panel === 'planning' && (
-            <Card style={stack}>
-              <strong style={text.subtitle()}>{reviseRule ? `正在修订「${reviseRule}」` : '正在规划链路'}</strong>
-              <div style={{ display: 'flex', alignItems: 'center', gap: SP.md, flexWrap: 'wrap' }}>
-                {PLAN_STAGES.map((s, i) => {
-                  const label = i === 4 && repairRound > 0 ? `修复轮 ${repairRound}` : s
-                  const active = i === stage
-                  const passed = i < stage
-                  return (
-                    <span key={s} data-plan-stage={s} style={{
-                      display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: FS.small,
-                      fontWeight: active ? 700 : 500, color: active ? ink(1) : ink(2),
-                      opacity: active ? 1 : 0.55, transition: 'opacity 0.35s ease',
-                    }}>
-                      <span aria-hidden style={{ width: 5, height: 5, borderRadius: R.pill, background: active ? accent() : ink(2), flex: 'none' }} />
-                      {label}{passed ? ' ✓' : ''}
-                    </span>
-                  )
-                })}
-              </div>
-              <span style={text.body()} role="status">{status || '正在规划…'}</span>
-              {turns.length > 1 && <span style={text.faint()}>已带 {turns.length} 条会话脉络——history.md 随修复回路进工作区，Agent 看得到此前各轮需求与候选说明。</span>}
-              <span style={text.faint()}>工作区三文件（需求 / 上下文 / 契约）交给本机 {AGENT_LABEL[agent]} 无头规划；候选必须通过链路校验，未通过会带 feedback.md 修复（最多 {MAX_REPAIRS} 轮）。</span>
-            </Card>
+            <div style={stack}>
+            <SuperPlanWorkbench
+              requirement={reviseRule !== null ? problem : requirement}
+              reviseRule={reviseRule}
+              agentLabel={AGENT_LABEL[agent]}
+              scenario={detectScenario(reviseRule !== null ? problem : requirement)}
+              context={{
+                sources: Object.keys(base.sources || {}).length,
+                agents: Object.keys(base.agents || {}).length,
+                rules: base.rules?.length || 0,
+                templates: packTemplates.length
+              }}
+              stages={PLAN_STAGES}
+              stage={stage}
+              repairRound={repairRound}
+              status={status}
+              preview={planPreview}
+              elapsedMs={planningElapsed}
+              turns={turns.length}
+              repairReason={repairReason}
+              cancelling={cancelling}
+              onCancel={() => {
+                setCancelling(true)
+                island.superAiPlanCancel().then((r) => {
+                  if (!r.ok) { setCancelling(false); setStatus(r.error || '取消失败') }
+                }).catch(() => setCancelling(false))
+              }}
+            />
+            <SuperPlanTranscript turns={turns} />
+            </div>
           )}
 
           {/* ===== 澄清态：每个问题一行（问题 + 建议 chips 点选即填 + 自由输入）→ 带答案重新规划 ===== */}
@@ -1174,6 +1652,9 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
             <div style={stack}>
               <Card style={stack}>
                 <strong style={text.subtitle()}>{cand.revise ? `修订候选 · 原位替换「${cand.replaceRule}」` : '候选链路'}</strong>
+                <span style={{ ...text.faint(), fontSize: 9 }}>
+                  {AGENT_LABEL[agent]} 规划{cand.repairs > 0 ? ` · 修复 ${cand.repairs} 轮` : ' · 一次通过'} · 用时 {fmtElapsed(planningElapsed)}{cand.plan ? ' · 已生成 Plan IR' : ''}
+                </span>
                 {cand.rationale && <span style={text.body()}>{cand.rationale}</span>}
                 <div style={{
                   ...stack, ...surface.group(), padding: `${SP.sm}px ${SP.md}px`,
@@ -1184,7 +1665,103 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
                     <span key={i} style={{ ...text.body(), fontSize: FS.small, borderTop: i ? `0.5px solid ${hairline(0.06)}` : undefined, paddingTop: i ? SP.xs : 0, paddingLeft: 1 }}>{line}</span>
                   ))}
                 </div>
+                {cand.plan && (
+                  <div style={{ ...stack, gap: 4, ...surface.inset(), padding: '7px 9px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      {planFlowOrder(cand.plan).map((n, i) => (
+                        <Fragment key={n.id}>
+                          {i > 0 && <span style={{ color: ink(4), fontSize: FS.tiny, flex: 'none' }}>→</span>}
+                          <span title={`${n.kind}${n.executor?.agentId ? ` · ${n.executor.agentId}` : ''}`} style={{
+                            fontSize: FS.tiny, fontWeight: 650, padding: '1px 7px', borderRadius: R.sm, flex: 'none',
+                            background: n.kind === 'evaluator' ? semBg(sem.calm, 0.12) : fill(2),
+                            color: n.kind === 'evaluator' ? sem.calm : ink(2)
+                          }}>{n.label}</span>
+                        </Fragment>
+                      ))}
+                    </div>
+                    <span style={{ ...text.faint(), fontSize: FS.tiny }}>
+                      策略 {cand.plan.policy.trust} · 审批 {cand.plan.policy.approval} · 失败 {cand.plan.policy.failureMode} · 验收 {cand.plan.evaluation.checks.length} 项 · {cand.plan.compiledArtifacts?.length ? '已编译入库' : '已通过编译闸'}
+                    </span>
+                  </div>
+                )}
+                {cand.plan && (
+                  <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                    <summary style={{ ...text.dim(), cursor: 'pointer' }}>计划图（只读 · 节点/边/并行分支）</summary>
+                    <div style={{ marginTop: SP.sm }}>
+                      <SuperPlanGraph plan={cand.plan} />
+                    </div>
+                  </details>
+                )}
                 {cand.note && <span style={{ ...text.dim(), color: sem.warn }}>ℹ️ {cand.note}</span>}
+                {cand.planId && (
+                  <span style={text.faint()} title="计划已按 revision 记入计划库；保存/部署前以此版本审阅">
+                    计划 {cand.planId} · rev {cand.planRevision} · #{cand.planHash}
+                  </span>
+                )}
+                {cand.plan && (
+                  <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                    <summary style={{ ...text.dim(), cursor: 'pointer' }}>验证与策略（Plan IR）</summary>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: SP.sm }}>
+                      <span style={{ ...text.faint(), fontSize: 9 }}>
+                        信任 {cand.plan.policy.trust} · 审批 {cand.plan.policy.approval} · 失败 {cand.plan.policy.failureMode}
+                        {cand.plan.policy.timeoutMs ? ` · 超时 ${Math.round(cand.plan.policy.timeoutMs / 1000)}s` : ''}
+                        {cand.plan.policy.budget ? ` · 预算 ${cand.plan.policy.budget.tokens ?? '—'} tokens` : ''}
+                      </span>
+                      {cand.plan.evaluation.checks.length === 0 ? (
+                        <span style={{ ...text.faint(), fontSize: 9 }}>没有验收检查（仅人工签收）</span>
+                      ) : cand.plan.evaluation.checks.map((c) => (
+                        <span key={c.id} style={{ ...text.mono(9), color: ink(3) }}>
+                          {c.kind}{c.target ? ` · ${c.target}` : ''}{c.required === false ? '（非阻塞）' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </details>
+                )}
+                {cand.plan && (
+                  <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                    <summary style={{ ...text.dim(), cursor: 'pointer' }}>完整计划 JSON（Plan IR · 只读）</summary>
+                    <pre style={{ ...code, marginTop: SP.sm, maxHeight: 220, overflow: 'auto' }}>{JSON.stringify(cand.plan, null, 2)}</pre>
+                  </details>
+                )}
+                <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                  <summary style={{ ...text.dim(), cursor: 'pointer' }}>候选规则 JSON（将要保存的内容）</summary>
+                  <pre style={{ ...code, marginTop: SP.sm, maxHeight: 220, overflow: 'auto' }}>{prettyChain(cand.doc)}</pre>
+                </details>
+                {cand.planDiff && (cand.planDiff.added.length + cand.planDiff.removed.length + cand.planDiff.ruleChanged.length + cand.planDiff.policyChanged.length) > 0 && (
+                  <span style={{ ...text.faint(), fontSize: FS.tiny }}>
+                    较上一版：
+                    {cand.planDiff.added.length > 0 && ` 新增节点 ${cand.planDiff.added.length}`}
+                    {cand.planDiff.removed.length > 0 && ` 删除节点 ${cand.planDiff.removed.length}`}
+                    {cand.planDiff.ruleChanged.length > 0 && ` 规则变更 ${cand.planDiff.ruleChanged.join('、')}`}
+                    {cand.planDiff.policyChanged.length > 0 && ` ${cand.planDiff.policyChanged.join('、')}变化`}
+                  </span>
+                )}
+                {cand.bundle ? (
+                  <>
+                    <SuperPlanBundleReview bundle={cand.bundle} base={base} verify={cand.bundle.verify ?? cand.doc.verify} onEdit={(rules) => { void editBundle(rules) }} />
+                    <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                      <summary style={{ ...text.dim(), cursor: 'pointer' }}>验收配置（整批共用 · 保存前可改）</summary>
+                      <div style={{ marginTop: SP.sm }}>
+                        <SuperCandidateVerify verify={cand.bundle.verify ?? cand.doc.verify} onApply={(cfg) => { void applyCandidateVerify(cfg) }} />
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <>
+                <SuperPlanRisk rule={cand.doc.rules[0]} verify={cand.doc.verify} base={base} />
+                <details style={{ ...surface.section(), background: paneRecessed(), padding: '6px 10px' }}>
+                  <summary style={{ ...text.dim(), cursor: 'pointer' }}>验收配置（保存前可改）</summary>
+                  <div style={{ marginTop: SP.sm }}>
+                    <SuperCandidateVerify
+                      verify={cand.doc.verify}
+                      onApply={(cfg) => { void applyCandidateVerify(cfg) }}
+                    />
+                  </div>
+                </details>
+                <SuperPlanSimulation rule={cand.doc.rules[0]} verify={cand.doc.verify} base={base} />
+                  </>
+                )}
+                <SuperPlanTranscript turns={turns} />
                 {overlaps.length > 0 && (
                   <div style={{ ...stack, gap: 4, background: semBg(sem.warn, 0.1), borderRadius: R.md, padding: '7px 10px' }}>
                     {overlaps.map((o, i) => (
@@ -1214,9 +1791,11 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
                   <span style={text.faint()}>与已存规则逐字段对比：没有检测到字段变更——请回输入态把问题描述写得更具体。</span>
                 )}
                 <span style={text.faint()}>
-                  {cand.revise
-                    ? '保存时按 replaceRule 语义原位替换同名规则（位置不变、不追加）；旧验证门配置跟随处理。'
-                    : '「在向导中打开」进入既有五步审查保存流；AI 没有绕过审查的保存路径。'}
+                  {cand.bundle
+                    ? `审阅确认后一次性合并保存 ${cand.bundle.rules.length} 条规则；任一条冲突则整批不落盘。`
+                    : cand.revise
+                      ? '保存时按 replaceRule 语义原位替换同名规则（位置不变、不追加）；旧验证门配置跟随处理。'
+                      : '「在向导中打开」进入既有五步审查保存流；AI 没有绕过审查的保存路径。'}
                   {cand.repairs > 0 ? `（本次经 ${cand.repairs} 轮自动修复通过校验）` : '（已通过链路校验）'}
                 </span>
               </Card>
@@ -1224,15 +1803,28 @@ export function SuperAiComposer({ base, packTemplates, llmReady, demo = false, i
               {autoRunBlock(cand.revise ? '修订保存成功后（替代原规则）同样按此设置行动。' : '向导里完成「审查并保存」后按此设置行动。')}
 
               <div style={row}>
+                {cand.bundle ? (
+                  <Button variant={bundleArmed ? 'warn' : 'primary'} icon={bundleArmed ? Ico.approval : Ico.ai} disabled={saving} onClick={() => void doSaveBundle()}>
+                    {saving ? '正在合并保存…' : bundleArmed ? `确认合并保存 ${cand.bundle.rules.length} 条` : `合并保存 ${cand.bundle.rules.length} 条规则…`}
+                  </Button>
+                ) : null}
                 {cand.revise ? (
                   <Button variant={saveArmed ? 'warn' : 'primary'} icon={saveArmed ? Ico.approval : Ico.ai} disabled={saving} onClick={() => void doSaveReplace()}>
                     {saving ? '正在保存…' : saveArmed ? `确认替换「${cand.replaceRule}」` : '保存修订（原位替换）…'}
                   </Button>
                 ) : null}
-                <Button variant={cand.revise ? 'tinted' : 'primary'} onClick={toWizard}>在向导中打开</Button>
-                <Button variant="ghost" disabled={saving} onClick={() => { settleSession('discarded'); setCand(null); resetTurns(); setPanel('input') }}>重新规划</Button>
+                {!cand.bundle && (
+                  <Button variant={cand.revise ? 'tinted' : 'primary'} onClick={toWizard}>在向导中打开</Button>
+                )}
+                <Button variant="ghost" onClick={() => { void copyPlanSummary() }} title="复制计划摘要（计划版本/规则/验收），可粘贴到飞书、工单或 PR；不会自动外发">复制摘要</Button>
+                <Button variant="ghost" disabled={saving} onClick={() => {
+                  if (cand?.planId && cand.planRevision) void island.superPlanMark(cand.planId, cand.planRevision, 'discarded').catch(() => { /* 状态写失败不影响交互 */ })
+                  settleSession('discarded'); setCand(null); resetTurns(); setPanel('input')
+                }}>重新规划</Button>
               </div>
+              {copyHint && <span style={{ ...text.faint(), fontSize: 9 }}>{copyHint}</span>}
               {saveArmed && <span style={{ ...text.dim(), color: sem.warn }}>再点一次确认：将用候选替换已保存的「{cand.replaceRule}」，其余规则不动。</span>}
+              {bundleArmed && <span style={{ ...text.dim(), color: sem.warn }}>再点一次确认：将一次性合并保存 {cand.bundle?.rules.length || 0} 条规则；任一条冲突则整批不落盘。</span>}
             </div>
           )}
 

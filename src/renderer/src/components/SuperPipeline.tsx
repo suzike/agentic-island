@@ -139,21 +139,24 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
   // 越忙流得越快；实时流在线时更亮（0.9–2.6s 一圈）
   const speed = busy ? Math.max(0.9, 2.6 - Math.min(active, 8) * 0.2) : 3.6
 
-  // ---- 真实事实 → 动画（只播比已播 seq 新的；积压时 260ms 间隔依次播） ----
-  const playedSeq = useRef(0)
+  // ---- 真实事实 → 动画（按提供方各自的 seq 水位去重；积压时 260ms 间隔依次播） ----
+  // 多实例时 seq 是 provider 私有的单调号：用一个全局水位会让另一实例的序号被整段跳过。
+  const playedSeq = useRef<Map<string, number>>(new Map())
   const queueRef = useRef<SuperFactPulse[]>([])
   const [pulse, setPulse] = useState<SuperFactPulse | null>(null)
   const [lastFact, setLastFact] = useState<SuperFactPulse | null>(null)
   useEffect(() => {
-    const fresh = facts.filter((f) => f.seq > playedSeq.current && FACT_STAGE[f.type] !== undefined)
+    const providerOf = (f: SuperFactPulse): string => f.provider || 'autoloop'
+    const water = (f: SuperFactPulse): number => playedSeq.current.get(providerOf(f)) || 0
+    const fresh = facts.filter((f) => f.seq > water(f) && FACT_STAGE[f.type] !== undefined)
     if (fresh.length === 0) return
     // 首次连接不补播历史（否则一开面板炸一串动画）
-    if (playedSeq.current === 0 && fresh.length > 1) {
-      playedSeq.current = fresh[fresh.length - 1].seq
+    if (playedSeq.current.size === 0 && fresh.length > 1) {
+      for (const f of fresh) playedSeq.current.set(providerOf(f), Math.max(water(f), f.seq))
       return
     }
     queueRef.current.push(...fresh.slice(0, 8))
-    playedSeq.current = Math.max(playedSeq.current, fresh[fresh.length - 1].seq)
+    for (const f of fresh) playedSeq.current.set(providerOf(f), Math.max(water(f), f.seq))
   }, [facts])
 
   useEffect(() => {
@@ -203,9 +206,14 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
         .sp-node:hover { transform: translateY(-1px) }
         .sp-flash { animation: pipe-nodeflash .8s ease-out 1 both; will-change: transform, opacity }
         .sp-seg { transform-origin: left center; animation: pipe-segflow .8s cubic-bezier(.25,.8,.3,1) 1 both; will-change: transform, opacity }
-        /* 规则行被事实命中：一次性的底色闪（不是循环） */
-        .sp-rowflash { animation: pipe-rowflash .9s ease-out 1 both }
-        @keyframes pipe-rowflash { 0% { background-color: var(--hit) } 100% { background-color: transparent } }
+        /* 规则行被事实命中：一次性的高亮层只动 opacity（不重绘底色） */
+        .sp-trackrow { position: relative }
+        .sp-rowflash::after {
+          content: ''; position: absolute; inset: 0; border-radius: inherit;
+          background: var(--hit); pointer-events: none;
+          animation: pipe-rowflash .9s ease-out 1 both;
+        }
+        @keyframes pipe-rowflash { 0% { opacity: .85 } 100% { opacity: 0 } }
         .sp-trackrow:hover { background-color: var(--hover) }
       `}</style>
 

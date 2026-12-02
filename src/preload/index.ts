@@ -121,6 +121,35 @@ const api: IslandBridgeApi = {
   // 规划进度只报文件名列表（渲染层 1s 轮询推进阶段指示），绝不读文件内容（隐私+性能边界）
   superAiPlanProgress: (workspaceDir?: string): Promise<{ ok: boolean; files?: string[]; error?: string }> =>
     ipcRenderer.invoke('super-ai-plan-progress', workspaceDir),
+  superAiPlanPreview: (workspaceDir?: string): Promise<import('../shared/protocol').AiPlanPreviewResult> =>
+    ipcRenderer.invoke('super-ai-plan-preview', workspaceDir),
+  superAiPlanCancel: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('super-ai-plan-cancel'),
+  superAgentRuntimes: (force?: boolean): Promise<{ ok: boolean; runtimes?: import('../shared/protocol').SuperAgentRuntime[]; error?: string }> =>
+    ipcRenderer.invoke('super-agent-runtimes', force === true),
+  // Plan Store：候选计划按 revision 持久化（主进程分配 revision 并读回核对）
+  superPlanRecord: (plan: import('../shared/super-orchestration').OrchestrationPlan): Promise<import('../shared/protocol').PlanRecordResult> =>
+    ipcRenderer.invoke('super-plan-record', plan),
+  superPlanList: (): Promise<import('../shared/protocol').PlanListResult> => ipcRenderer.invoke('super-plan-list'),
+  superPlanGet: (planId: string, revision?: number): Promise<import('../shared/protocol').PlanGetResult> =>
+    ipcRenderer.invoke('super-plan-get', planId, revision),
+  superPlanMark: (planId: string, revision: number, state: import('../shared/super-orchestration').PlanRevisionState, meta?: { ruleNames?: string[] }): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('super-plan-mark', planId, revision, state, meta),
+  superPlanBind: (planId: string, revision: number, hash: string, rule: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('super-plan-bind', planId, revision, hash, rule),
+  superPlanBindings: (): Promise<{ ok: boolean; bindings?: { rule: string; planId: string; revision: number; hash: string; at: number }[]; error?: string }> =>
+    ipcRenderer.invoke('super-plan-bindings'),
+  superRunTrace: (provider: string, runId: number): Promise<{ ok: boolean; trace?: import('../shared/protocol').SuperRunTrace; error?: string }> =>
+    ipcRenderer.invoke('super-run-trace', provider, runId),
+  superRunDiagnose: (provider: string, runId: number, agent?: 'claude' | 'codex'): Promise<import('../shared/protocol').SuperRunDiagnoseResult> =>
+    ipcRenderer.invoke('super-run-diagnose', provider, runId, agent),
+  superRuleDiagnose: (rule: string, agent?: 'claude' | 'codex'): Promise<import('../shared/protocol').SuperRunDiagnoseResult> =>
+    ipcRenderer.invoke('super-rule-diagnose', rule, agent),
+  superFeedbackList: (rule?: string): Promise<{ ok: boolean; proposals?: import('../shared/protocol').SuperFeedbackProposal[]; error?: string }> =>
+    ipcRenderer.invoke('super-feedback-list', rule),
+  superFeedbackScan: (rule: string): Promise<{ ok: boolean; proposals?: import('../shared/protocol').SuperFeedbackProposal[]; error?: string }> =>
+    ipcRenderer.invoke('super-feedback-scan', rule),
+  superFeedbackDecide: (id: string, status: 'accepted' | 'rejected'): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('super-feedback-decide', id, status),
   openExternal: (url: string): void => ipcRenderer.send('open-external', url),
   llmTest: (cfg: LlmRequestConfig) => ipcRenderer.invoke('llm-test', cfg),
   llmListModels: (cfg: LlmRequestConfig) => ipcRenderer.invoke('llm-list-models', cfg),
@@ -316,7 +345,7 @@ const api: IslandBridgeApi = {
   superDraftGet: () => ipcRenderer.invoke('super-draft-get'),
   superDraftSet: (draft: Record<string, unknown> | null) => ipcRenderer.invoke('super-draft-set', draft),
   // M3：裁决日志 / 记忆 / 信任 / 健康 / 黑匣子 / 陪伴 / 能力矩阵 / 领域包
-  superDecisions: (rule?: string, limit?: number) => ipcRenderer.invoke('super-decisions', rule, limit),
+  superDecisions: (rule?: string, limit?: number, provider?: string) => ipcRenderer.invoke('super-decisions', rule, limit, provider),
   superMemoryWrite: (rule: string, md: string) => ipcRenderer.invoke('super-memory-write', rule, md),
   superMemoryRead: (rule: string) => ipcRenderer.invoke('super-memory-read', rule),
   superMemoryList: () => ipcRenderer.invoke('super-memory-list'),

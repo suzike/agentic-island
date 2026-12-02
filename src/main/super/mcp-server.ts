@@ -10,7 +10,8 @@
 // 错误信息不回显期望值）。
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createInterface } from 'node:readline'
-import type { SuperDecision, SuperActionResult } from '../../shared/protocol'
+import type { SuperDecision, SuperActionResult, SuperFeedbackProposal, SuperRunTrace } from '../../shared/protocol'
+import type { OrchestrationPlan, PlanSummary } from '../../shared/super-orchestration'
 
 /** 注入能力面：接线层适配岛内真实数据/动作。cardId 用完整决策 id（'provider:编号'），拆 provider 在接线层做。 */
 export interface SuperMcpDeps {
@@ -24,6 +25,11 @@ export interface SuperMcpDeps {
   serverInfo?: { name?: string; version?: string }
   /** 注入时钟（年龄分钟计算的确定性；缺省 Date.now） */
   now?: () => number
+  // ===== 只读审阅面（L2/L3/L4）：计划库、运行追踪、优化建议 =====
+  plans?: (limit: number) => Promise<PlanSummary[]>
+  plan?: (planId: string, revision?: number) => Promise<{ plan: OrchestrationPlan; hash: string } | null>
+  trace?: (provider: string, runId: number) => Promise<SuperRunTrace | null>
+  feedback?: (rule?: string) => Promise<SuperFeedbackProposal[]>
 }
 
 /** JSON-RPC 2.0 错误码：-32602 参数错、-32000 业务拒（含未二次确认）、-32001 鉴权失败。 */
@@ -112,6 +118,56 @@ const TOOLS = [
         confirm: { type: 'boolean', description: '二次确认：仅 true 时真执行' }
       },
       required: ['cardId', 'reason']
+    }
+  },
+  {
+    name: 'list_plans',
+    description:
+      '列出灵动岛计划库（只读）：每个计划的 planId/title/最新 revision/hash/更新时间与版本状态。' +
+      '计划是岛侧真相源，rules.json 是编译产物；审查计划用 get_plan。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '返回条数，默认 20，上限 50' } },
+      required: []
+    }
+  },
+  {
+    name: 'get_plan',
+    description:
+      '读取一个计划版本的完整 Plan IR（只读）：目标、节点图、执行策略、验收条件、编译产物与 hash。' +
+      'revision 缺省读最新版；不存在的 planId/revision 报业务错误。只读，不会部署或运行。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        planId: { type: 'string', description: '计划 id（来自 list_plans）' },
+        revision: { type: 'number', description: '版本号（缺省最新版）' }
+      },
+      required: ['planId']
+    }
+  },
+  {
+    name: 'get_trace',
+    description:
+      '读取一轮运行的统一追踪（只读）：规则、计划版本、验证证据、裁决与规则级事实。' +
+      '事实只有规则粒度（上游不携带 runId），返回里 factsScope 恒为 rule。找不到该轮时报业务错误。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', description: '循环实例 id（如 autoloop）' },
+        runId: { type: 'number', description: '轮次编号' }
+      },
+      required: ['provider', 'runId']
+    }
+  },
+  {
+    name: 'list_feedback',
+    description:
+      '列出灵动岛按规则生成的优化建议（只读）：重试率、人工打断、长期无成功、验证失败、成本等。' +
+      '建议只是 Proposal，采纳/应用必须在岛内人工确认；本工具不会修改任何规则。',
+    inputSchema: {
+      type: 'object',
+      properties: { rule: { type: 'string', description: '只看某条规则（缺省全部）' } },
+      required: []
     }
   }
 ]
@@ -279,6 +335,10 @@ export class SuperMcpServer {
     if (name === 'get_decision') return await this.toolGetDecision(args)
     if (name === 'answer') return await this.toolAnswer(args)
     if (name === 'resolve') return await this.toolResolve(args)
+    if (name === 'list_plans') return await this.toolListPlans(args)
+    if (name === 'get_plan') return await this.toolGetPlan(args)
+    if (name === 'get_trace') return await this.toolGetTrace(args)
+    if (name === 'list_feedback') return await this.toolListFeedback(args)
     throw new RpcError(ERR_PARAMS, `未知工具：${name}`)
   }
 
@@ -342,6 +402,51 @@ export class SuperMcpServer {
     const r = await this.deps.resolve(cardId, args.reason)
     if (!r.ok) throw new RpcError(ERR_BIZ, clip(r.error || '岛拒绝了这个动作', 200))
     return { content: [{ type: 'text', text: JSON.stringify(actionResult(r)) }] }
+  }
+
+  // ===== 只读审阅工具：计划库 / 运行追踪 / 优化建议（绝不产生副作用） =====
+  private async toolListPlans(args: Record<string, unknown>): Promise<unknown> {
+    if (!this.deps.plans) throw new RpcError(ERR_BIZ, '计划库未接线')
+    const raw = args.limit
+    if (raw !== undefined && (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1 || Math.floor(raw) !== raw)) {
+      throw new RpcError(ERR_PARAMS, 'limit 必须是正整数')
+    }
+    const limit = Math.min(Math.floor(raw ?? DEFAULT_LIMIT), 50)
+    const plans = await this.deps.plans(limit)
+    return { content: [{ type: 'text', text: JSON.stringify(Array.isArray(plans) ? plans.slice(0, limit) : []) }] }
+  }
+
+  private async toolGetPlan(args: Record<string, unknown>): Promise<unknown> {
+    if (!this.deps.plan) throw new RpcError(ERR_BIZ, '计划库未接线')
+    const planId = typeof args.planId === 'string' ? args.planId.trim() : ''
+    if (!planId) throw new RpcError(ERR_PARAMS, 'planId 必须是非空字符串（来自 list_plans）')
+    const revRaw = args.revision
+    if (revRaw !== undefined && (typeof revRaw !== 'number' || !Number.isSafeInteger(revRaw) || revRaw < 1)) {
+      throw new RpcError(ERR_PARAMS, 'revision 必须是正整数')
+    }
+    const r = await this.deps.plan(planId, revRaw as number | undefined)
+    if (!r) throw new RpcError(ERR_BIZ, `找不到计划：${planId}${revRaw !== undefined ? ` rev ${String(revRaw)}` : ''}`)
+    return { content: [{ type: 'text', text: JSON.stringify({ plan: r.plan, hash: r.hash }) }] }
+  }
+
+  private async toolGetTrace(args: Record<string, unknown>): Promise<unknown> {
+    if (!this.deps.trace) throw new RpcError(ERR_BIZ, '运行追踪未接线')
+    const provider = typeof args.provider === 'string' ? args.provider.trim() : ''
+    if (!provider) throw new RpcError(ERR_PARAMS, 'provider 必须是非空字符串（如 autoloop）')
+    const runId = args.runId
+    if (typeof runId !== 'number' || !Number.isSafeInteger(runId) || runId < 0) {
+      throw new RpcError(ERR_PARAMS, 'runId 必须是非负整数')
+    }
+    const trace = await this.deps.trace(provider, runId)
+    if (!trace) throw new RpcError(ERR_BIZ, `找不到这一轮：${provider}:${runId}（可能已超出历史窗口或提供方已断开）`)
+    return { content: [{ type: 'text', text: JSON.stringify(trace) }] }
+  }
+
+  private async toolListFeedback(args: Record<string, unknown>): Promise<unknown> {
+    if (!this.deps.feedback) throw new RpcError(ERR_BIZ, '反馈建议未接线')
+    const rule = typeof args.rule === 'string' && args.rule.trim() ? args.rule.trim() : undefined
+    const list = await this.deps.feedback(rule)
+    return { content: [{ type: 'text', text: JSON.stringify(Array.isArray(list) ? list : []) }] }
   }
 
   private requireCardId(args: Record<string, unknown>): string {

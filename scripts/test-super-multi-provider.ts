@@ -142,7 +142,13 @@ async function run(): Promise<void> {
     await p.pollOnce()
     const st = p.status()
     ok(st.connected === true && st.mode === 'http' && st.url === 'http://office.example:37890', 'HTTP 直连假中台成功')
-    ok(p.collect().decisions.length === 1 && p.collect().decisions[0].rule === '巡检', '归一化数据进入该实例')
+    const col = p.collect()
+    const caps = p.status().capabilities
+    ok(caps?.answer === true && caps.historyPage === true && caps.why === true && caps.ruleAction === true, '能力声明：远程可拍板/规则动作/why/历史')
+    ok(caps?.verify === false && caps.freeze === false && caps.budget === false, '能力声明：本机验证/冻结/预算不冒充远程能力')
+    ok(col.decisions.length === 1 && col.decisions[0].rule === '巡检', '归一化数据进入该实例')
+    ok(col.decisions[0].provider === 'office' && col.decisions[0].id === 'office:3', '卡片 provider/ID 使用实例 id（防动作误路由到本机）')
+    ok(col.rules.length === 1 && col.rules[0].provider === 'office', '规则行 provider = 实例 id')
     ok(cliCalls === 0, '配了密钥的远程实例不碰本机 CLI')
 
     const ans = await p.answer(3, 0)
@@ -151,6 +157,17 @@ async function run(): Promise<void> {
     ok(res.ok && hub.posts.some((u) => u.endsWith('/v1/cards/3/resolve')), '结案直达该实例')
     const act = await p.ruleAction('巡检', 'pause', { reason: '看一下' })
     ok(act.ok && hub.posts.some((u) => u.endsWith(encodeURI('/v1/rules/巡检/pause'))), '规则暂停直达该实例（路径编码）')
+
+    // 同一中台数据装配两个实例：native id 相同也不能串号（动作按集合里的 id 分发）
+    const p2 = new AutoloopProvider({
+      id: 'lab', label: '实验室主机', homeDir: home, fetchImpl: hub.fetch,
+      spawnImpl: async () => ({ code: -1, stdout: '', stderr: '不应走 CLI' })
+    })
+    p2.configure({ enabled: true, url: 'http://lab.example:37890', ownerKey: 'k1', pollMs: 5 })
+    await p2.pollOnce()
+    const c1 = p.collect().decisions[0], c2 = p2.collect().decisions[0]
+    ok(c1.id === 'office:3' && c2.id === 'lab:3' && c1.provider !== c2.provider, '两个实例同 native id 不串号（卡片 id 带 provider）')
+    p2.stop()
     p.stop()
 
     // ===== 4. SuperAgentStore：聚合 + 注销 =====
@@ -178,6 +195,16 @@ async function run(): Promise<void> {
       store.unregister('office') // 幂等
       store.unregister('never-existed')
       ok(store.snapshot().providers.length === 1, '重复/未知 id 注销是空操作')
+
+      // spend 多实例合并：轮数/缺失相加，token/cost 只合并已上报（null 不折 0）
+      const storeSpend = new SuperAgentStore()
+      const spendA = { today: { rounds: 2, tokens: 100, cached: 0, costUsd: 0.1, missingTokens: 0, missingCost: 0 }, week: { rounds: 5, tokens: 300, cached: 0, costUsd: 0.3, missingTokens: 1, missingCost: 0 } }
+      const spendB = { today: { rounds: 1, tokens: null, cached: null, costUsd: null, missingTokens: 1, missingCost: 1 }, week: { rounds: 2, tokens: 50, cached: 0, costUsd: 0.2, missingTokens: 0, missingCost: 0 } }
+      storeSpend.register(new FakeProvider('autoloop', 'A', { ...SuperAgentStore.emptyData(), spend: spendA }))
+      storeSpend.register(new FakeProvider('office', 'B', { ...SuperAgentStore.emptyData(), spend: spendB }))
+      const sp = storeSpend.snapshot().spend!
+      ok(sp.today.rounds === 3 && sp.today.tokens === 100 && sp.today.missingTokens === 1, 'spend 今日：轮数相加、缺失单列（null 不当 0 参与判断）')
+      ok(sp.week.tokens === 350 && sp.week.costUsd === 0.5 && sp.week.missingCost === 0, 'spend 周窗口合并已上报口径')
 
       const remote2 = new FakeProvider('office', '办公室主机 v2', fakeData('office'))
       store.register(remote2)

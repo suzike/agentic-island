@@ -365,6 +365,9 @@ export function App(): React.JSX.Element {
   const [superStudioAi, setSuperStudioAi] = useState(false)
   // R4 终端「转 AI 编排」：把失败现场文本预填进 AI 编排面板需求框（打开即预填，用户可改写）
   const [superStudioReq, setSuperStudioReq] = useState<string | undefined>(undefined)
+  // 诊断 → 修订：从运行追踪/规则建议一键进入该规则的修订态（问题描述预填诊断建议）
+  const [superStudioRevise, setSuperStudioRevise] = useState<string | undefined>(undefined)
+  const [superStudioProblem, setSuperStudioProblem] = useState<string | undefined>(undefined)
   const [studioSeed, setStudioSeed] = useState<ChainSeed>()
   /** WP-17：从队列条跳转到循环分区时聚焦的 ask 卡（短暂高亮） */
   const [focusCardId, setFocusCardId] = useState<string | null>(null)
@@ -647,7 +650,8 @@ export function App(): React.JSX.Element {
       let changed = false
       for (const h of superSnap.history) {
         if (h.outcome === 'cancelled') continue // 取消的轮次复盘价值低，不占流水
-        const id = `loop:${h.runId}`
+        // provider 参与 key：不同中台的同号轮次是两条独立历史
+        const id = `loop:${h.provider}:${h.runId}`
         const cur = map.get(id)
         const detail = `${h.summary || (h.outcome === 'nothing' ? '没事可做' : '已完成')}${h.tokens !== null || h.costUsd !== null ? `（${h.tokens !== null ? `${h.tokens} tokens` : '未报用量'}${h.costUsd !== null ? ` · $${h.costUsd.toFixed(2)}` : ''}）` : ''}`
         if (cur?.detail === detail) continue
@@ -3380,7 +3384,8 @@ export function App(): React.JSX.Element {
                 onOpen={(item) => {
                   if (item.source === 'loop') {
                     setTab('loop'); setRevealed(true)
-                    if (item.cardId) setFocusCardId(`autoloop:${item.cardId}`)
+                    // 队列项的 id 就是决策对象 id（provider:cardId），深链必须保留来源
+                    if (item.cardId) setFocusCardId(item.id)
                   } else {
                     setTab(item.kind === 'plan' ? 'accept' : 'agents')
                     setRevealed(true)
@@ -3670,7 +3675,18 @@ export function App(): React.JSX.Element {
                 onCfgChange={setSuperCfg}
                 onOpenStudio={(nav, seed) => {
                   setStudioSeed(seed)
+                  setSuperStudioRevise(undefined)
+                  setSuperStudioProblem(undefined)
                   setSuperStudioNav(nav || 'rules')
+                  setSuperStudioOpen(true)
+                }}
+                onAiRevise={(rule, problem) => {
+                  setStudioSeed(undefined)
+                  setSuperStudioReq(undefined)
+                  setSuperStudioRevise(rule)
+                  setSuperStudioProblem(problem)
+                  setSuperStudioAi(true)
+                  setSuperStudioNav('rules')
                   setSuperStudioOpen(true)
                 }}
                 focusCardId={focusCardId}
@@ -3756,6 +3772,8 @@ export function App(): React.JSX.Element {
           initialNav={superStudioNav}
           initialAiOpen={superStudioAi}
           initialRequirement={superStudioReq}
+          initialReviseRule={superStudioRevise}
+          initialProblem={superStudioProblem}
           initialChain={studioSeed}
           demo={!!superSnap?.providers.some(p => p.url === 'demo://agent-autoloop')}
           llmReady={llmReady}
@@ -3765,7 +3783,7 @@ export function App(): React.JSX.Element {
           onProfileSave={side => setSuperCfg(v => ({ ...v, verifyConfigs: side.verifyConfigs ?? {}, ruleSettings: side.ruleSettings ?? {},
             trust: Object.fromEntries(Object.keys(side.trust || {}).map(name => [name, 'suggest' as const])),
             budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped } }))}
-          onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioReq(undefined); setSuperStudioOpen(false) }}
+          onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioReq(undefined); setSuperStudioRevise(undefined); setSuperStudioProblem(undefined); setSuperStudioOpen(false) }}
           onSaved={() => { island.superSnapshot().then(setSuperSnap).catch(() => {}) }}
           onOpenTerminalRun={(title, text) => { setRevealed(true); goTab('term'); openTerminalRunView(title, text) }}
         />

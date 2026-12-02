@@ -116,6 +116,8 @@ ok(parsedGood.ok && parsedGood.doc.rules[0].name === '夜间回归', '围栏 + �
 ok(parsedGood.ok && parsedGood.rationale === '夜间定时回归，引用已有 Agent，验证门先关。', 'rationale 原样提出')
 ok(parsedGood.ok && !('rationale' in (parsedGood.doc as unknown as Record<string, unknown>)), 'rationale 在校验前被剥掉，不进 ChainDoc')
 ok(parsedGood.ok && parsedGood.doc.verify?.commands.length === 0, '空 commands 的 verify 原样保留')
+ok(parsedGood.ok && parsedGood.plan?.schemaVersion === 1 && parsedGood.plan.graph.nodes.some(n => n.kind === 'agent'), '合法候选同时产出 Plan IR（计划是岛侧真相）')
+ok(parsedGood.ok && /^[0-9a-f]{8}$/.test(parsedGood.compiledHash || ''), '合法候选带编译 hash（供 revision/审批追溯）')
 
 const bareReply = JSON.stringify({ rationale: '直接给 JSON', ...goodDoc })
 ok(extractPlanReply(bareReply).ok, '无围栏裸 JSON 也能解析')

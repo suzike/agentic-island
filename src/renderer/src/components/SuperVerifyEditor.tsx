@@ -35,6 +35,18 @@ function useUserPresets(): { presets: UserVerifyPreset[]; ready: boolean; reload
   return { presets, ready, reload }
 }
 
+const parseReadback = (text: string): { command: string; expect: string }[] => {
+  const out: { command: string; expect: string }[] = []
+  for (const line of text.split('\n')) {
+    const idx = line.indexOf('|||')
+    if (idx < 0) continue
+    const command = line.slice(0, idx).trim()
+    const expect = line.slice(idx + 3).trim()
+    if (command && expect) out.push({ command, expect })
+  }
+  return out
+}
+
 export function SuperVerifyEditor({ verify, onVerify }: { verify?: SuperVerifyConfig; onVerify: (cfg: SuperVerifyConfig) => void }): React.JSX.Element {
   const { packs, ready } = useDomainPacks()
   const presets = useMemo(() => packPresets(packs), [packs])
@@ -154,5 +166,21 @@ export function SuperVerifyEditor({ verify, onVerify }: { verify?: SuperVerifyCo
     <textarea aria-label="本机验证命令，每行一条" rows={3} spellCheck={false} value={v.commands.join('\n')}
       onChange={e => patch({ commands: e.target.value ? e.target.value.split('\n') : [] })} placeholder="每行一条 PowerShell 命令；保存后生效"
       style={{ ...surface.inset(), ...text.mono(FS.small), color: ink(1), boxSizing: 'border-box', width: '100%', minHeight: 62, padding: '6px 9px', resize: 'vertical' }} />
+    <span style={{ ...text.overline(), color: ink(3), marginTop: 2 }}>产物检查（相对 cwd，每行一个；存在且非空才算通过）</span>
+    <textarea aria-label="产物检查，每行一个相对路径" rows={2} spellCheck={false} value={(v.artifacts || []).join('\n')}
+      onChange={e => patch({ artifacts: e.target.value ? e.target.value.split('\n') : [] })}
+      placeholder="例如 results/report.html（留空 = 不做产物检查）"
+      style={{ ...surface.inset(), ...text.mono(FS.small), color: ink(1), boxSizing: 'border-box', width: '100%', minHeight: 44, padding: '6px 9px', resize: 'vertical' }} />
+    <span style={{ ...text.overline(), color: ink(3), marginTop: 2 }}>JSON 产物（相对 cwd，每行一个；必须可解析）</span>
+    <textarea aria-label="JSON 产物，每行一个相对路径" rows={2} spellCheck={false} value={(v.jsonArtifacts || []).join('\n')}
+      onChange={e => patch({ jsonArtifacts: e.target.value ? e.target.value.split('\n') : [] })}
+      placeholder="例如 results/report.json（留空 = 不校验 JSON）"
+      style={{ ...surface.inset(), ...text.mono(FS.small), color: ink(1), boxSizing: 'border-box', width: '100%', minHeight: 44, padding: '6px 9px', resize: 'vertical' }} />
+    <span style={{ ...text.overline(), color: ink(3), marginTop: 2 }}>外部读回（每行：命令 ||| 期望包含的文本）</span>
+    <textarea aria-label="外部读回检查，每行命令与期望" rows={2} spellCheck={false}
+      value={(v.readback || []).map(r => `${r.command} ||| ${r.expect}`).join('\n')}
+      onChange={e => patch({ readback: parseReadback(e.target.value) })}
+      placeholder="例如 Get-Content status.txt ||| 已完成（留空 = 不做读回）"
+      style={{ ...surface.inset(), ...text.mono(FS.small), color: ink(1), boxSizing: 'border-box', width: '100%', minHeight: 44, padding: '6px 9px', resize: 'vertical' }} />
   </section>
 }

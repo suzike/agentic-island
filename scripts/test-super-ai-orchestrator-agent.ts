@@ -18,7 +18,10 @@ import {
   readPlanResult,
   runPlannerAgent,
   runRepair,
+  runDiagnoseAgent,
+  cancelPlannerAgent,
   superAiPlanBusy,
+  validatePlannerCliPath,
   withSuperAiPlanSlot,
   DEFAULT_PLANNER_TIMEOUT_MS,
   type PlannerDeps,
@@ -43,6 +46,11 @@ writeFileSync(fakeScript, [
   "process.stdin.on('end', () => {",
   "  const mode = process.env.FAKE_MODE || 'ok'",
   "  if (mode === 'hang') { setInterval(() => {}, 1000); return }",
+  "  if (mode === 'diagnose') {",
+  "    const ok = input.includes('evidence.md') && input.includes('diagnosis.md')",
+  "    writeFileSync('diagnosis.md', ok ? '## 结论\\n验证失败：npm test exit 1\\n' : 'MISSING', 'utf8')",
+  "    process.exit(0)",
+  "  }",
   "  if (mode === 'exitfail') process.exit(7)",
   "  if (!input.includes('requirement.md') || !input.includes('spec.md') || !input.includes('plan.json')) process.exit(3)",
   "  if (mode === 'bad') { writeFileSync('plan.json', '{oops 不是合法 JSON', 'utf8'); process.exit(0) }",
@@ -128,6 +136,13 @@ const run = async (): Promise<void> => {
   const cc2 = buildAgentCommand('claude', 'D:/tools/claude-agent')
   ok([cc2.file, ...cc2.args].join(' ').includes('claude-agent'), 'cliPath 覆盖默认命令名')
   ok(DEFAULT_PLANNER_TIMEOUT_MS === 600_000, '默认超时 600000ms')
+  // CLI 路径安全（win32 会拼进 cmd /c 一行式：元字符/空白/相对路径必须拒绝）
+  const absCli = process.platform === 'win32' ? 'D:/tools/claude-agent.cmd' : '/opt/tools/claude-agent'
+  ok(validatePlannerCliPath(undefined).ok && validatePlannerCliPath('').ok, 'CLI 路径缺省合法（用 PATH 里的命令名）')
+  ok(validatePlannerCliPath('claude').ok && validatePlannerCliPath(absCli).ok, '命令名与绝对路径合法')
+  ok(!validatePlannerCliPath('claude & calc').ok && !validatePlannerCliPath('C:/x/a|b').ok && !validatePlannerCliPath('C:/x/a^b').ok, 'shell 元字符被拒绝（防命令注入）')
+  ok(!validatePlannerCliPath('relative/claude').ok, '相对路径被拒绝')
+  ok(!validatePlannerCliPath('C:/Program Files/claude.cmd').ok, '含空白路径被拒绝（避免 cmd /c 拼接歧义）')
 
   console.log('== 装配 + claude 形态运行 + 读回 ==')
   const dir = workspace()
@@ -143,6 +158,26 @@ const run = async (): Promise<void> => {
   const read1 = await readPlanResult(dir, deps)
   ok(read1.ok && (read1.raw || '').includes('"chains"'), '读回：plan.json 原始文本返回')
   ok(JSON.parse(read1.raw || 'null').chains[0].name === 'demo', '读回：plan.json 是合法 JSON')
+
+  console.log('== 运行诊断（本机 Agent 只读） ==')
+  await withMode('diagnose', async () => {
+    const diagDir = join(root, 'ws-diag')
+    const d = await runDiagnoseAgent(diagDir, JSON.stringify({ state: 'done', evidence: { state: 'fail' } }), { agent: 'claude', timeoutMs: 15000 }, deps)
+    ok(d.ok && (d.text || '').includes('验证失败'), '诊断读回 diagnosis.md 文本')
+    ok(existsSync(join(diagDir, 'evidence.md')) && existsSync(join(diagDir, 'diagnosis.md')), '证据与诊断文件落盘')
+    ok(calls.at(-1)?.cwd === diagDir, '诊断 Agent cwd = 诊断工作区')
+  })
+
+  console.log('== 取消规划 ==')
+  await withMode('hang', async () => {
+    const pending = runPlannerAgent({ workspaceDir: dir, agent: 'claude', timeoutMs: 30000 }, deps)
+    await sleep(300)
+    ok(cancelPlannerAgent() === true, '取消命中进行中的规划')
+    const r = await pending
+    ok(!r.ok && (r.error || '').includes('已取消'), '取消后返回「已取消」而不是误判成功')
+    ok(lastChild?.killed === true, '取消已杀子进程')
+  })
+  ok(cancelPlannerAgent() === false, '空闲时取消返回 false（不误报）')
 
   console.log('== 失败面：坏 JSON / 无文件 / 非零退出 / ENOENT ==')
   const readBad = await withMode('bad', () => runPlannerAgent({ workspaceDir: dir, agent: 'claude', timeoutMs: 15000 }, deps).then(() => readPlanResult(dir, deps)))

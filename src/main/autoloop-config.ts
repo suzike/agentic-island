@@ -184,7 +184,9 @@ export class AutoloopRulesStore {
     if (!existsSync(path)) {
       return { ok: false, path, error: `找不到 ${path}——先在「测试连通」里确认中台位置，或手动建好 rules.json` }
     }
-    const checked = await this.validate(json)
+    // 校验展开引用后的内容：@prompt 等引用可能在展开后引入官方 check 拒绝的文本，
+    // 校验原始 JSON 会让这类草稿绕过 check 落盘（2026-12 评审发现的边界）。
+    const checked = await this.validate(JSON.stringify(parsed.rules))
     if (!checked.ok) return { ok: false, path, error: checked.error }
 
     const stamp = new Date(this.now()).toISOString().replace(/[:.]/g, '-')

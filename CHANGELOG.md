@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本。日期使用 Asia/Shanghai。
 
+## [1.7.0] - 2026-12-02
+
+循环平台 v2：把「后台循环」从单条规则的监控/拍板，升级为计划控制平面 + 验收证据闭环。执行器仍是 agent-autoloop；岛负责计划、闸门、事实与追溯。
+
+- **计划 IR 与版本库**：`src/shared/super-orchestration.ts` / `plan-compiler.ts` 定义 Plan Graph、执行策略、验收清单与确定性 FNV hash；ChainDoc↔Plan 双向编译、图校验（环/可达/loop 上限）、不支持的节点显式 `unsupported` 诊断。`plan-store` 按 `planId + revision` 原子落盘、写后读回核对、同版异内容拒绝、保留 20 版；状态覆盖 candidate/saved/discarded/deployed，部署记录 `deployedAt/ruleNames` 并支持两步回滚。`plan-bindings` 把规则绑定到计划版本，运行/历史/规则行显示「计划 rN」。
+- **计划库与计划图 Inspector**：循环分区计划库列出计划标题、最新版、状态、更新时间与绑定规则；展开计划图后点任意节点，可看执行器、结构化参数、证据要求、节点策略、进出边条件。不支持的节点在 Inspector 明示“保存时编译闸会拒绝”，不会静默扁平化。
+- **AI 编排工作台**：本机 Claude Code / Codex 无头规划；工作台实时展示工作区文件时间线、`plan.json` 原文、计划骨架、阶段/耗时/修复原因，可取消；候选支持风险分级、执行预演、diff、多轮修订、验收配置编辑与摘要复制；一次可生成 1–5 条规则的 Bundle，逐条校验、只引用已有来源/Agent、原子合并保存。
+- **Run Trace 与验收包**：`run-trace` 汇总计划版本、命令退出码、产物大小、JSON 可解析、外部读回、git 双锚点、人工裁决与规则级事实；历史行可直接展开追踪。验收证据支持命令/产物/JSON/读回，失败原因写进 notes，不再只给“完成/失败”。
+- **反馈与诊断闭环**：按健康、重试、验证失败、成本等启发式生成优化建议（去重、拒绝 7 天记忆、持久化），只建议不自动改规则；运行级/规则级 AI 诊断可一键带回规则修订态。
+- **Provider 生态与恢复**：多实例命名空间隔离（同 native id 不串号）、用量合并、SSE 水位 `cursor.json` 持久化/重启续读、断流缺口提示、动作 2s 本地幂等 + `X-Island-Action-Ticket`、Provider SDK v2 manifest；MCP 扩到 8 个工具（拍板 4 + list_plans/get_plan/get_trace/list_feedback）。
+- **配置面路由体检**：`src/shared/rule-routing.ts` 静态检查未定义来源/Agent、同事件多规则、回发未定义来源/断链、自触发与回发环、闲置来源/Agent；工作台内可直接“事件试投”看命中谁，明确标注按 `*` 通配静态推断、不发送真实事件。
+- **能力边界如实声明**：Provider capability 新增 `checkpoint`/`handoff`；当前执行器为 false 时，连接配置卡与额外实例卡直接显示「无节点检查点 / 无多 Agent 交接」，相关计划节点由编译闸拒绝。
+- **验证**：typecheck 0；104 个离线测试；生产构建；对比度审计两主题硬失败 0；新增 `audit:super-plans` 与 `audit:super-routing`，并回归 `audit:super`、`audit:super-chain --both`、`audit:super-mcp`、`audit:super-matlab`、`audit:startup`、`audit:acceptance`、`audit:ask`、`audit:terminal`、`audit:recording`、`audit:screenshot`、`audit:features`、`audit:prompt-rename`、`bench:ui`，全部通过。
+
 ## [1.6.3] - 2026-12-01
 
 本次正式版从 v1.6.1 升级；v1.6.2 仅用于本机验证，不复用其版本号。

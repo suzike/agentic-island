@@ -193,7 +193,7 @@ const parseCands = (raw: string): MemCand[] | null => {
   }
 }
 
-export function SuperMemoryPanel({ rule, agent, rules = [], onClose }: { rule: string; agent: string | null; rules?: string[]; onClose: () => void }): React.JSX.Element {
+export function SuperMemoryPanel({ rule, agent, rules = [], provider, onClose }: { rule: string; agent: string | null; rules?: string[]; provider?: string; onClose: () => void }): React.JSX.Element {
   const [decisions, setDecisions] = useState<SuperDecisionRecord[] | null>(null)
   const [pullBusy, setPullBusy] = useState(false)
   const [extractBusy, setExtractBusy] = useState(false)
@@ -236,7 +236,7 @@ export function SuperMemoryPanel({ rule, agent, rules = [], onClose }: { rule: s
     setPullBusy(true)
     setError('')
     try {
-      const r = await island.superDecisions(rule, 30)
+      const r = await island.superDecisions(rule, 30, provider)
       if (!r.ok) { setError(r.error || '拉取裁决记录失败'); setDecisions([]); return }
       setDecisions(r.items || [])
     } catch (e) {

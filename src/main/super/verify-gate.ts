@@ -1,6 +1,6 @@
 // WP-2：快照只提供轮次身份和生命周期；命令与 cwd 的授权都来自主进程，不能来自事实文本。
 import { execFile, spawn } from 'node:child_process'
-import { realpath, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, normalize, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -132,18 +132,46 @@ export class SuperVerifyGate {
     for (const [rule, c] of Object.entries(cfg || {})) {
       if (!c || typeof c !== 'object') continue
       const commands = Object.hasOwn(c, 'commands') && Array.isArray(c.commands) ? c.commands.filter((s) => typeof s === 'string' && s.trim()) : []
+      const artifacts = Object.hasOwn(c, 'artifacts') && Array.isArray(c.artifacts)
+        ? c.artifacts.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 12)
+        : []
+      const jsonArtifacts = Object.hasOwn(c, 'jsonArtifacts') && Array.isArray(c.jsonArtifacts)
+        ? c.jsonArtifacts.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).slice(0, 12)
+        : []
+      const readback: { command: string; expect: string }[] = []
+      for (const x of Array.isArray(c.readback) ? c.readback : []) {
+        if (!x || typeof x !== 'object') continue
+        const o = x as Record<string, unknown>
+        const command = typeof o.command === 'string' ? o.command.trim() : ''
+        const expect = typeof o.expect === 'string' ? o.expect.trim() : ''
+        if (command && expect) readback.push({ command: command.slice(0, 1000), expect: expect.slice(0, 300) })
+        if (readback.length >= 12) break
+      }
       const timeoutMs = Number.isSafeInteger(c.timeoutMs) && c.timeoutMs! > 0 && c.timeoutMs! <= 0x7fffffff ? c.timeoutMs : undefined
       const pattern = typeof c.requirementIdPattern === 'string' ? c.requirementIdPattern : undefined
-      const value = { enabled: Object.hasOwn(c, 'enabled') && c.enabled === true, commands, timeoutMs, requirementIdPattern: pattern }
+      const value = { enabled: Object.hasOwn(c, 'enabled') && c.enabled === true, commands, artifacts, jsonArtifacts, readback, timeoutMs, requirementIdPattern: pattern }
       const old = this.configs.get(rule)
       // save-state 经常下发等值副本。相同授权沿用；不同的一律只供下一轮使用。
-      next.set(rule, old && old.enabled === value.enabled && old.timeoutMs === timeoutMs && old.requirementIdPattern === pattern && old.commands.length === commands.length && commands.every((s, i) => s === old.commands[i]) ? old : value)
+      next.set(rule, old && old.enabled === value.enabled && old.timeoutMs === timeoutMs && old.requirementIdPattern === pattern
+        && old.commands.length === commands.length && commands.every((s, i) => s === old.commands[i])
+        && (old.artifacts || []).length === artifacts.length && artifacts.every((s, i) => s === (old.artifacts || [])[i])
+        && (old.jsonArtifacts || []).length === jsonArtifacts.length && jsonArtifacts.every((s, i) => s === (old.jsonArtifacts || [])[i])
+        && JSON.stringify(old.readback || []) === JSON.stringify(readback)
+        ? old : value)
     }
     this.configs = next
   }
   getConfig(rule: string): SuperVerifyConfig {
     const c = this.configs.get(rule)
-    return c ? { ...c, commands: [...c.commands] } : { enabled: false, commands: [] }
+    if (!c) return { enabled: false, commands: [] }
+    const { artifacts, jsonArtifacts, readback, ...rest } = c
+    return {
+      ...rest,
+      commands: [...c.commands],
+      ...(artifacts?.length ? { artifacts: [...artifacts] } : {}),
+      ...(jsonArtifacts?.length ? { jsonArtifacts: [...jsonArtifacts] } : {}),
+      ...(readback?.length ? { readback: readback.map((r) => ({ ...r })) } : {})
+    }
   }
   evidenceOf(provider: string, runId: number): SuperVerifyResult | undefined { return this.results.get(keyOf(provider, runId)) }
   liveCountOf(rule: string, provider?: string): number | undefined {
@@ -326,7 +354,11 @@ export class SuperVerifyGate {
           else if (out === '') ev.git.committed = { files: 0, added: 0, removed: 0 }
           else ev.notes!.push('未取得提交区间统计')
         }
-        if (!w.config.commands.length) ev.reason = '未配置验证命令，仅提供 Git 证据'
+        const arts = w.config.artifacts || []
+        const jsons = w.config.jsonArtifacts || []
+        const readbacks = w.config.readback || []
+        if (!w.config.commands.length && !arts.length && !jsons.length && !readbacks.length) ev.reason = '未配置验证命令，仅提供 Git 证据'
+        else if (!w.config.commands.length && (arts.length || jsons.length || readbacks.length)) ev.reason = '未配置验证命令，仅做产物/JSON/读回检查与 Git 证据'
         for (const command of w.config.commands) {
           if (!await this.checkedRepo(w) || !this.allowed(w)) break // 每次 spawn 前重验；不能借前一条命令的 cwd/授权
           const timeout = w.config.timeoutMs ?? 120_000
@@ -335,7 +367,75 @@ export class SuperVerifyGate {
           ev.commands ??= []
           ev.commands.push(rows[0])
         }
-        if (this.allowed(w) && ev.commands?.length && ev.commands.length === w.config.commands.length) ev.state = ev.commands.some((c) => c.exitCode !== 0) ? 'fail' : 'pass'
+        // 产物检查：相对 cwd 的路径，存在且非空（size>0）才算通过；越出 cwd 直接失败，防止借产物检查探测任意文件。
+        if (arts.length && this.allowed(w)) {
+          ev.artifacts = []
+          for (const p of arts) {
+            if (!this.allowed(w)) break
+            const target = normalize(join(r.cwd, p))
+            const rel = relative(r.cwd, target)
+            if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+              ev.artifacts.push({ path: p, exists: false, size: 0 })
+              ev.notes!.push(`产物路径越出 cwd：${p}`)
+              continue
+            }
+            try {
+              const st = await stat(target)
+              const ok = st.isFile() && st.size > 0
+              ev.artifacts.push({ path: p, exists: ok, size: st.size })
+            } catch {
+              ev.artifacts.push({ path: p, exists: false, size: 0 })
+            }
+          }
+          for (const a of ev.artifacts) if (!a.exists) ev.notes!.push(`产物缺失或为空：${a.path}`)
+        }
+        // JSON 产物：必须存在且可解析（schema evaluator 的最小形态；不做业务字段校验）
+        if (jsons.length && this.allowed(w)) {
+          ev.jsonArtifacts = []
+          for (const p of jsons) {
+            if (!this.allowed(w)) break
+            const target = normalize(join(r.cwd, p))
+            const rel = relative(r.cwd, target)
+            if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+              ev.jsonArtifacts.push({ path: p, valid: false, error: '路径越出 cwd' })
+              continue
+            }
+            try {
+              const text = await readFile(target, 'utf8')
+              JSON.parse(text)
+              ev.jsonArtifacts.push({ path: p, valid: true })
+            } catch (e) {
+              ev.jsonArtifacts.push({ path: p, valid: false, error: String((e as Error)?.message || e).slice(0, 120) })
+            }
+          }
+          for (const j of ev.jsonArtifacts) if (!j.valid) ev.notes!.push(`JSON 产物无效：${j.path}${j.error ? `（${j.error}）` : ''}`)
+        }
+        // 外部读回：执行只读命令，输出必须包含期望文本（如回写后读回目标状态）
+        if (readbacks.length && this.allowed(w)) {
+          ev.readback = []
+          for (const rb of readbacks) {
+            if (!this.allowed(w)) break
+            const timeout = w.config.timeoutMs ?? 120_000
+            const rows = this.deps.runCommands ? await this.deps.runCommands([rb.command], timeout, r.cwd) : [await runPowerShell(rb.command, timeout, r.cwd)]
+            const row = rows[0]
+            if (!row || rows.length !== 1) {
+              ev.readback.push({ command: rb.command, expect: rb.expect, found: false, exitCode: -1, ms: 0 })
+              continue
+            }
+            const found = row.exitCode === 0 && String(row.outputTail || '').includes(rb.expect)
+            ev.readback.push({ command: rb.command, expect: rb.expect, found, exitCode: row.exitCode, ms: row.ms, ...(row.outputTail ? { outputTail: row.outputTail.slice(0, 300) } : {}) })
+          }
+          for (const rb of ev.readback) if (!rb.found) ev.notes!.push(`读回未命中：${rb.command}（期望包含「${rb.expect}」）`)
+        }
+        const commandsReady = w.config.commands.length === 0 || ev.commands?.length === w.config.commands.length
+        const anyCheck = w.config.commands.length > 0 || arts.length > 0 || jsons.length > 0 || readbacks.length > 0
+        if (this.allowed(w) && commandsReady && anyCheck) {
+          const cmdFail = ev.commands?.some((c) => c.exitCode !== 0) ?? false
+          const artFail = ev.artifacts?.some((a) => !a.exists) ?? false
+          const jsonFail = ev.jsonArtifacts?.some((j) => !j.valid) ?? false
+          const readbackFail = ev.readback?.some((r) => !r.found) ?? false
+          ev.state = cmdFail || artFail || jsonFail || readbackFail ? 'fail' : 'pass'
+        }
       }
     } catch { ev.reason = '未能完成 Git 取证或启动本机验证命令' }
     if (w.reason) ev.reason = w.reason

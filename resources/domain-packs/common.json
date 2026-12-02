@@ -6,6 +6,18 @@
     { "id": "cc-gates", "label": "C/C++ 门禁", "commands": ["ctest --test-dir build --output-on-failure", "cppcheck --error-exitcode=1 src"] },
     { "id": "cc-generic", "label": "通用退出码示例", "commands": ["node -e \"process.exit(0)\""] }
   ],
+  "planSeeds": [
+    {
+      "id": "cm-daily-brief",
+      "label": "每日简报",
+      "requirement": "每天早上汇总未读消息和今天的日程，生成三句话简报；没有重要事项就只发一句。"
+    },
+    {
+      "id": "cm-inbox-triage",
+      "label": "收件箱分诊",
+      "requirement": "每小时分诊新消息：可自动处理的归档，需要我决定的列出来；不要发送任何对外回复。"
+    }
+  ],
   "chainTemplates": [
     {
       "id": "cm-alerts",

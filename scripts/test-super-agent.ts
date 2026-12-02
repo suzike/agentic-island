@@ -242,10 +242,34 @@ async function run(): Promise<void> {
     const status = provider.status()
     ok(status.connected && status.mode === 'http', 'http 直连成功、mode=http')
     ok(status.keyConfigured, '已配置密钥（可拍板）')
+    ok(status.capabilities?.answer === true && status.capabilities?.verify === true && status.capabilities?.freeze === true && status.capabilities?.budget === true, '本机声明拍板 + 验证/冻结/预算能力')
     const snap = store.snapshot()
     ok(snap.providers.length === 1 && snap.providers[0].id === 'autoloop', 'store 聚合 provider 状态')
     ok(snap.decisions.length === 3 && snap.work.length === 3, '归一化数据进入快照')
     ok(changes >= 1, 'change 事件已广播（渲染层推送链路）')
+    ok(status.stale === false, '刚拉到数据不算陈旧')
+    ;(provider as unknown as { updatedAt: number }).updatedAt = Date.now() - 200_000
+    ok(provider.status().stale === true, '超过 3 个轮询周期 → stale=true（UI 显示数据延迟）')
+    ;(provider as unknown as { updatedAt: number }).updatedAt = Date.now()
+    // 事实流 cursor：状态 seq 持久化（重启后 from after 续读）
+    const cursorFile = join(tmpHome, 'cursor.json')
+    const pCursor = new AutoloopProvider({
+      id: 'cursor-test', fetchImpl: (url, init) => globalThis.fetch(url, init), spawnImpl: deadSpawn,
+      homeDir: tmpHome, cursorFile
+    })
+    pCursor.configure({ enabled: true, url: `http://127.0.0.1:${hub.port}`, ownerKey: 'k-test-owner', pollMs: 60 })
+    await pCursor.pollOnce()
+    await sleep(700) // cursor 写入节流 500ms
+    const savedCursor = JSON.parse(readFileSync(cursorFile, 'utf8')) as { seq: number | null; streamSeq: number }
+    ok(savedCursor.seq === 1207, '状态 seq 持久化到 cursor.json')
+    // gap：事实流曾在线、当前离线且水位落后状态 seq
+    ;(pCursor as unknown as { streamEverLive: boolean }).streamEverLive = true
+    ;(pCursor as unknown as { streamLive: boolean }).streamLive = false
+    ;(pCursor as unknown as { streamSeq: number }).streamSeq = 0
+    ok(pCursor.status().gap === true, '水位落后 → gap=true（UI 显示事实流缺口）')
+    ;(pCursor as unknown as { streamSeq: number }).streamSeq = 1207
+    ok(pCursor.status().gap === false, '水位追平 → gap=false')
+    pCursor.stop()
   }
   // 错误密钥路径
   {
@@ -262,6 +286,8 @@ async function run(): Promise<void> {
     ok(ans.ok, '回答卡片成功')
     const answerReq = hubAnswers.find((a) => a.path === '/v1/cards/9/answer')
     ok(!!answerReq && answerReq.body.choice === 1, '中台收到 POST /v1/cards/9/answer {choice:1}')
+    const dup = await provider.answer(9, 1)
+    ok(!dup.ok && (dup.error || '').includes('重复动作'), '2 秒内相同动作重复提交被拒绝（动作幂等护栏）')
     const free = await provider.answer(8, undefined, '用顺丰发货')
     ok(free.ok, '自由文本回答成功')
     const freeReq = hubAnswers.find((a) => a.path === '/v1/cards/8/answer')
@@ -426,6 +452,13 @@ async function run(): Promise<void> {
     const good = await store9.validate(JSON.stringify(base))
     ok(good.ok, '合法草稿通过官方 check')
 
+    // @prompt 展开后必须重新过官方 check：原始 JSON 不含哨兵，展开后的正文才含 "bad"
+    const resolverStore = new AutoloopRulesStore({ homeDir: home9, spawnImpl: spawnCheck, promptResolver: () => 'bad' })
+    const draftWithRef = { ...base, rules: [{ name: '早报', when: { cron: '0 8 * * *' }, to: 'claude', prompt: '@prompt:p1' }] }
+    const rejectedResolved = await resolverStore.save(JSON.stringify(draftWithRef))
+    ok(!rejectedResolved.ok && !!rejectedResolved.error && rejectedResolved.error.includes('when 要写'), '保存按展开后的 prompt 校验（不得绕过 check）')
+    ok(JSON.parse(readFileSync(rp, 'utf8')).rules.length === 1, '展开校验失败时原文件未动')
+
     // 保存：备份 + 原子写 + 草稿内容落盘
     const next = { ...base, rules: [...base.rules, { name: '巡检', when: { cron: '*/5 * * * *' }, to: 'claude' }] }
     const saved = await store9.save(JSON.stringify(next))
@@ -520,6 +553,54 @@ async function run(): Promise<void> {
       const fail = await cycle(gate, 42, repo)
       assert.equal(fail?.state, 'fail'); assert.deepEqual(fail.commands?.map((c) => c.exitCode), [23, 7, 1, 0])
       assert.equal(fail.commands?.[3].outputTail, '字'.repeat(400)); assert.equal(fail.git.committed, undefined)
+
+      // 产物检查：存在且非空才算通过；空文件/缺失/越出 cwd 全部失败
+      writeFileSync(join(repo, 'report.html'), 'ok\n'); writeFileSync(join(repo, 'empty.txt'), '')
+      const artFail = new SuperVerifyGate({ ...local })
+      artFail.setConfigs({ [rule]: { enabled: true, commands: [], artifacts: ['report.html', 'empty.txt', 'missing.txt', '../escape'] } })
+      const artBad = await cycle(artFail, 70, repo)
+      assert.equal(artBad?.state, 'fail', '产物缺失/为空/越界 → fail')
+      assert.deepEqual(artBad.artifacts?.map((a) => [a.path, a.exists]), [
+        ['report.html', true], ['empty.txt', false], ['missing.txt', false], ['../escape', false]
+      ])
+      assert.ok(artBad.notes?.some((n) => n.includes('产物缺失或为空')), '证据 notes 点名缺失产物')
+      writeFileSync(join(repo, 'empty.txt'), 'x')
+      const artPass = new SuperVerifyGate({ ...local })
+      artPass.setConfigs({ [rule]: { enabled: true, commands: [], artifacts: ['report.html', 'empty.txt'] } })
+      const artGood = await cycle(artPass, 71, repo)
+      assert.equal(artGood?.state, 'pass', '产物全部存在且非空 → pass（无需命令）')
+      assert.deepEqual(artGood.artifacts?.map((a) => a.exists), [true, true])
+
+      // JSON 产物：必须可解析；坏 JSON/缺失/越界全部失败
+      writeFileSync(join(repo, 'report.json'), '{"ok":true}\n'); writeFileSync(join(repo, 'bad.json'), '{oops')
+      const jsonGate = new SuperVerifyGate({ ...local })
+      jsonGate.setConfigs({ [rule]: { enabled: true, commands: [], jsonArtifacts: ['report.json', 'bad.json', 'missing.json', '../escape.json'] } })
+      const jBad = await cycle(jsonGate, 72, repo)
+      assert.equal(jBad?.state, 'fail', 'JSON 解析失败 → fail')
+      assert.deepEqual(jBad.jsonArtifacts?.map((j) => [j.path, j.valid]), [
+        ['report.json', true], ['bad.json', false], ['missing.json', false], ['../escape.json', false]
+      ])
+      assert.ok(jBad.notes?.some((n) => n.includes('JSON 产物无效')), '证据 notes 点名无效 JSON')
+      writeFileSync(join(repo, 'bad.json'), '{"fixed":1}\n')
+      const jsonGate2 = new SuperVerifyGate({ ...local })
+      jsonGate2.setConfigs({ [rule]: { enabled: true, commands: [], jsonArtifacts: ['report.json', 'bad.json'] } })
+      const jGood = await cycle(jsonGate2, 73, repo)
+      assert.equal(jGood?.state, 'pass', 'JSON 全部可解析 → pass')
+
+      // 外部读回：命令输出必须包含期望文本
+      const rbGate = new SuperVerifyGate({ ...local })
+      rbGate.setConfigs({ [rule]: { enabled: true, commands: [], readback: [
+        { command: "Write-Output '状态=已完成'", expect: '已完成' },
+        { command: "Write-Output '状态=失败'", expect: '已完成' }
+      ] } })
+      const rb = await cycle(rbGate, 74, repo)
+      assert.equal(rb?.state, 'fail', '读回未命中 → fail')
+      assert.deepEqual(rb.readback?.map((r) => r.found), [true, false])
+      assert.ok(rb.notes?.some((n) => n.includes('读回未命中')), '证据 notes 点名读回未命中')
+      const rbGate2 = new SuperVerifyGate({ ...local })
+      rbGate2.setConfigs({ [rule]: { enabled: true, commands: [], readback: [{ command: "Write-Output '状态=已完成'", expect: '已完成' }] } })
+      const rbOk = await cycle(rbGate2, 75, repo)
+      assert.equal(rbOk?.state, 'pass', '读回命中 → pass')
 
       // 命令若被误执行会留下临时标记，不仅仅检查 skip 标签。
       const marker = join(root, 'unexpected-command'), sentinel = `[IO.File]::WriteAllText(${psQuote(marker)}, 'ran')`

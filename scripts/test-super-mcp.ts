@@ -53,7 +53,26 @@ const deps: SuperMcpDeps = {
     return { ok: true }
   },
   serverInfo: { name: 'island-test', version: '9.9.9' },
-  now: () => NOW
+  now: () => NOW,
+  // 只读审阅面（计划 / 追踪 / 建议）
+  plans: async (limit) => ([{ planId: 'p', title: '计划', latestRevision: 2, latestHash: 'abcd1234', createdAt: 1, updatedAt: 2, revisions: [{ revision: 2, hash: 'abcd1234', at: 2, title: '计划' }] }]).slice(0, limit),
+  plan: async (planId, revision) => planId === 'p'
+    ? {
+        plan: {
+          schemaVersion: 1, id: 'p', revision: revision ?? 2, title: '计划',
+          intent: { goal: 'g', constraints: [], exclusions: [], successCriteria: [] },
+          graph: { nodes: [], edges: [], entry: [], exit: [] },
+          policy: { trust: 'suggest', approval: 'dangerous', failureMode: 'stop' },
+          evaluation: { checks: [] },
+          provenance: { createdBy: 'user', createdAt: 1 }
+        },
+        hash: 'abcd1234'
+      }
+    : null,
+  trace: async (provider, runId) => provider === 'autoloop' && runId === 56
+    ? { provider, runId, rule: '发版', state: 'done', agent: 'claude', lane: null, finishedAt: NOW, decisions: [], facts: [], factsScope: 'rule', completeness: 'partial', notes: [] }
+    : null,
+  feedback: async (rule) => ([{ id: 'p:retry:x', rule: '发版', kind: 'retry' as const, title: 't', detail: 'd', severity: 'warn' as const, status: 'proposed' as const, at: NOW }]).filter((p) => !rule || p.rule === rule)
 }
 
 const srv = new SuperMcpServer(deps)
@@ -103,8 +122,8 @@ console.log('通过：notification 静默、畸形行/空行 fail-open、-32600/
 // ---- 3. tools/list：四工具齐全，answer/resolve 描述写明 confirm 语义与动作权重，get_decision 写明先读全文 ----
 const tl = await send({ jsonrpc: '2.0', id: 5, method: 'tools/list' })
 const tools = tl.result.tools
-assert.equal(tools.length, 4)
-assert.deepEqual(tools.map((t: any) => t.name).sort(), ['answer', 'get_decision', 'list_decisions', 'resolve'])
+assert.equal(tools.length, 8)
+assert.deepEqual(tools.map((t: any) => t.name).sort(), ['answer', 'get_decision', 'get_plan', 'get_trace', 'list_decisions', 'list_feedback', 'list_plans', 'resolve'])
 for (const t of tools) {
   assert.ok(typeof t.description === 'string' && t.description.length > 10)
   assert.equal(t.inputSchema.type, 'object')
@@ -121,7 +140,28 @@ for (const t of [answerTool, resolveTool]) {
   assert.ok(t.description.includes('get_decision 读全文'), '动作工具描述必须引导先读全文')
 }
 assert.ok(!JSON.stringify(tl).includes(SECRET))
-console.log('通过：tools/list 四工具，get_decision 写明「拍板前必须先读全文」，answer/resolve 描述含 confirm:true 与动作权重。')
+for (const t of tools.filter((t: any) => ['list_plans', 'get_plan', 'get_trace', 'list_feedback'].includes(t.name))) {
+  assert.ok(t.description.includes('只读'), `${t.name} 描述必须注明只读`)
+}
+console.log('通过：tools/list 八工具（拍板 4 + 只读审阅 4），get_decision 写明「拍板前必须先读全文」，answer/resolve 描述含 confirm:true 与动作权重。')
+
+// ---- 3b. 只读审阅工具：计划 / 追踪 / 建议（无副作用，找不到报 -32000） ----
+const lp = await send({ jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'list_plans', arguments: { limit: 1 } } })
+const plans = JSON.parse(lp.result.content[0].text)
+assert.equal(plans.length, 1); assert.equal(plans[0].planId, 'p')
+const gp = await send({ jsonrpc: '2.0', id: 52, method: 'tools/call', params: { name: 'get_plan', arguments: { planId: 'p' } } })
+const planPack = JSON.parse(gp.result.content[0].text)
+assert.equal(planPack.plan.id, 'p'); assert.equal(planPack.hash, 'abcd1234')
+const gpBad = await send({ jsonrpc: '2.0', id: 53, method: 'tools/call', params: { name: 'get_plan', arguments: { planId: 'missing' } } })
+assert.equal(gpBad.error.code, -32000, '未知计划 → 业务错')
+const gt = await send({ jsonrpc: '2.0', id: 54, method: 'tools/call', params: { name: 'get_trace', arguments: { provider: 'autoloop', runId: 56 } } })
+const trace = JSON.parse(gt.result.content[0].text)
+assert.equal(trace.runId, 56); assert.equal(trace.factsScope, 'rule')
+const gtBad = await send({ jsonrpc: '2.0', id: 55, method: 'tools/call', params: { name: 'get_trace', arguments: { provider: 'autoloop', runId: 99 } } })
+assert.equal(gtBad.error.code, -32000, '未知轮次 → 业务错')
+const lf = await send({ jsonrpc: '2.0', id: 56, method: 'tools/call', params: { name: 'list_feedback', arguments: { rule: '发版' } } })
+assert.equal(JSON.parse(lf.result.content[0].text).length, 1)
+console.log('通过：计划/追踪/建议只读工具可查询，未知对象报业务错。')
 
 // ---- 4. list_decisions：默认/钳制分页、文本截断、字段白名单、年龄分钟、提示注入透传 ----
 const ld0 = await send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'list_decisions', arguments: {} } })
@@ -244,7 +284,7 @@ const aShortTok = await sendAt(srvAuth, { jsonrpc: '2.0', id: 31, method: 'tools
 assert.equal(aShortTok.error.code, -32001, '长度不同的令牌同样拒绝（恒时比较不豁免短串）')
 // 带对 token：tools/list 描述补鉴权约定，业务照常
 const aTl = await sendAuth(32, 'tools/list', {})
-assert.equal(aTl.result.tools.length, 4)
+assert.equal(aTl.result.tools.length, 8)
 assert.ok(aTl.result.tools.every((t: any) => t.description.includes('_meta.token')), '共享密钥模式下每个工具描述写明 _meta.token 约定')
 const aLd = await sendAuth(33, 'tools/call', { name: 'list_decisions', arguments: { limit: 1 } })
 assert.equal(JSON.parse(aLd.result.content[0].text).length, 1, '带对 token 业务照常')
@@ -271,4 +311,4 @@ const leakyRaw = await leaky.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 22,
 assert.ok(!leakyRaw!.includes(SECRET), '动作结果白名单外字段不透传')
 console.log('通过：全程响应不含 ownerKey/apiKey 键名与凭据值（字段白名单组装）。')
 
-console.log('全部通过：MCP stdio 分帧、握手、四工具（含 get_decision 全文）、二次确认、鉴权双模式、fail-open 与凭据零泄漏。')
+console.log('全部通过：MCP stdio 分帧、握手、八工具（拍板 4 + 只读审阅 4，含 get_decision 全文）、二次确认、鉴权双模式、fail-open 与凭据零泄漏。')

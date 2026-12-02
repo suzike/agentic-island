@@ -76,10 +76,18 @@ import { DomainPackRegistry } from './super/domain-packs'
 import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
 import { WatchEngine, watchLine } from './super/watch'
 import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
-import { assembleWorkspace, readPlanResult, runPlannerAgent, runRepair, superAiPlanBusy, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
+import { assembleWorkspace, cancelPlannerAgent, readPlanResult, runDiagnoseAgent, runPlannerAgent, runRepair, superAiPlanBusy, validatePlannerCliPath, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
 import { AiPlanHistoryStore } from './super/ai-plan-history'
+import { PlanStore } from './super/orchestration/plan-store'
+import { PlanBindingStore } from './super/orchestration/plan-bindings'
+import { buildRunTrace } from './super/run-trace'
+import { AgentRuntimeCatalog, type AgentRuntimeProbe } from './super/agent-runtime'
+import { proposeFeedback } from './super/feedback'
+import { FeedbackProposalStore } from './super/feedback-proposals'
+import { compilePlanToAutoloop, formatPlanDiagnostics, planHash } from '../shared/plan-compiler'
 import { homedir } from 'os'
-import type { AiPlanHistoryResult, AiPlanPhase, AiPlanRequest, AiPlanResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { OrchestrationPlan } from '../shared/super-orchestration'
 import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
 import { loopApprovalSilent } from '../shared/super-loop-approval'
 import { isVerificationCommand, type VerificationRules } from '../shared/verification'
@@ -129,6 +137,10 @@ if (superMcpMode) {
 // 铺满后：面板大小纯属渲染层布局（largeSize/islandWidth/fullscreen 都只改 CSS），点击穿透仍由命中检测决定。
 
 let win: BrowserWindow | null = null
+/** 变更类 IPC 的统一来源守卫：只接受主窗口主 frame（与 save-state 同源）。
+ *  回答/结案/停止/规则动作/规则落盘都会产生真实副作用或改写本机文件，不能让子 frame 或其它 webContents 代发。 */
+const ipcOwnerOk = (e: Electron.IpcMainInvokeEvent): boolean =>
+  !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame
 let hitTestTimer: NodeJS.Timeout | null = null
 let lastInteractiveIgnore: boolean | null = null
 let interactiveRegion: { open: boolean; overlay: boolean; rect: { x: number; y: number; width: number; height: number } | null } = {
@@ -184,7 +196,13 @@ const codexTail = new CodexTail(store, sessionChanges.summary.bind(sessionChange
 const autoloopCli = (args: string[]) => isolatedSuper ? Promise.resolve({ code: -1, stdout: '', stderr: '隔离模式不运行 CLI' }) : runAutoloopCli(autoloopHome, args, sourceContract.validSourceId)
 
 const superStore = new SuperAgentStore()
-const autoloop = new AutoloopProvider({ homeDir: autoloopHome, fetchImpl: (url, init) => globalThis.fetch(url, init), spawnImpl: autoloopCli })
+const autoloop = new AutoloopProvider({
+  homeDir: autoloopHome,
+  fetchImpl: (url, init) => globalThis.fetch(url, init),
+  spawnImpl: autoloopCli,
+  // 事实流水位持久化：重启后从上次 seq 续读 SSE（惰性路径，模块加载时 app 可能还没 ready）
+  cursorFile: () => join(app.getPath('userData'), 'super', 'providers', 'autoloop', 'cursor.json')
+})
 let sourceConnection = { enabled: false, url: '' }
 function configureSuper(s: Partial<SuperAgentSettings>): void {
   const cfg = {
@@ -199,6 +217,32 @@ function configureSuper(s: Partial<SuperAgentSettings>): void {
   if (!isolatedSuper) autoloop.configure(cfg)
   // WP-10：providers 数组是**额外**实例（不替代单值字段驱动的本机 autoloop）；总开关同步门控
   if (!isolatedSuper) assembleSuperProviders(s.providers, enabled)
+}
+
+// ---- Agent Runtime Catalog：探测本机 claude/codex CLI（只探测 --version，不加载模型/不登录） ----
+const probeAgentRuntime = (id: 'claude' | 'codex'): Promise<AgentRuntimeProbe> => new Promise((resolve) => {
+  const child = process.platform === 'win32'
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `${id} --version`], { windowsHide: true })
+    : spawn(id, ['--version'], { windowsHide: true })
+  let out = ''
+  let done = false
+  const finish = (p: AgentRuntimeProbe): void => { if (done) return; done = true; clearTimeout(timer); resolve(p) }
+  const timer = setTimeout(() => { try { child.kill() } catch { /* */ } finish({ installed: false, error: '探测超时（5s）' }) }, 5000)
+  timer.unref?.()
+  child.stdout?.on('data', (d) => { out += String(d) })
+  child.on('error', (e) => {
+    const code = (e as NodeJS.ErrnoException).code
+    finish({ installed: false, error: code === 'ENOENT' ? '未找到命令' : String(e.message).slice(0, 120) })
+  })
+  child.on('close', (code) => {
+    const text = out.trim().split(/\r?\n/)[0] || ''
+    finish(code === 0 ? { installed: true, version: text.slice(0, 80) } : { installed: false, error: `退出码 ${code}` })
+  })
+})
+let agentRuntimeCatalog: AgentRuntimeCatalog | null = null
+const getAgentRuntimeCatalog = (): AgentRuntimeCatalog => {
+  agentRuntimeCatalog ??= new AgentRuntimeCatalog({ probe: probeAgentRuntime })
+  return agentRuntimeCatalog
 }
 
 // ---- WP-10 多提供方装配：settings.providers（其他循环运行时）→ 独立 AutoloopProvider 实例 ----
@@ -230,7 +274,8 @@ function assembleSuperProviders(entries: SuperAgentSettings['providers'], master
         label: item.label,
         homeDir: join(app.getPath('userData'), 'super', 'remote-homes', item.id),
         fetchImpl: (url, init) => globalThis.fetch(url, init),
-        spawnImpl: extraSuperCliDenied
+        spawnImpl: extraSuperCliDenied,
+        cursorFile: () => join(app.getPath('userData'), 'super', 'providers', item.id, 'cursor.json')
       })
       extraSuper.set(item.id, inst)
       superStore.register(inst)
@@ -317,20 +362,67 @@ const superMain: { verifyConfigs?: Record<string, SuperVerifyConfig>; budget?: S
 // ===== M3：裁决日志 / 事实黑匣子 / 健康分 / 领域包（userData 路径懒初始化，同 drafts 模式）=====
 let decisionLog: DecisionLog | null = null
 const getDecisionLog = (): DecisionLog => decisionLog ?? (decisionLog = new DecisionLog(join(app.getPath('userData'), 'super', 'decisions.jsonl')))
+// 循环平台 v2：计划版本库（userData/super/plans/<planId>/...）。懒初始化同其它 super 存储。
+let planStoreRef: PlanStore | null = null
+const getPlanStore = (): PlanStore => planStoreRef ?? (planStoreRef = new PlanStore(join(app.getPath('userData'), 'super', 'plans')))
+// L3：规则 → 当前计划版本绑定（运行/历史条目可追溯"按哪版计划在跑"）
+let planBindingsRef: PlanBindingStore | null = null
+const getPlanBindings = (): PlanBindingStore => {
+  if (!planBindingsRef) {
+    planBindingsRef = new PlanBindingStore(join(app.getPath('userData'), 'super', 'plan-bindings.json'))
+    void planBindingsRef.load()
+  }
+  return planBindingsRef
+}
+// L4：反馈 Proposal（只生成建议，不自动改规则）
+let feedbackStoreRef: FeedbackProposalStore | null = null
+const getFeedbackStore = (): FeedbackProposalStore => {
+  if (!feedbackStoreRef) {
+    feedbackStoreRef = new FeedbackProposalStore(join(app.getPath('userData'), 'super', 'feedback-proposals.json'))
+    void feedbackStoreRef.load()
+  }
+  return feedbackStoreRef
+}
+
+/** 统一 Run Trace（IPC 与 MCP 共用）：快照 + 验证证据 + 计划绑定 + 裁决 + 规则级事实。 */
+const runTraceFor = async (provider: string, runId: number): Promise<import('../shared/protocol').SuperRunTrace | null> => {
+  const pid = String(provider || '')
+  const rid = Number(runId)
+  if (!pid || !Number.isSafeInteger(rid)) return null
+  const snap = superStore.snapshot()
+  const work = snap.work.find((w) => w.provider === pid && w.runId === rid) || null
+  const history = snap.history.find((h) => h.provider === pid && h.runId === rid) || null
+  if (!work && !history) return null
+  const rule = work?.rule || history?.rule || ''
+  const evidence = verifyGate.evidenceOf(pid, rid) || null
+  const binding = pid === autoloop.id ? getPlanBindings().get(rule) : null
+  const decisions = await getDecisionLog().recent(rule, 20, pid)
+  const facts = getFactJournal().query({ provider: pid, rule, limit: 50 })
+  return buildRunTrace({ provider: pid, runId: rid, work, history, evidence, plan: binding, decisions, facts })
+}
 // §F.6 记忆回写节奏（默认 off；同目录小文件 memory-cadence.json 持久计数）。提醒借 freezeEngine.signal 横幅通道。
 let memoryCadence: MemoryCadence | null = null
 const getMemoryCadence = (): MemoryCadence => memoryCadence ?? (memoryCadence = new MemoryCadence({
   file: () => join(app.getPath('userData'), 'super', 'memory-cadence.json'),
   signal: (id, text) => freezeEngine.signal(id, text)
 }))
-const factJournal = new FactJournal()
+// 事实黑匣子：内存环形 + 本地 JSONL 持久化（userData/super/facts）。懒初始化 + 启动读回尾部，
+// 岛重启后仍能查到在线期间的事实；纯内存查询上界仍是 2000。
+let factJournalRef: FactJournal | null = null
+const getFactJournal = (): FactJournal => {
+  if (!factJournalRef) {
+    factJournalRef = new FactJournal({ dir: join(app.getPath('userData'), 'super', 'facts') })
+    void factJournalRef.load()
+  }
+  return factJournalRef
+}
 // §F.3 拍板幂等集：岛内 IPC/MCP 拍板与外部通道迁移事件共享判重（同一 cardId 恰入账一行）
 const superDedupe = new SuperDecisionDedupe()
 let ruleHealth: RuleHealth | null = null
 const getRuleHealth = (): RuleHealth => {
   if (!ruleHealth) {
     ruleHealth = new RuleHealth(join(app.getPath('userData'), 'super'))
-    void ruleHealth.load()
+    void ruleHealth.ensureLoaded()
   }
   return ruleHealth
 }
@@ -471,10 +563,14 @@ autoloop.on('card-settled', (s: SuperCardSettled) => {
 /** 快照装饰：rules 行补知情同意卡元数据、history 行挂验证证据、freeze/warnings 合流 */
 const decorateSuperSnapshot = (snap: SuperAgentSnapshot): SuperAgentSnapshot => {
   const meta = superRuleMeta()
-  // M3：事实入黑匣子环（provider 私有 seq，去重键补 type+rule 防跨 provider 撞号）
-  for (const f of snap.facts) factJournal.push(`${f.seq}:${f.rule ?? ''}:${f.type}`, f)
-  // M3：终态轮入健康聚合（类内 ready 守卫，重启不重复计数）；新终态轮随后挂完成提醒（WP-13）与 autoPromote 观察（WP-6）
-  const freshTerminal = getRuleHealth().ingest(snap.history)
+  // M3：事实入黑匣子环（provider 私有 seq：键 = provider，FactJournal 内部用 provider:seq 去重）
+  for (const f of snap.facts) getFactJournal().push(f.provider || autoloop.id, f)
+  // M3：终态轮入健康聚合（类内 ready 守卫，重启不重复计数；只入账本机中台的轮次——
+  // 远程实例的规则名与本机可能同名，混入会把两边的健康分算在一起）
+  const freshTerminal = getRuleHealth().ingest(snap.history.filter((h) => h.provider === autoloop.id))
+  // WP-7 补真：ask 打断与重试次数从本机快照的真实卡片/轮次入账（此前这两列长期为 0，健康分名不副实）
+  getRuleHealth().ingestAsks(snap.decisions.filter((d) => d.provider === autoloop.id))
+  getRuleHealth().ingestWork(snap.work.filter((w) => w.provider === autoloop.id))
   if (superMain.autoPromote && freshTerminal.length) {
     for (const h of freshTerminal) {
       const ev = verifyGate.evidenceOf(h.provider, h.runId)
@@ -485,20 +581,44 @@ const decorateSuperSnapshot = (snap: SuperAgentSnapshot): SuperAgentSnapshot => 
   const snapForBusy = store.snapshot()
   const busyRules = new Set<string>()
   for (const w of snap.work) {
-    if (w.state !== 'claimed') continue
+    // 前台占用与 watchLine 都只适用于本机中台（远程实例没有本机 cwd/陪伴设置，规则名可能同名）
+    if (w.provider !== autoloop.id || w.state !== 'claimed') continue
     const ruleCwd = meta.cwd.get(w.rule)
     if (!ruleCwd) continue
     const busy = snapForBusy.agents.some((a) => (a.status === 'running' || a.status === 'needs_approval') && !!a.cwd && sameRepoDir(a.cwd, ruleCwd))
     if (busy) { busyRules.add(w.rule); w.foregroundBusy = true }
   }
-  snap.work = snap.work.map((w) => ({ ...w, watchLine: watchLines.get(`${w.rule}:${w.runId}`) ?? null }))
+  snap.work = snap.work.map((w) => {
+    const local = w.provider === autoloop.id
+    const b = local ? getPlanBindings().get(w.rule) : null
+    return {
+      ...w,
+      watchLine: local ? (watchLines.get(`${w.rule}:${w.runId}`) ?? null) : null,
+      ...(b ? { plan: { planId: b.planId, revision: b.revision, hash: b.hash } } : {})
+    }
+  })
   // WP-13：本轮不在 work 键集里的 watchLines 条目立即清掉（轮已终态/被移除），防陈旧文案残留
   const liveWatchKeys = new Set(snap.work.map((w) => `${w.rule}:${w.runId}`))
   for (const key of [...watchLines.keys()]) if (!liveWatchKeys.has(key)) watchLines.delete(key)
   snap.rules = snap.rules.map((r) => {
-    const health = getRuleHealth().score(r.name)
+    // 本机 rules.json / 验证门 / 健康 / 信任 / 陪伴都是本机中台的事实：
+    // 远程实例的规则行不能按同名规则套本机设置（否则 cwd/权限/健康会串实例）
+    if (r.provider !== autoloop.id) {
+      return { ...r, agentAccess: null, cwd: null, liveChanges: null, trust: null, health: null, island: null, busyWithForeground: false }
+    }
+    // 验证通过率：只统计有 pass/fail 结论的证据（skip 不算失败也不算通过），没证据则不传（不给虚高分）
+    const ruleEvidence = snap.history
+      .filter((h) => h.provider === autoloop.id && h.rule === r.name)
+      .map((h) => verifyGate.evidenceOf(h.provider, h.runId))
+      .filter((x): x is NonNullable<typeof x> => !!x && (x.state === 'pass' || x.state === 'fail'))
+    const verifyPassRate = ruleEvidence.length
+      ? ruleEvidence.filter((e) => e.state === 'pass').length / ruleEvidence.length
+      : undefined
+    const health = getRuleHealth().score(r.name, verifyPassRate)
     // WP-7 恶化沿：A/B/C→D 边沿发一次横幅（基线持久化在 health.json，重启不重响）
     getRuleHealth().noteGrade(r.name, health)
+    const binding = getPlanBindings().get(r.name)
+    const feedbackProposed = getFeedbackStore().list(r.name).filter((p) => p.status === 'proposed').length
     return {
       ...r,
       agentAccess: meta.access.get(r.name) || null,
@@ -507,12 +627,16 @@ const decorateSuperSnapshot = (snap: SuperAgentSnapshot): SuperAgentSnapshot => 
       trust: superMain.trustEntries?.[r.name]?.level ?? null,
       health,
       island: superMain.ruleSettings?.[r.name] ?? null,
-      busyWithForeground: busyRules.has(r.name)
+      busyWithForeground: busyRules.has(r.name),
+      ...(binding ? { plan: { planId: binding.planId, revision: binding.revision, hash: binding.hash } } : {}),
+      ...(feedbackProposed > 0 ? { feedbackProposed } : {})
     }
   })
   snap.history = snap.history.map((h) => {
     const ev = verifyGate.evidenceOf(h.provider, h.runId)
-    return ev ? { ...h, evidence: ev } : h
+    const b = h.provider === autoloop.id ? getPlanBindings().get(h.rule) : null
+    const plan = b ? { plan: { planId: b.planId, revision: b.revision, hash: b.hash } } : {}
+    return { ...(ev ? { ...h, evidence: ev } : h), ...plan }
   })
   const fr = freezeEngine.describe()
   if (fr) snap.freeze = fr
@@ -520,7 +644,7 @@ const decorateSuperSnapshot = (snap: SuperAgentSnapshot): SuperAgentSnapshot => 
   const riskyChannels = superRuleMeta().answererless
   freezeEngine.signal('feishu-answerers', riskyChannels.length ? `飞书通道「${riskyChannels.join('、')}」未配 answerers，任何人可批；拍板前请补名单` : '')
   // §F.6 记忆回写节奏：weekly 档每周一首次快照发提醒（off 静默且零成本返回；per20 在裁决追加路径触发）
-  getMemoryCadence().weeklyTick(snap.rules.map((r) => r.name))
+  getMemoryCadence().weeklyTick(snap.rules.filter((r) => r.provider === autoloop.id).map((r) => r.name))
   // WP-4 警示 + WP-7 D 级恶化沿 + WP-6 autoPromote 晋升告知 + WP-15 昨夜战报（同一 SuperSystemWarning 形状合流）
   snap.warnings = [
     ...freezeEngine.warningsList().map((w) => ({ id: w.id, tone: w.tone, text: w.text, at: w.at, until: w.until })),
@@ -2895,7 +3019,8 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     void superStore.refreshAll()
     return decorateSuperSnapshot(superStore.snapshot())
   })
-  ipcMain.handle('super-answer', (_e, provider: string, cardId: number, choice?: number, text?: string): Promise<SuperActionResult> => {
+  ipcMain.handle('super-answer', (e, provider: string, cardId: number, choice?: number, text?: string): Promise<SuperActionResult> => {
+    if (!ipcOwnerOk(e)) return Promise.resolve({ ok: false, error: '仅主窗口可以回答卡片' })
     const p = superProvider(provider)
     if (!p?.answer) return Promise.resolve({ ok: false, error: '该循环不支持回答卡片' })
     const result = p.answer(Number(cardId), typeof choice === 'number' ? choice : undefined, typeof text === 'string' ? text : undefined)
@@ -2916,7 +3041,8 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     })
     return result
   })
-  ipcMain.handle('super-resolve', (_e, provider: string, cardId: number, reason: string): Promise<SuperActionResult> => {
+  ipcMain.handle('super-resolve', (e, provider: string, cardId: number, reason: string): Promise<SuperActionResult> => {
+    if (!ipcOwnerOk(e)) return Promise.resolve({ ok: false, error: '仅主窗口可以结案卡片' })
     const p = superProvider(provider)
     if (!p?.resolve) return Promise.resolve({ ok: false, error: '该循环不支持结案卡片' })
     const result = p.resolve(Number(cardId), String(reason || '无需决定'))
@@ -2934,17 +3060,20 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     })
     return result
   })
-  ipcMain.handle('super-stop-run', (_e, provider: string, runId: number): Promise<SuperActionResult> => {
+  ipcMain.handle('super-stop-run', (e, provider: string, runId: number): Promise<SuperActionResult> => {
+    if (!ipcOwnerOk(e)) return Promise.resolve({ ok: false, error: '仅主窗口可以停止轮次' })
     const p = superProvider(provider)
     if (!p?.stopRun) return Promise.resolve({ ok: false, error: '该循环不支持停止轮次' })
     return p.stopRun(Number(runId))
   })
-  ipcMain.handle('super-rule-action', (_e, provider: string, rule: string, action: 'pause' | 'resume' | 'run', opts?: { reason?: string }): Promise<SuperActionResult> => {
+  ipcMain.handle('super-rule-action', (e, provider: string, rule: string, action: 'pause' | 'resume' | 'run', opts?: { reason?: string }): Promise<SuperActionResult> => {
+    if (!ipcOwnerOk(e)) return Promise.resolve({ ok: false, error: '仅主窗口可以操作规则' })
     const p = superProvider(provider)
     if (!p?.ruleAction) return Promise.resolve({ ok: false, error: '该循环不支持规则操作' })
     return p.ruleAction(String(rule || ''), action, opts && typeof opts.reason === 'string' ? { reason: opts.reason } : undefined)
   })
-  ipcMain.handle('super-rule-replay', (_e, provider: string, rule: string, since: string): Promise<SuperActionResult> => {
+  ipcMain.handle('super-rule-replay', (e, provider: string, rule: string, since: string): Promise<SuperActionResult> => {
+    if (!ipcOwnerOk(e)) return Promise.resolve({ ok: false, error: '仅主窗口可以补跑事件' })
     const p = superProvider(provider)
     if (!p?.ruleReplay) return Promise.resolve({ ok: false, error: '该循环不支持补跑' })
     return p.ruleReplay(String(rule || ''), String(since || ''))
@@ -2961,10 +3090,12 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   })
   // 可视化编排：rules.json 读取 / 官方 check 校验 / 备份式保存
   ipcMain.handle('super-rules-read', (): SuperRulesResult => mayEditLocalRules() ? getRulesStore().read() : remoteRulesDenied())
-  ipcMain.handle('super-rules-validate', (_e, json: string) => mayEditLocalRules() ? getRulesStore().validate(json) : remoteRulesDenied())
-  ipcMain.handle('super-rules-create', (): SuperRulesResult => mayEditLocalRules() ? getRulesStore().createTemplate() : remoteRulesDenied())
+  // validate 会跑官方 check（本机 CLI 执行），同样只接受主窗口主 frame
+  ipcMain.handle('super-rules-validate', (e, json: string) => !ipcOwnerOk(e) ? { ok: false, path: '', error: '仅主窗口可以校验规则' } : mayEditLocalRules() ? getRulesStore().validate(json) : remoteRulesDenied())
+  ipcMain.handle('super-rules-create', (e): SuperRulesResult => !ipcOwnerOk(e) ? { ok: false, path: '', error: '仅主窗口可以创建规则' } : mayEditLocalRules() ? getRulesStore().createTemplate() : remoteRulesDenied())
   wireSuperGuardIpc()
-  ipcMain.handle('super-rules-save', async (_e, superJson: string): Promise<SuperRulesResult> => {
+  ipcMain.handle('super-rules-save', async (e, superJson: string): Promise<SuperRulesResult> => {
+    if (!ipcOwnerOk(e)) return { ok: false, path: '', error: '仅主窗口可以保存规则' }
     if (!mayEditLocalRules()) return remoteRulesDenied()
     const r = await getRulesStore().save(superJson)
     if (r.ok) {
@@ -3031,9 +3162,10 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
 /** WP-2/4 的 IPC：验证门配置读写、证据查询、冻结与预算（挂接在 wireIpc 内调用） */
 function wireSuperGuardIpc(): void {
   ipcMain.handle('super-verify-get', (_e, rule: string) => verifyGate.getConfig(String(rule || '')))
-  ipcMain.handle('super-verify-set', (_e, rule: string, cfg: SuperVerifyConfig): { ok: boolean } => {
+  ipcMain.handle('super-verify-set', (e, rule: string, cfg: SuperVerifyConfig): { ok: boolean; error?: string } => {
+    if (!ipcOwnerOk(e)) return { ok: false, error: '仅主窗口可以修改验证门' }
     const name = String(rule || '').trim()
-    if (!name) return { ok: false }
+    if (!name) return { ok: false, error: '缺少规则名' }
     const next = { ...superMain.verifyConfigs, [name]: cfg }
     superMain.verifyConfigs = next
     verifyGate.setConfigs(next)
@@ -3047,7 +3179,7 @@ function wireSuperGuardIpc(): void {
       : { ok: false, error: '该轮没有验证证据（规则未启用验证门，或岛离线时错过窗口）' }
   })
   ipcMain.handle('super-freeze', () => freezeEngine.describe())
-  const guardOwner = (e: Electron.IpcMainInvokeEvent) => win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame
+  const guardOwner = ipcOwnerOk
   ipcMain.handle('super-freeze-set', async (e, frozen: boolean, reason?: string) => {
     if (!guardOwner(e) || typeof frozen !== 'boolean') return { ok: false, error: '仅主窗口可以冻结或解冻' }
     return frozen ? freezeEngine.freeze(undefined, 'manual', typeof reason === 'string' ? reason : undefined) : freezeEngine.thaw()
@@ -3073,11 +3205,13 @@ function wireSuperGuardIpc(): void {
   sourceIpc('super-emit-preview', superEmit.preview.bind(superEmit))
   sourceIpc('super-emit-test', superEmit.emitTest.bind(superEmit))
   ipcMain.handle('super-draft-get', () => getDraftStore().get())
-  ipcMain.handle('super-draft-set', (_e, draft: Record<string, unknown> | null) => getDraftStore().set(draft))
+  ipcMain.handle('super-draft-set', (e, draft: Record<string, unknown> | null): { ok: boolean; error?: string } =>
+    ipcOwnerOk(e) ? getDraftStore().set(draft) : { ok: false, error: '仅主窗口可以保存草稿' })
   // ===== M3：裁决日志 / 记忆 / 健康分 / 黑匣子 / 陪伴 / 领域包 =====
-  ipcMain.handle('super-decisions', (_e, rule?: string, limit?: number) =>
-    getDecisionLog().page(rule ? String(rule) : undefined, Math.min(Number(limit) || 50, 200)).then((items) => ({ ok: true as const, items })).catch((e) => ({ ok: false as const, error: String(e instanceof Error ? e.message : e) })))
-  ipcMain.handle('super-memory-write', (_e, rule: string, md: string): { ok: boolean; path?: string; error?: string } => {
+  ipcMain.handle('super-decisions', (_e, rule?: string, limit?: number, provider?: string) =>
+    getDecisionLog().page(rule ? String(rule) : undefined, Math.min(Number(limit) || 50, 200), provider ? String(provider) : undefined).then((items) => ({ ok: true as const, items })).catch((e) => ({ ok: false as const, error: String(e instanceof Error ? e.message : e) })))
+  ipcMain.handle('super-memory-write', (e, rule: string, md: string): { ok: boolean; path?: string; error?: string } => {
+    if (!ipcOwnerOk(e)) return { ok: false, error: '仅主窗口可以写循环记忆' }
     const name = sanitizeRuleFile(rule)
     if (!name) return { ok: false, error: '缺少规则名' }
     if (typeof md !== 'string' || !md.trim()) return { ok: false, error: '记忆内容为空' }
@@ -3118,7 +3252,7 @@ function wireSuperGuardIpc(): void {
       return { ok: true, items, weekly }
     } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) } }
   })
-  ipcMain.handle('super-facts', (_e, q: { types?: string[]; rule?: string; limit?: number }) => ({ ok: true, items: factJournal.query(q ?? {}) }))
+  ipcMain.handle('super-facts', (_e, q: { types?: string[]; rule?: string; provider?: string; limit?: number }) => ({ ok: true, items: getFactJournal().query(q ?? {}) }))
   ipcMain.handle('super-rule-island-get', (_e, rule: string) => superMain.ruleSettings?.[String(rule || '')] ?? {})
   ipcMain.handle('super-rule-island-set', (_e, rule: string, s: SuperRuleIslandSettings): { ok: boolean } => {
     const name = String(rule || '').trim()
@@ -3165,6 +3299,9 @@ function wireSuperGuardIpc(): void {
   // 工作区在 userData/super/ai-plan/<ts>/，spec 契约由渲染层生成；plan.json 的 schema 校验在渲染层（readChainJson）。
   const aiPlanRoot = () => join(app.getPath('userData'), 'super', 'ai-plan')
   const aiAgentOk = (agent: unknown): agent is 'claude' | 'codex' => agent === 'claude' || agent === 'codex'
+  // 主进程输入预算：renderer 传入的规划材料重新限长（超出直接拒绝，绝不静默截断——
+  // 截断后的上下文会让计划"看起来成功"却基于不完整信息）
+  const AI_PLAN_LIMITS = { requirement: 20_000, context: 128_000, spec: 64_000, feedback: 32_000 } as const
   const aiPlanFail = (error: string, phase: AiPlanPhase, workspaceDir?: string): AiPlanResult => ({ ok: false, error, phase, workspaceDir })
   // 规划槽位当前占用的工作区（plan/repair 共用）：super-ai-plan-progress 靠它报进度——
   // 渲染层在 await 规划期间拿不到 workspaceDir（随结果才返回），由主进程自己记住在跑哪个
@@ -3175,6 +3312,11 @@ function wireSuperGuardIpc(): void {
     if (typeof req?.requirement !== 'string' || !req.requirement.trim()) return aiPlanFail('需求描述为空', 'assemble')
     if (typeof req?.contextJson !== 'string' || !req.contextJson.trim()) return aiPlanFail('上下文为空', 'assemble')
     if (typeof req?.specMd !== 'string' || !req.specMd.trim()) return aiPlanFail('缺少 spec 契约文本', 'assemble')
+    if (req.requirement.length > AI_PLAN_LIMITS.requirement) return aiPlanFail(`需求描述超过 ${AI_PLAN_LIMITS.requirement} 字上限`, 'assemble')
+    if (req.contextJson.length > AI_PLAN_LIMITS.context) return aiPlanFail(`规划上下文超过 ${AI_PLAN_LIMITS.context} 字节上限`, 'assemble')
+    if (req.specMd.length > AI_PLAN_LIMITS.spec) return aiPlanFail(`spec 契约超过 ${AI_PLAN_LIMITS.spec} 字节上限`, 'assemble')
+    const planCli = validatePlannerCliPath(req.cliPath)
+    if (!planCli.ok) return aiPlanFail(planCli.error, 'spawn')
     if (superAiPlanBusy()) return aiPlanFail('已有规划进行中', 'spawn')
     return withSuperAiPlanSlot(async () => {
       const dir = join(aiPlanRoot(), String(Date.now()))
@@ -3198,6 +3340,9 @@ function wireSuperGuardIpc(): void {
     if (!guardOwner(e)) return aiPlanFail('仅主窗口可以发起修复回路', 'spawn')
     if (!aiAgentOk(agent)) return aiPlanFail('agent 必须是 claude 或 codex', 'spawn')
     if (typeof feedbackMd !== 'string' || !feedbackMd.trim()) return aiPlanFail('修复意见为空', 'assemble')
+    if (feedbackMd.length > AI_PLAN_LIMITS.feedback) return aiPlanFail(`修复意见超过 ${AI_PLAN_LIMITS.feedback} 字上限`, 'assemble')
+    const repairCli = validatePlannerCliPath(cliPath)
+    if (!repairCli.ok) return aiPlanFail(repairCli.error, 'spawn')
     // 附加文件白名单（可选）：键名限 [a-z0-9.-] 且必须 .md/.json 后缀（无路径分隔符，绝不越出工作区）；逐文件 64KB、最多 8 个
     if (extraFiles !== undefined) {
       if (!extraFiles || typeof extraFiles !== 'object' || Array.isArray(extraFiles)) return aiPlanFail('extraFiles 必须是字符串键值对象', 'assemble')
@@ -3247,6 +3392,47 @@ function wireSuperGuardIpc(): void {
       return { ok: true, files: [] } // 工作区还没建好/刚被清：按空列表处理，不算错误
     }
   })
+  // ===== Agent Runtime Catalog：本机 claude/codex 可用性与版本（65s 缓存；force 跳过缓存） =====
+  ipcMain.handle('super-agent-runtimes', async (e, force?: boolean): Promise<{ ok: boolean; runtimes?: import('../shared/protocol').SuperAgentRuntime[]; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以探测本机 Agent' }
+    try { return { ok: true, runtimes: await getAgentRuntimeCatalog().list(force === true) } } catch (err) { return { ok: false, error: String((err as Error)?.message || err) } }
+  })
+  // ===== 取消规划：杀整棵 Agent 进程树；工作区与已产出文件保留给重试/修复 =====
+  ipcMain.handle('super-ai-plan-cancel', (e): { ok: boolean; error?: string } => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以取消规划' }
+    return cancelPlannerAgent() ? { ok: true } : { ok: false, error: '当前没有进行中的规划' }
+  })
+  // ===== 规划过程预览：文件时间线 + plan.json 只读原文（只读这一个产出；不读其它文件内容）=====
+  ipcMain.handle('super-ai-plan-preview', (e, workspaceDir?: string): AiPlanPreviewResult => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取规划预览' }
+    let dir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir : aiPlanActiveDir
+    if (dir) {
+      const rel = relative(aiPlanRoot(), dir)
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return { ok: false, error: 'workspaceDir 不是本岛的规划工作区' }
+    }
+    if (!dir) return { ok: false, error: '当前没有进行中的规划' }
+    try {
+      const files = readdirSync(dir)
+        .map((name) => {
+          try { const st = statSync(join(dir as string, name)); return { name, size: st.size, mtime: st.mtimeMs } } catch { return null }
+        })
+        .filter((x): x is { name: string; size: number; mtime: number } => !!x)
+        .sort((a, b) => a.mtime - b.mtime)
+      let planText: string | undefined
+      let planJsonValid: boolean | undefined
+      try {
+        const planPath = join(dir, 'plan.json')
+        const st = statSync(planPath)
+        if (st.size <= 64 * 1024) {
+          planText = readFileSync(planPath, 'utf8')
+          try { JSON.parse(planText); planJsonValid = true } catch { planJsonValid = false }
+        }
+      } catch { /* 还没生成 plan.json */ }
+      return { ok: true, workspaceDir: dir, files, ...(planText !== undefined ? { planText, planJsonValid } : {}) }
+    } catch {
+      return { ok: true, workspaceDir: dir, files: [] }
+    }
+  })
   // ===== AI 编排会话历史：list / start / update 三操作一个 handler（存储层永不抛错，失败走 {ok:false,error}）=====
   ipcMain.handle('super-ai-plan-history', (e, op: string, payload?: { requirement?: string; agent?: string; id?: string; status?: string; ruleName?: string; rationale?: string; planText?: string }): AiPlanHistoryResult => {
     if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读写 AI 编排会话历史' }
@@ -3257,6 +3443,149 @@ function wireSuperGuardIpc(): void {
       return getAiPlanHistory().update(payload?.id, { status, ruleName: payload?.ruleName, rationale: payload?.rationale, planText: payload?.planText })
     }
     return { ok: false, error: `未知操作：${String(op)}` }
+  })
+  // ===== Plan Store（循环平台 v2）：候选计划按 revision 持久化 =====
+  // 主进程是 revision 权威：渲染层只交候选内容，revision 由 manifest 递增分配，同版异内容永远拒绝覆盖。
+  ipcMain.handle('super-plan-record', async (e, plan: OrchestrationPlan): Promise<PlanRecordResult> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以记录计划' }
+    if (!plan || typeof plan !== 'object' || (plan as { schemaVersion?: unknown }).schemaVersion !== 1) {
+      return { ok: false, error: '计划格式不合法（schemaVersion 必须是 1）' }
+    }
+    let size = 0
+    try { size = JSON.stringify(plan).length } catch { return { ok: false, error: '计划无法序列化' } }
+    if (size > 256_000) return { ok: false, error: '计划体积超过 256KB 上限' }
+    const store = getPlanStore()
+    const manifest = await store.manifest(String(plan.id || ''))
+    const revision = (manifest?.latestRevision ?? 0) + 1
+    const next: OrchestrationPlan = {
+      ...plan,
+      revision,
+      provenance: { ...(plan.provenance || { createdBy: 'ai-composer', createdAt: Date.now() }), createdBy: plan.provenance?.createdBy || 'ai-composer' }
+    }
+    // 主进程复核：renderer 传来的计划必须真的能编译到当前目标（防伪造/半截计划落库），
+    // 编译产物随 revision 一起保存，后续可审计"当时编译成了什么"。
+    const compiled = compilePlanToAutoloop(next)
+    if (!compiled.ok) return { ok: false, error: `计划编译未通过：${formatPlanDiagnostics(compiled.diagnostics)}` }
+    const withArtifact: OrchestrationPlan = {
+      ...next,
+      compiledArtifacts: compiled.rules
+        ? [{ target: 'autoloop-rules', rules: compiled.rules, verify: compiled.verify, hash: compiled.hash }]
+        : []
+    }
+    const hash = planHash(withArtifact)
+    const r = await store.save(withArtifact, hash)
+    return r.ok ? { ok: true, planId: r.manifest.planId, revision, hash } : { ok: false, error: r.error }
+  })
+  ipcMain.handle('super-plan-list', async (e): Promise<PlanListResult> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取计划列表' }
+    try { return { ok: true, plans: await getPlanStore().list() } } catch (err) { return { ok: false, error: String((err as Error)?.message || err) } }
+  })
+  ipcMain.handle('super-plan-get', async (e, planId: string, revision?: number): Promise<PlanGetResult> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取计划' }
+    const r = await getPlanStore().get(String(planId || ''), typeof revision === 'number' ? revision : undefined)
+    return r.ok ? { ok: true, plan: r.plan, hash: r.hash } : { ok: false, error: r.error }
+  })
+  ipcMain.handle('super-plan-bindings', async (e): Promise<{ ok: boolean; bindings?: { rule: string; planId: string; revision: number; hash: string; at: number }[]; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取计划绑定' }
+    await getPlanBindings().load()
+    return { ok: true, bindings: getPlanBindings().list() }
+  })
+  ipcMain.handle('super-plan-mark', async (e, planId: string, revision: number, state: 'candidate' | 'saved' | 'discarded' | 'deployed', meta?: { ruleNames?: string[] }): Promise<{ ok: boolean; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以更新计划状态' }
+    const r = await getPlanStore().mark(String(planId || ''), Number(revision), state, meta && Array.isArray(meta.ruleNames) ? { ruleNames: meta.ruleNames.map((s) => String(s)) } : undefined)
+    return r.ok ? { ok: true } : { ok: false, error: r.error }
+  })
+  ipcMain.handle('super-plan-bind', async (e, planId: string, revision: number, hash: string, rule: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以绑定计划版本' }
+    const r = await getPlanBindings().bind(String(rule || ''), String(planId || ''), Number(revision), String(hash || ''))
+    return r.ok ? { ok: true } : { ok: false, error: r.error }
+  })
+  // ===== L3-B 统一 Run Trace：一轮运行的规则/计划/证据/裁决/规则级事实 =====
+  ipcMain.handle('super-run-trace', async (e, provider: string, runId: number): Promise<{ ok: boolean; trace?: import('../shared/protocol').SuperRunTrace; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取运行追踪' }
+    const trace = await runTraceFor(String(provider || ''), Number(runId))
+    return trace ? { ok: true, trace } : { ok: false, error: '快照里没有这一轮（可能已超出历史窗口，或提供方已断开）' }
+  })
+  // ===== 运行诊断：本机 Agent 读 Run Trace 输出 diagnosis（只读建议，不自动改规则） =====
+  ipcMain.handle('super-run-diagnose', async (e, provider: string, runId: number, agent?: 'claude' | 'codex'): Promise<SuperRunDiagnoseResult> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以发起运行诊断' }
+    if (superAiPlanBusy()) return { ok: false, error: '已有规划或诊断进行中，完成后再试' }
+    const trace = await runTraceFor(String(provider || ''), Number(runId))
+    if (!trace) return { ok: false, error: '找不到这一轮（可能已超出历史窗口，或提供方已断开）' }
+    const evidence = JSON.stringify(trace, null, 2).slice(0, 64 * 1024)
+    const dir = join(app.getPath('userData'), 'super', 'run-diagnose', String(Date.now()))
+    return withSuperAiPlanSlot(async () => {
+      const first: 'claude' | 'codex' = agent === 'codex' ? 'codex' : 'claude'
+      const second: 'claude' | 'codex' = first === 'claude' ? 'codex' : 'claude'
+      let last: { ok: boolean; error?: string; phase?: string } | null = null
+      for (const a of [first, second] as const) {
+        const r = await runDiagnoseAgent(dir, evidence, { agent: a })
+        if (r.ok) return { ok: true, text: r.text, workspaceDir: dir }
+        last = r
+        // 只有"CLI 未安装"才自动换另一个 Agent；其余失败不隐藏
+        if (!(r.phase === 'spawn' && String(r.error || '').includes('未找到'))) break
+      }
+      return { ok: false, error: last?.error || '诊断失败', workspaceDir: dir }
+    })
+  })
+  // ===== 规则级 AI 解读：健康分 + 最近轮次 + 验证证据 + 裁决 → 本机 Agent 诊断 =====
+  ipcMain.handle('super-rule-diagnose', async (e, rule: string, agent?: 'claude' | 'codex'): Promise<SuperRunDiagnoseResult> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以发起规则解读' }
+    const name = String(rule || '').trim()
+    if (!name) return { ok: false, error: '规则名为空' }
+    if (superAiPlanBusy()) return { ok: false, error: '已有规划或诊断进行中，完成后再试' }
+    const snap = superStore.snapshot()
+    const history = snap.history.filter((h) => h.provider === autoloop.id && h.rule === name).slice(0, 10)
+    const evidence = history.map((h) => verifyGate.evidenceOf(h.provider, h.runId)).filter((x): x is NonNullable<typeof x> => !!x)
+    const decisions = await getDecisionLog().recent(name, 20, autoloop.id)
+    const payload = {
+      scope: 'rule' as const,
+      rule: name,
+      health: getRuleHealth().score(name),
+      recentRuns: history,
+      evidence,
+      decisions,
+      planBinding: getPlanBindings().get(name),
+      feedback: getFeedbackStore().list(name).filter((p) => p.status === 'proposed')
+    }
+    const evidenceMd = JSON.stringify(payload, null, 2).slice(0, 64 * 1024)
+    const dir = join(app.getPath('userData'), 'super', 'rule-diagnose', String(Date.now()))
+    return withSuperAiPlanSlot(async () => {
+      const first: 'claude' | 'codex' = agent === 'codex' ? 'codex' : 'claude'
+      const second: 'claude' | 'codex' = first === 'claude' ? 'codex' : 'claude'
+      let last: { ok: boolean; error?: string; phase?: string } | null = null
+      for (const a of [first, second] as const) {
+        const r = await runDiagnoseAgent(dir, evidenceMd, { agent: a })
+        if (r.ok) return { ok: true, text: r.text, workspaceDir: dir }
+        last = r
+        if (!(r.phase === 'spawn' && String(r.error || '').includes('未找到'))) break
+      }
+      return { ok: false, error: last?.error || '规则解读失败', workspaceDir: dir }
+    })
+  })
+  // ===== L4 反馈 Proposal：只生成可审查建议，绝不自动改规则 =====
+  ipcMain.handle('super-feedback-list', async (e, rule?: string): Promise<{ ok: boolean; proposals?: import('../shared/protocol').SuperFeedbackProposal[]; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以读取优化建议' }
+    try { return { ok: true, proposals: getFeedbackStore().list(rule ? String(rule) : undefined) } } catch (err) { return { ok: false, error: String((err as Error)?.message || err) } }
+  })
+  ipcMain.handle('super-feedback-scan', async (e, rule: string): Promise<{ ok: boolean; proposals?: import('../shared/protocol').SuperFeedbackProposal[]; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以生成优化建议' }
+    const name = String(rule || '').trim()
+    if (!name) return { ok: false, error: '规则名为空' }
+    try {
+      const snap = superStore.snapshot()
+      const history = snap.history.filter((h) => h.provider === autoloop.id && h.rule === name).slice(0, 10)
+      const evidence = history.map((h) => verifyGate.evidenceOf(h.provider, h.runId)).filter((x): x is NonNullable<typeof x> => !!x)
+      const drafts = proposeFeedback({ rule: name, health: getRuleHealth().score(name), recentHistory: history, evidence })
+      return { ok: true, proposals: await getFeedbackStore().scan(name, drafts) }
+    } catch (err) {
+      return { ok: false, error: String((err as Error)?.message || err) }
+    }
+  })
+  ipcMain.handle('super-feedback-decide', async (e, id: string, status: 'accepted' | 'rejected'): Promise<{ ok: boolean; error?: string }> => {
+    if (!guardOwner(e)) return { ok: false, error: '仅主窗口可以处理优化建议' }
+    if (status !== 'accepted' && status !== 'rejected') return { ok: false, error: '状态不合法' }
+    return getFeedbackStore().decide(String(id || ''), status)
   })
   // ===== WP-6 信任阶梯：查档 / 设档（降影子两段确认；晋升逐级；普通降级走速率闸）=====
   const TRUST_LEVELS: TrustLevel[] = ['shadow', 'suggest', 'bounded', 'auto']
@@ -3373,7 +3702,8 @@ function wireSuperGuardIpc(): void {
       return { ok: true, matrix: buildMatrix(scanned, capabilityManualMap(), rulesAgents) }
     } catch (err) { return { ok: false, error: String(err instanceof Error ? err.message : err) } }
   })
-  ipcMain.handle('super-capability-annotate', (_e, agent: string, tool: string, ok: boolean): { ok: boolean; error?: string } => {
+  ipcMain.handle('super-capability-annotate', (e, agent: string, tool: string, ok: boolean): { ok: boolean; error?: string } => {
+    if (!ipcOwnerOk(e)) return { ok: false, error: '仅主窗口可以标注工具能力' }
     const id = String(agent || '').trim()
     const family = String(tool || '').trim()
     if (!id || !family) return { ok: false, error: '缺少 agent 或工具族名' }
@@ -3452,7 +3782,15 @@ async function runSuperMcpHeadless(): Promise<void> {
       const r = await p.resolve(cardId, reason)
       if (r.ok) logSuperMcpAction(fullId, cardId, 'resolve', { text: reason })
       return r
-    }
+    },
+    // 只读审阅面：任何 Agent 可查询计划、运行追踪与优化建议，但改不了它们
+    plans: async (limit) => (await getPlanStore().list()).slice(0, Math.max(0, Math.floor(limit))),
+    plan: async (planId, revision) => {
+      const r = await getPlanStore().get(planId, revision)
+      return r.ok ? { plan: r.plan, hash: r.hash } : null
+    },
+    trace: async (provider, runId) => runTraceFor(provider, runId),
+    feedback: async (rule) => getFeedbackStore().list(rule)
   }, superMcpToken ? { token: superMcpToken } : undefined)
   // stdout 侧已知边界（Electron 上游，应用层无解）：Windows 上 Electron 以子进程方式启动时，
   // electron_main_delegate.cc 会在任何应用代码之前往 stdout 写一对 \r\n（electron/electron#28072，

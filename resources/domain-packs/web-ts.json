@@ -9,6 +9,18 @@
       "commands": ["npm run typecheck", "npm test", "npm run build"]
     }
   ],
+  "planSeeds": [
+    {
+      "id": "web-ts-delivery",
+      "label": "issue 交付链",
+      "requirement": "issue 打开后实现并跑 typecheck/test/build，独立验收通过后交我签收；失败先给诊断，不要自动发布。"
+    },
+    {
+      "id": "web-ts-deps",
+      "label": "依赖升级巡检",
+      "requirement": "每周检查依赖更新，跑 typecheck/test/build；有风险时列出证据再问我是否升级。"
+    }
+  ],
   "chainTemplates": [
     {
       "id": "web-ts-release",

@@ -37,7 +37,7 @@
 
 import { spawn as realSpawn } from 'node:child_process'
 import { mkdir as fsMkdir, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 
 // ===== 依赖注入面（测试注入假 spawn / 假 fs / 假时钟） =====
 
@@ -104,9 +104,22 @@ export interface PlanReadResult {
 /** buildTaskInstruction 产出的指令要提到的工作区文件名（fake agent 校验 stdin 里确实带了它们） */
 export const PLAN_WORKSPACE_FILES = ['requirement.md', 'context.json', 'spec.md'] as const
 
+/** 规划 CLI 路径安全校验（runPlannerAgent 调用前强制执行）：
+ *  允许缺省（PATH 里的 claude/codex 垫片）或绝对路径；拒绝空白与 cmd 元字符——win32 下会拼进
+ *  `cmd /d /s /c` 一行式，`& | < > ^ % !` 与引号会改变命令结构；相对路径也拒绝（防止从工作区
+ *  相对位置执行任意脚本）。 */
+export function validatePlannerCliPath(cliPath?: string): { ok: true } | { ok: false; error: string } {
+  const p = (cliPath || '').trim()
+  if (!p) return { ok: true }
+  if (/[\s"&|<>^%!]/.test(p)) return { ok: false, error: 'CLI 路径含空白或 shell 元字符（& | < > ^ % ! 引号），请改用不含这些字符的绝对路径' }
+  if (/[/\\]/.test(p) && !isAbsolute(p)) return { ok: false, error: 'CLI 路径必须是绝对路径（或 PATH 里的命令名）' }
+  return { ok: true }
+}
+
 /**
  * 按已核实的 CLI 形态构建无头调用。win32 包 cmd.exe（.cmd 垫片限制），其余平台直接 spawn；
  * 任务指令返回后由调用方写入 stdin（不在 args 里）。
+ * 注意：cliPath 必须已通过 validatePlannerCliPath——本函数只做拼装，不做安全判断。
  */
 export function buildAgentCommand(agent: AiPlanAgent, cliPath?: string): { file: string; args: string[]; promptViaStdin: boolean } {
   const cli = (cliPath || '').trim() || (agent === 'claude' ? 'claude' : 'codex')
@@ -170,6 +183,19 @@ function killTree(child: PlanChild): void {
 
 const tail = (s: string): string => s.length > 2000 ? s.slice(-2000) : s
 
+// 当前规划子进程句柄（规划槽位保证同一时刻只有一个）：供「停止规划」取消。
+// cancelRequested 让 close(null) 归因为"用户取消"而不是误判成功。
+let activePlannerChild: PlanChild | null = null
+let plannerCancelRequested = false
+
+/** 取消进行中的规划（杀整棵进程树）。返回是否有规划在跑。 */
+export function cancelPlannerAgent(): boolean {
+  if (!activePlannerChild) return false
+  plannerCancelRequested = true
+  killTree(activePlannerChild)
+  return true
+}
+
 /**
  * 无头运行规划 Agent：cwd=工作区，任务指令走 stdin，等待退出（或超时杀树）。
  * CLI 不存在（ENOENT）与超时的错误文案由这里负责，调用方原样透传给渲染层。
@@ -178,20 +204,27 @@ export async function runPlannerAgent(
   opts: { workspaceDir: string; agent: AiPlanAgent; cliPath?: string; timeoutMs?: number; instruction?: string },
   deps: PlannerDeps = defaultDeps
 ): Promise<PlanRunResult> {
+  const cliCheck = validatePlannerCliPath(opts.cliPath)
+  if (!cliCheck.ok) return { ok: false, error: cliCheck.error, phase: 'spawn' }
   const cmd = buildAgentCommand(opts.agent, opts.cliPath)
   const instruction = opts.instruction ?? buildTaskInstruction(opts.agent)
   const timeoutMs = typeof opts.timeoutMs === 'number' && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_PLANNER_TIMEOUT_MS
+  plannerCancelRequested = false
   return new Promise((resolve) => {
     let done = false
+    let childRef: PlanChild | null = null
     const finish = (r: PlanRunResult): void => {
       if (done) return
       done = true
       clearTimeout(timer)
+      if (childRef && activePlannerChild === childRef) activePlannerChild = null
       resolve(r)
     }
     let child: PlanChild
     try {
       child = deps.spawn(cmd.file, cmd.args, { cwd: opts.workspaceDir, windowsHide: true })
+      childRef = child
+      activePlannerChild = child
     } catch (e) {
       finish({ ok: false, error: `Agent 启动失败：${e instanceof Error ? e.message : String(e)}`, phase: 'spawn' })
       return
@@ -214,7 +247,15 @@ export async function runPlannerAgent(
         : { ok: false, error: `Agent 启动失败：${e.message}`, phase: 'spawn' })
     })
     child.on('close', (code) => {
-      if (code !== 0 && code !== null) {
+      if (plannerCancelRequested) {
+        finish({ ok: false, error: '规划已取消（工作区与已产出的 plan.json 保留，可按反馈或重试继续）', phase: 'run', exitCode: code, stdoutTail: tail(out), stderrTail: tail(errOut) })
+        return
+      }
+      if (code === null) {
+        finish({ ok: false, error: 'Agent 被终止（没有正常退出码）', phase: 'run', stdoutTail: tail(out), stderrTail: tail(errOut) })
+        return
+      }
+      if (code !== 0) {
         finish({ ok: false, error: `Agent 非零退出（code ${code}）：${tail(errOut) || '无 stderr'}`, phase: 'run', exitCode: code, stdoutTail: tail(out), stderrTail: tail(errOut) })
         return
       }
@@ -272,6 +313,60 @@ export async function runRepair(
   if (!run.ok) return run
   const read = await readPlanResult(workspaceDir, deps)
   return read.ok ? { ok: true, raw: read.raw, exitCode: run.exitCode } : { ok: false, error: read.error, phase: 'read' }
+}
+
+// ===== L3 运行诊断：同一套本机 Agent 基座，把证据写成 evidence.md，读回 diagnosis.md =====
+
+/** 诊断指令：只读证据、写一份人话诊断；不修改生产配置、不发网络请求。 */
+export function buildDiagnoseInstruction(): string {
+  return [
+    '你是「循环分区」的运行诊断助手（本机 Agent，无头模式）。当前工作目录是诊断工作区。',
+    '1. 读取工作区里的 evidence.md：它是一轮运行的统一追踪（规则、计划版本、验证证据、裁决、规则级事实、完整性说明）。',
+    '2. 只基于证据下结论；缺证据就明确写「未知」，不要猜测或编造。',
+    '3. 把诊断写入工作区根目录的 diagnosis.md（UTF-8 Markdown），结构固定为：',
+    '   ## 结论（一句话：失败/未验证/通过但可疑，以及最可能原因）',
+    '   ## 关键证据（逐条引用 evidence.md 里的字段/命令/退出码）',
+    '   ## 建议下一步（最多 3 条；只描述人工可执行的调整，不自动改任何配置）',
+    '   ## 不能确认的部分（如实列出未知项）',
+    '4. 只写 diagnosis.md，不要修改其它文件；不要发起网络请求；不要提出自动改规则/权限的方案。'
+  ].join('\n')
+}
+
+export interface DiagnoseResult {
+  ok: boolean
+  text?: string
+  error?: string
+  phase?: AiPlanPhase
+}
+
+/** 跑一次运行诊断：写 evidence.md → 本机 Agent → 读回 diagnosis.md。 */
+export async function runDiagnoseAgent(
+  workspaceDir: string,
+  evidenceMd: string,
+  opts: { agent: AiPlanAgent; cliPath?: string; timeoutMs?: number },
+  deps: PlannerDeps = defaultDeps
+): Promise<DiagnoseResult> {
+  try {
+    await deps.fs.mkdir(workspaceDir, { recursive: true })
+    await deps.fs.writeFile(join(workspaceDir, 'evidence.md'), `${evidenceMd.trim()}\n`, 'utf8')
+  } catch (e) {
+    return { ok: false, error: `证据写入失败：${e instanceof Error ? e.message : String(e)}`, phase: 'assemble' }
+  }
+  const run = await runPlannerAgent({
+    workspaceDir,
+    agent: opts.agent,
+    cliPath: opts.cliPath,
+    timeoutMs: opts.timeoutMs,
+    instruction: buildDiagnoseInstruction()
+  }, deps)
+  if (!run.ok) return { ok: false, error: run.error ?? '诊断 Agent 运行失败', phase: run.phase }
+  try {
+    const text = await deps.fs.readFile(join(workspaceDir, 'diagnosis.md'), 'utf8')
+    if (!text.trim()) return { ok: false, error: 'Agent 没有写出诊断内容（diagnosis.md 为空）', phase: 'read' }
+    return { ok: true, text }
+  } catch {
+    return { ok: false, error: 'Agent 没有产出 diagnosis.md；诊断工作区已保留，可人工查看', phase: 'read' }
+  }
 }
 
 // ===== 并发防护（IPC handler 用：同一时刻只允许一个规划工作区在跑，进行中再调直接拒绝） =====

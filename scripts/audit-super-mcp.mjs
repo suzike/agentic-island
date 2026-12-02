@@ -43,8 +43,9 @@ async function fixture() {
 function killTree(child) {
   if (!child?.pid || child.exitCode !== null || child.signalCode) return
   const result = spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-  // 128 = PID 已不存在：与退出检查之间存在竞态时（进程刚好自行退出）不算清理失败
-  if (result.error || (result.status !== 0 && result.status !== 128)) throw Error(`无法清理进程树（PID ${child.pid}）：${result.error?.message || result.status}`)
+  // 128/255 = PID 已不存在（Windows taskkill 在进程刚好自行退出时返回 255）：
+  // 与退出检查之间存在竞态时不算清理失败，否则会把"已经退出"误报成审计失败。
+  if (result.error || ![0, 128, 255].includes(result.status)) throw Error(`无法清理进程树（PID ${child.pid}）：${result.error?.message || result.status}`)
 }
 
 async function until(label, probe, timeout = 12000) {
@@ -148,11 +149,11 @@ async function audit() {
     // 带对 token：四工具齐全，描述写明鉴权约定与「拍板前先读全文」
     const tl = await client.request('tools/list', { _meta: { token: TOKEN } })
     const tools = tl.result?.tools
-    assert.deepEqual(tools.map((t) => t.name).sort(), ['answer', 'get_decision', 'list_decisions', 'resolve'])
+    assert.deepEqual(tools.map((t) => t.name).sort(), ['answer', 'get_decision', 'get_plan', 'get_trace', 'list_decisions', 'list_feedback', 'list_plans', 'resolve'])
     assert.ok(tools.every((t) => t.description.includes('_meta.token')), '共享密钥模式描述必须写明 _meta.token 约定')
     const getTool = tools.find((t) => t.name === 'get_decision')
     assert.ok(getTool.description.includes('拍板前必须先 get_decision 读全文'))
-    console.log('通过：tools/list 四工具（list_decisions/get_decision/answer/resolve），描述含鉴权约定与先读全文。')
+    console.log('通过：tools/list 八工具（拍板 4 + 只读审阅 list_plans/get_plan/get_trace/list_feedback），描述含鉴权约定与先读全文。')
 
     // list_decisions 摘要：演示卡就绪后断言白名单字段（摘要无 link/about）
     const cards = await client.untilReq('演示待拍板卡就绪', 'tools/call', { name: 'list_decisions', arguments: {}, _meta: { token: TOKEN } }, (r) => {

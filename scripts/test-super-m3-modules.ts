@@ -1,6 +1,6 @@
 // M3 主进程纯逻辑：裁决日志 / 事实黑匣子 / 健康分 / 领域包归一化。临时目录夹具，零网络。
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DecisionLog } from '../src/main/super/decision-log.ts'
@@ -21,8 +21,21 @@ try {
   const recent = await log.recent('回归', 1)
   assert.equal(recent[0].cardId, 2, 'recent 取最近 N 条且保持时间正序')
   assert.equal(readFileSync(join(root, 'super', 'decisions.jsonl'), 'utf8').split('\n').filter(Boolean).length, 3)
+  // 多实例同名规则：page/recent 按 provider 隔离
+  await log.append({ provider: 'office', rule: '回归', cardId: 9, action: 'answer', choice: 1 })
+  assert.equal((await log.page('回归', 10, 'office')).length, 1, 'page 按 provider 过滤')
+  assert.ok((await log.recent('回归', 10, 'autoloop')).every((d) => d.provider === 'autoloop'), 'recent 按 provider 过滤')
   // 坏行跳过不抛
   writeFileSync(join(root, 'super', 'bad.jsonl'), '{oops\n', 'utf8')
+  // 轮转：活跃文件超限 → 归档；跨归档查询仍完整；归档保留数受限
+  const rotDir = join(root, 'rot')
+  const rot = new DecisionLog(join(rotDir, 'decisions.jsonl'), () => 2000, { maxBytes: 200, maxArchives: 2 })
+  for (let i = 0; i < 8; i++) await rot.append({ provider: 'autoloop', rule: '回归', cardId: i, action: 'answer' })
+  const rotFiles = readdirSync(rotDir)
+  const archives = rotFiles.filter((f) => f.startsWith('decisions.') && f.endsWith('.jsonl') && f !== 'decisions.jsonl')
+  assert.ok(archives.length >= 1, '超限后生成归档文件')
+  assert.ok(archives.length <= 2, '归档保留数受限（maxArchives）')
+  assert.equal((await rot.page(undefined, 100)).length, 8, '跨活跃文件+归档查询不丢记录')
 
   // ===== WP-8 黑匣子 =====
   const journal = new FactJournal()
@@ -33,8 +46,36 @@ try {
   assert.equal(journal.size, 3)
   assert.deepEqual(journal.query({ types: ['started'] }).map((f) => f.rule), ['早报', '回归'], '倒序')
   assert.equal(journal.query({ rule: '回归', limit: 1 }).length, 1)
+  journal.push('office', { seq: 1, type: 'finish', at: 4, rule: '早报' })
+  assert.equal(journal.query({ provider: 'office' }).length, 1, 'provider 过滤（多实例同 seq 不混）')
   for (let i = 0; i < 2100; i++) journal.push('p', { seq: i + 10, type: 'tick', at: i })
   assert.ok(journal.size <= 2000, '环形封顶 2000')
+
+  // 持久化：重启读回、provider 命名空间保留、坏行跳过、轮转与归档上限
+  const factDir = join(root, 'facts')
+  const j1 = new FactJournal({ dir: factDir, now: () => 5000 })
+  j1.push('autoloop', { seq: 1, type: 'started', at: 1, rule: '回归' })
+  j1.push('autoloop', { seq: 2, type: 'finish', at: 2, rule: '回归' })
+  j1.push('office', { seq: 1, type: 'finish', at: 3, rule: '巡检' })
+  await j1.flush()
+  const j2 = new FactJournal({ dir: factDir })
+  await j2.load()
+  assert.equal(j2.query().length, 3, '重启后从磁盘读回事实')
+  assert.equal(j2.query({ provider: 'office' }).length, 1, '读回保留 provider 命名空间')
+  assert.equal(readFileSync(join(factDir, 'facts.jsonl'), 'utf8').split('\n').filter(Boolean).length, 3, '读回事实不重复写盘')
+  writeFileSync(join(factDir, 'facts.jsonl'), readFileSync(join(factDir, 'facts.jsonl'), 'utf8') + '{bad line\n', 'utf8')
+  const j3 = new FactJournal({ dir: factDir })
+  await j3.load()
+  assert.equal(j3.query().length, 3, '坏行被跳过且不影响其余事实')
+  const factRotDir = join(root, 'facts-rot')
+  const jr = new FactJournal({ dir: factRotDir, now: () => 6000, maxBytes: 300, maxArchives: 2 })
+  for (let i = 1; i <= 13; i++) jr.push('autoloop', { seq: i, type: 'tick', at: i })
+  await jr.flush()
+  const factArchives = readdirSync(factRotDir).filter((f) => f.startsWith('facts.') && f.endsWith('.jsonl') && f !== 'facts.jsonl')
+  assert.ok(factArchives.length >= 1 && factArchives.length <= 2, '事实日志轮转且归档保留受限')
+  const jr2 = new FactJournal({ dir: factRotDir })
+  await jr2.load()
+  assert.ok(jr2.query().length > 0 && jr2.query()[0].seq === 13, '轮转后重启仍能读到最新事实')
 
   // ===== WP-7 健康分（表驱动：spec 边界：全 nothing / 零成本多签收 / verify fail）=====
   const day = (d: string, over: Partial<import('../src/main/super/rule-health.ts').RuleDay> = {}) =>
@@ -76,6 +117,27 @@ try {
   health.ingest([hItem(1), hItem(3)])
   assert.deepEqual(health.score('回归').successRate14d, 1, '重复 runId 只入账一次')
   health.decide('回归', 'answer')
+  // WP-7 补真：ask 打断与重试从真实快照入账（同卡去重、notice 不计、provider 命名空间）
+  health.ingestAsks([
+    { provider: 'autoloop', cardId: 1, kind: 'ask', rule: '回归' },
+    { provider: 'autoloop', cardId: 1, kind: 'ask', rule: '回归' }, // 同一张卡多次快照只算一次
+    { provider: 'autoloop', cardId: 2, kind: 'notice', rule: '回归' }, // notice 不是决策，不计打断
+    { provider: 'office', cardId: 1, kind: 'ask', rule: '回归' } // 另一实例同 native id 仍独立计数
+  ])
+  health.ingestWork([
+    { provider: 'autoloop', runId: 9, rule: '回归', attempts: 2 },
+    { provider: 'autoloop', runId: 9, rule: '回归', attempts: 3 }, // 增量 1（同一轮多次重试都算）
+    { provider: 'office', runId: 9, rule: '回归', attempts: 1 } // 跨实例同号不混
+  ])
+  const sc = health.score('回归')
+  assert.ok(Math.abs(sc.askPerOutcome - 2 / 3) < 1e-9, 'askPerOutcome 用真实打断数（3 个终态：2 张 ask）')
+  assert.ok(Math.abs(sc.retryRate14d - 4 / 3) < 1e-9, 'retryRate 用增量 attempts（本机 2+1 与远程 1 各自累加 = 4）')
+  // 启动早期 decide 不被异步 load 覆盖：未 ready 时排队到水合完成
+  const early = new RuleHealth(join(root, 'super-early'))
+  early.decide('早报', 'answer')
+  await early.ensureLoaded()
+  await new Promise((r) => setImmediate(r))
+  assert.equal(early.weeklyOf('早报').at(-1)?.accepted, 1, 'load 前 decide 排队入账（不被加载覆盖）')
   // WP-7/WP-15 类实例方法：weeklyOf（super-health.weekly 数据源）与 costOfDays（静默窗战报花费归因）。
   // ingest 按"入账日"（实例 now）落桶，测试里推进时钟分别落在两个自然周（2026-11-16 / 2026-11-23 都是周一）。
   const hItem2 = (runId: number): import('../src/shared/protocol.ts').SuperHistoryItem =>
@@ -106,6 +168,9 @@ try {
   assert.equal(normalizePack({ ...goodPack, verifyPresets: [] })?.id, 't1', '空预设合法（允许只有模板的包）')
   assert.equal(normalizePack({ ...goodPack, version: 2 }), null)
   assert.equal(normalizePack('nope'), null)
+  const seeded = normalizePack({ ...goodPack, planSeeds: [{ id: 's', label: '守夜', requirement: '每晚检查报告' }, { id: '', label: '坏', requirement: 'x' }] })
+  assert.equal(seeded?.planSeeds?.length, 1, 'planSeeds 归一化保留合法项')
+  assert.equal(seeded?.planSeeds?.[0].requirement, '每晚检查报告')
   const packsDir = join(root, 'packs'); mkdirSync(join(packsDir, 'nested'), { recursive: true })
   writeFileSync(join(packsDir, 'good.json'), JSON.stringify(goodPack))
   writeFileSync(join(packsDir, 'bad.json'), '{broken')

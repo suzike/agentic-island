@@ -22,6 +22,7 @@ export function normalizePack(raw: unknown): SuperDomainPack | null {
     id, label: raw.label, version: 1,
     verifyPresets: presets,
     chainTemplates: templates,
+    ...(Array.isArray(raw.planSeeds) && { planSeeds: normalizePlanSeeds(raw.planSeeds) }),
     ...(Array.isArray(raw.emitters) && { emitters: normalizeEmitters(raw.emitters) }),
     ...(Array.isArray(raw.companions) && { companions: normalizeCompanions(raw.companions) }),
   }
@@ -50,6 +51,16 @@ const normalizeTemplates = (v: unknown): SuperDomainPack['chainTemplates'] | nul
       ...(isObj(t.verify) && { verify: t.verify as unknown as SuperDomainPack['chainTemplates'][number]['verify'] }),
       ...(isObj(t.source) && isObj(t.source.def) && { source: { id: String(t.source.id ?? '').slice(0, 60), def: t.source.def as SuperDomainPack['chainTemplates'][number]['source'] extends { def: infer D } ? D : never } }),
     })
+  }
+  return out
+}
+
+const normalizePlanSeeds = (v: unknown): NonNullable<SuperDomainPack['planSeeds']> => {
+  const out: NonNullable<SuperDomainPack['planSeeds']> = []
+  for (const e of Array.isArray(v) ? v : []) {
+    if (!isObj(e) || typeof e.id !== 'string' || typeof e.label !== 'string' || typeof e.requirement !== 'string') continue
+    if (!e.id.trim() || !e.label.trim() || !e.requirement.trim()) continue
+    out.push({ id: e.id.slice(0, 60), label: e.label.slice(0, 120), requirement: e.requirement.slice(0, 2000) })
   }
   return out
 }

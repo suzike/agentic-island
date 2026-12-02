@@ -113,7 +113,8 @@ export function SuperFactsLog({ onWhy }: { onWhy?: (rule: string) => boolean }):
         const canWhy = !!f.rule && !!onWhy
         return (
           <button
-            key={f.seq}
+            // 多提供方 seq 各自独立：React key 必须带命名空间，否则两实例同号行会互相顶掉
+            key={`${f.provider || 'autoloop'}:${f.seq}`}
             type="button"
             onClick={canWhy ? () => { if (f.rule) onWhy?.(f.rule) } : undefined}
             title={canWhy ? `跳到「${f.rule}」最近一轮的 why` : (f.rule || f.type)}
@@ -128,6 +129,10 @@ export function SuperFactsLog({ onWhy }: { onWhy?: (rule: string) => boolean }):
             <span style={{ ...text.mono(8.5), color: ink(3), width: 52, flex: 'none', fontVariantNumeric: 'tabular-nums' }}>{fmtTime(f.at)}</span>
             <span style={{ ...text.mono(9), color: ink(2), width: 66, flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.type}</span>
             <span style={{ fontSize: 9, color: ink(2), flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.rule || '—'}</span>
+            {/* 远程实例的事实带来源标识（本机 autoloop 不额外占用宽度） */}
+            {f.provider && f.provider !== 'autoloop' && (
+              <span title={`来自循环实例 ${f.provider}`} style={{ ...text.mono(8.5), color: ink(3), flex: 'none', maxWidth: 72, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.provider}</span>
+            )}
           </button>
         )
       })}

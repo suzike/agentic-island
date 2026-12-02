@@ -96,8 +96,14 @@ export function readChainJson(json: string): ChainDoc {
   if (envelope.verify !== undefined) {
     const v = envelope.verify
     if (!obj(v) || typeof v.enabled !== 'boolean' || !strings(v.commands)) return fail('verify 需要 enabled 布尔值与 commands 字符串数组')
-    for (const key of Object.keys(v)) if (!['enabled', 'commands', 'timeoutMs'].includes(key)) fail(`verify 不认识字段 ${key}`)
-    shapeFields(v, 'verify', { timeoutMs: 'number' })
+    for (const key of Object.keys(v)) if (!['enabled', 'commands', 'timeoutMs', 'artifacts', 'jsonArtifacts', 'readback'].includes(key)) fail(`verify 不认识字段 ${key}`)
+    shapeFields(v, 'verify', { timeoutMs: 'number', artifacts: 'list', jsonArtifacts: 'list' })
+    if ('readback' in v) {
+      const rb = v.readback
+      if (!Array.isArray(rb) || rb.some((x) => !obj(x) || typeof x.command !== 'string' || typeof x.expect !== 'string')) {
+        fail('verify.readback 需要 { command, expect } 对象数组')
+      }
+    }
   }
   return { sources: (envelope.sources || {}) as ChainDoc['sources'], agents: (envelope.agents || {}) as ChainDoc['agents'],
     rules: [rule as unknown as AutoloopRuleDef], ...(envelope.verify !== undefined && { verify: envelope.verify as SuperVerifyConfig }) }
@@ -357,4 +363,86 @@ export async function confirmedChainAction(api: ActionApi, t: ActionTarget, tick
   const res = await api.superRuleAction(t.provider, t.rule, 'run')
   if (!res.ok) return fail(res.error || '试跑失败')
   return { message: res.message || '已提交试跑请求，请在循环分区查看轮次。' }
+}
+
+// ===== 多规则 Plan Bundle（AI 一次拆出 1-5 条独立规则；只引用已有来源/Agent）=====
+// 与单链路 ChainDoc 的区别：rules 是数组、不允许新增 sources/agents。
+// 保存前仍必须经过官方 check；跨规则依赖（emits 链）由各规则自身的 emits 表达。
+
+export interface ChainBundleDoc {
+  sources: AutoloopRules['sources']
+  agents: AutoloopRules['agents']
+  rules: AutoloopRuleDef[]
+  verify?: SuperVerifyConfig
+}
+
+export const BUNDLE_MAX_RULES = 5
+
+/** 解析多规则候选：逐条复用单规则校验器（字段类型/未知键/幻觉字段全量），再查重名。 */
+export function readChainBundleJson(json: string): ChainBundleDoc {
+  const parsed: unknown = JSON.parse(json)
+  if (!obj(parsed)) return fail('多规则 JSON 顶层须为对象')
+  for (const k of Object.keys(parsed)) {
+    if (!['rationale', 'rules', 'sources', 'agents', 'verify'].includes(k)) fail(`多规则 JSON 不导入顶层 ${k}`)
+  }
+  if (parsed.sources !== undefined && obj(parsed.sources) && Object.keys(parsed.sources).length) {
+    fail('多规则编排只引用已有来源：请在单链路向导里登记新来源，再回来拆多规则')
+  }
+  if (parsed.agents !== undefined && obj(parsed.agents) && Object.keys(parsed.agents).length) {
+    fail('多规则编排只引用已有 Agent：请在单链路向导里登记新 Agent，再回来拆多规则')
+  }
+  const rawRules = parsed.rules
+  if (!Array.isArray(rawRules) || rawRules.length < 1 || rawRules.length > BUNDLE_MAX_RULES) {
+    fail(`多规则编排需要 1-${BUNDLE_MAX_RULES} 条规则`)
+  }
+  const list = rawRules as unknown[]
+  const rules: AutoloopRuleDef[] = []
+  const names = new Set<string>()
+  for (let i = 0; i < list.length; i++) {
+    if (!obj(list[i])) fail(`rules[${i}] 须为对象`)
+    // 复用单规则校验（类型/字段/隐藏键），verify 顶置不放进规则
+    const doc = readChainJson(JSON.stringify({ rules: [list[i]] }))
+    const r = doc.rules[0]
+    if (names.has(r.name)) fail(`规则名重复：${r.name}（多规则编排要求每条规则名唯一）`)
+    names.add(r.name)
+    rules.push(r)
+  }
+  return {
+    sources: {},
+    agents: {},
+    rules,
+    ...(parsed.verify !== undefined ? { verify: parsed.verify as SuperVerifyConfig } : {})
+  }
+}
+
+/** 合并式构建：只允许引用 base 里已有的 Agent/来源；任何冲突/未知引用直接拒绝，绝不覆盖。 */
+export function buildBundle(base: AutoloopRules, doc: ChainBundleDoc): { rules: AutoloopRuleDef[]; verify?: SuperVerifyConfig } {
+  if (!obj(base.sources) || !obj(base.agents) || !Array.isArray(base.rules)) return fail('原配置不完整，不能安全合并；请回 Studio 检查 rules.json')
+  if (!Array.isArray(doc.rules) || doc.rules.length < 1 || doc.rules.length > BUNDLE_MAX_RULES) {
+    return fail(`多规则编排需要 1-${BUNDLE_MAX_RULES} 条规则`)
+  }
+  const names = new Set(base.rules.map((r) => r.name))
+  const out: AutoloopRuleDef[] = []
+  for (const rule of doc.rules) {
+    const name = rule.name?.trim()
+    if (!name || name !== rule.name) return fail('每条规则都需要不含首尾空格的规则名')
+    if (Object.hasOwn(Object.prototype, name)) return fail(`规则名不能使用保留字：${name}`)
+    if (names.has(name) || base.elsewhere?.some((t) => t.name === name)) return fail(`规则名已存在：${name}（多规则编排不会覆盖已有规则）`)
+    if (!rule.to || !Object.hasOwn(base.agents, rule.to)) return fail(`规则「${name}」的 Agent 未登记：请先在单链路向导里登记 ${rule.to || 'Agent'}`)
+    if (!rule.when || (!rule.when.cron && !rule.when.source)) return fail(`规则「${name}」需要 cron 或 source 触发`)
+    if (rule.when.source && rule.when.source !== 'schedule' && !Object.hasOwn(base.sources, rule.when.source)) {
+      return fail(`规则「${name}」引用了未登记来源：${rule.when.source}`)
+    }
+    if (rule.emits?.source && rule.emits.source !== 'schedule' && !Object.hasOwn(base.sources, rule.emits.source)) {
+      return fail(`规则「${name}」回发引用了未登记来源：${rule.emits.source}`)
+    }
+    names.add(name)
+    out.push(rule)
+  }
+  return { rules: out, ...(doc.verify !== undefined ? { verify: doc.verify } : {}) }
+}
+
+/** 保存后提示：多规则是 N 条独立回路，不是 DAG；跨规则依赖靠 emits。 */
+export function bundleActivationHint(count: number): string {
+  return `将一次合并保存 ${count} 条独立规则；保存不会试跑。跨规则依赖请用「回发事件」（emits）表达，岛不会把它们伪装成一张 DAG。`
 }

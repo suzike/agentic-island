@@ -69,9 +69,17 @@ try {
   const studioNav = async () => evaluate(`(() => {
     const root = document.querySelector('[data-config-studio]')
     if (!root) return null
-    return { open: true, body: (root.innerText || '').slice(0, 400) }
+    return { open: true, body: (root.innerText || '').slice(0, 1800) }
   })()`)
-  const closeStudio = async () => evaluate(`(() => { const c=[...document.querySelectorAll('[data-config-studio] button')].find(x=>(x.textContent||'').trim()==='关闭'); c?.click(); return Boolean(c) })()`)
+  const closeStudio = async () => {
+    const clicked = await evaluate(`(() => { const c=[...document.querySelectorAll('[data-config-studio] button')].find(x=>(x.textContent||'').trim()==='关闭'); c?.click(); return Boolean(c) })()`)
+    if (!clicked) return false
+    for (let i = 0; i < 30; i += 1) {
+      if (!(await evaluate(`Boolean(document.querySelector('[data-config-studio]'))`))) return true
+      await sleep(100)
+    }
+    return false
+  }
   /** 用"当前分段的内容特征"判断落点（Segmented 选中态没有可测 DOM 属性） */
   const panelText = async () => evaluate(`(() => (document.querySelector('#main-tab-panel')?.innerText || '').slice(0, 1500))()`)
   /** 当前分段：Segmented 选中项字重 600、未选中 500（可测且稳定） */

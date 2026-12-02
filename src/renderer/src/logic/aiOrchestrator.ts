@@ -8,8 +8,10 @@
 // 第二轮增强：⑤ 场景矩阵（detectScenario → planSystemFor 注入「场景适配」段；general 与 PLAN_SYSTEM 逐字相同）
 // ⑥ 多轮迭代记忆（buildHistoryMd：会话摘要 ≤4KB 截断，经 super-ai-repair 的 extraFiles 进工作区）
 // ⑦ 修订 diff（diffChain：候选与已存规则逐顶层字段 JSON 比较）⑧ plan 缺 verify 的默认补齐（withDefaultVerify）。
-import { manualWhen, messageOf, readChainJson, triggerOf } from './chainComposer.ts'
-import type { ChainDoc } from './chainComposer.ts'
+import { manualWhen, messageOf, readChainBundleJson, readChainJson, triggerOf } from './chainComposer.ts'
+import type { ChainBundleDoc, ChainDoc } from './chainComposer.ts'
+import { chainDocToCompiled, compilePlanToAutoloop, formatPlanDiagnostics, planFromRuleBundle } from '../../../shared/plan-compiler.ts'
+import type { OrchestrationPlan } from '../../../shared/super-orchestration'
 import type { AutoloopRuleWhen, AutoloopRules } from '../../../shared/protocol'
 
 export interface PackTemplateInfo { id: string; label: string; desc?: string }
@@ -170,7 +172,9 @@ function balancedBlocks(text: string): string[] {
   return blocks
 }
 
-export type PlanReply = { ok: true; doc: ChainDoc; rationale?: string } | { ok: false; error: string }
+export type PlanReply =
+  | { ok: true; doc: ChainDoc; rationale?: string; plan?: OrchestrationPlan; compiledHash?: string }
+  | { ok: false; error: string }
 
 // ===== 4b) AI 候选的严格键校验：readChainJson 的 shapeFields 只查已知字段类型、对未知键宽容
 // （chainComposer 刻意设计：JSON 校对必须保留手写未来上游字段的能力，勿改）；但 AI 规划候选不经人工
@@ -235,7 +239,14 @@ export function extractPlanReply(text: string): PlanReply {
         firstError ||= issues.length > 1 ? `${issues[0]}（另有 ${issues.length - 1} 处同类幻觉字段）` : issues[0]
         continue
       }
-      return { ok: true, doc, ...(rationale ? { rationale } : {}) }
+      // Plan IR 闸：候选必须能构成合法计划图并编译到当前目标；不支持的节点/环/结构错误
+      // 在摄取处打回修复回路，而不是等到保存或官方 check 才暴露（计划是岛侧真相源）。
+      const { plan, compiled } = chainDocToCompiled({ doc, source: doc.rules[0]?.name })
+      if (!compiled.ok) {
+        firstError ||= `计划编译未通过：${formatPlanDiagnostics(compiled.diagnostics)}`
+        continue
+      }
+      return { ok: true, doc, ...(rationale ? { rationale } : {}), plan, compiledHash: compiled.hash }
     } catch (e) { firstError ||= messageOf(e) }
   }
   return { ok: false, error: firstError || '回复里的 JSON 无法通过链路校验' }
@@ -658,4 +669,68 @@ export function diffChain(prevDoc: unknown, nextDoc: unknown): ChainDiffRow[] {
 export function withDefaultVerify(doc: ChainDoc): { doc: ChainDoc; defaulted: boolean } {
   if (!doc || !Array.isArray(doc.rules) || !doc.rules[0] || doc.verify) return { doc, defaulted: false }
   return { doc: { ...doc, verify: { enabled: false, commands: [] } }, defaulted: true }
+}
+
+// ===== 15) 多规则 Bundle：把诉求拆成 1-5 条独立循环规则 =====
+// 边界：只引用已有 sources/agents（新增资源仍走单链路向导）；每条规则名唯一；
+// 跨规则依赖用规则自身 emits 表达，不伪造 DAG。保存仍必须过官方 check + 人工确认。
+
+export const BUNDLE_SYSTEM = [
+  '你是循环链路编排架构师：把用户的自然语言诉求拆成 1-5 条可独立保存的循环规则（Bundle）。',
+  '输出协议（硬性）：只输出一个 ```json 代码块，代码块外不得有任何文字；顶层字段为',
+  '{"rationale"(≤80字,说明拆分为几条/为什么),"rules","verify"}。',
+  '',
+  '逐字段约束：',
+  '- rules 是数组，1-5 条；每条规则的 name 必须唯一（不含首尾空格）。',
+  '- 每条规则字段与单链路一致：{name,when,to,cwd?,skill?,prompt?,group?,parallel?,maxActive?,resume?,tell?,emits?,channels?}。',
+  '- when 只能是 {cron} 或 {source,types}；source 必须是下方上下文里已存在的来源 id（或 schedule）。',
+  '- to 必须是上下文里已存在的 Agent id；不要新增 sources/agents（顶层不要出现这两个键）。',
+  '- 可以并行的检查/读取拆成多条规则；确实只有一件事就输出 1 条，不要为凑数硬拆。',
+  '- 跨规则依赖用 emits（回发事件）表达；不要发明流程边/条件边字段。',
+  '- verify 可选，是整批规则共用的岛侧验证门：{enabled,commands}。',
+  '',
+  '质量要求：每条规则都能独立触发、独立验收；不要写空泛的 prompt；cwd 未明确时省略，不要编造路径。'
+].join('\n')
+
+export function planSystemForBundle(requirement: string): string {
+  return [BUNDLE_SYSTEM, '', '## 场景适配', scenarioSection(detectScenario(requirement))].join('\n')
+}
+
+export type BundleReply =
+  | { ok: true; doc: ChainBundleDoc; rationale?: string; plan: OrchestrationPlan; compiledHash: string }
+  | { ok: false; error: string }
+
+/** 解析多规则候选：逐条复用单规则校验与幻觉键检查，再构建 Plan IR 并过编译闸。 */
+export function extractBundleReply(text: string): BundleReply {
+  const blocks = balancedBlocks(String(text ?? ''))
+  if (!blocks.length) return { ok: false, error: '回复里没有找到 JSON 对象；请只输出一个 ```json 代码块' }
+  let firstError = ''
+  for (const block of blocks) {
+    let parsed: unknown
+    try { parsed = JSON.parse(block) } catch (e) { firstError ||= `JSON 解析失败：${messageOf(e)}`; continue }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { firstError ||= '编排 JSON 顶层须为对象'; continue }
+    const obj = parsed as Record<string, unknown>
+    const rationale = typeof obj.rationale === 'string' ? obj.rationale.trim().slice(0, 200) : undefined
+    delete obj.rationale
+    try {
+      const doc = readChainBundleJson(JSON.stringify(obj))
+      const issues: string[] = []
+      for (const rule of doc.rules) {
+        const one = strictPlanIssues({ rules: [rule] })
+        if (one.length) issues.push(...one)
+      }
+      if (issues.length) {
+        firstError ||= issues.length > 1 ? `${issues[0]}（另有 ${issues.length - 1} 处同类问题）` : issues[0]
+        continue
+      }
+      const plan = planFromRuleBundle(doc, { source: doc.rules[0]?.name })
+      const compiled = compilePlanToAutoloop(plan)
+      if (!compiled.ok) {
+        firstError ||= `计划编译未通过：${formatPlanDiagnostics(compiled.diagnostics)}`
+        continue
+      }
+      return { ok: true, doc, ...(rationale ? { rationale } : {}), plan, compiledHash: compiled.hash }
+    } catch (e) { firstError ||= messageOf(e) }
+  }
+  return { ok: false, error: firstError || '回复里的 JSON 无法通过多规则校验' }
 }

@@ -1,6 +1,8 @@
 // 主进程 / 预加载 / 渲染进程三端共用的数据契约。
 // 这是"hook 转发脚本 ↔ 本地桥 ↔ 岛面板"整条链路的类型基准。
 
+import type { OrchestrationPlan, PlanRevisionState, PlanSummary } from './super-orchestration'
+
 export type Backend = 'claude-code' | 'codex'
 
 export type AgentStatus = 'running' | 'needs_approval' | 'done' | 'waiting'
@@ -896,6 +898,8 @@ export interface SuperWork {
   foregroundBusy?: boolean
   /** WP-13 产物心跳文案（岛端 watch 引擎；无陪伴设置时为空） */
   watchLine?: string | null
+  /** L3：这条规则当前绑定的计划版本（保存时写入；无绑定为 undefined） */
+  plan?: SuperRunPlanRef
 }
 
 /** 已结束的近几轮 */
@@ -905,6 +909,8 @@ export interface SuperHistoryItem {
   runId: number
   rule: string
   agent: string | null
+  /** 所在事项（parallel 规则的 lane；缺省为 null） */
+  lane?: string | null
   outcome: 'done' | 'nothing' | 'cancelled'
   finishedAt: number | null
   summary: string | null
@@ -915,6 +921,8 @@ export interface SuperHistoryItem {
   session: string | null
   /** WP-2 岛侧验证门：这一轮的独立验证证据（无配置/未结束时为 undefined；由 index.ts 在快照装饰时挂上） */
   evidence?: SuperVerifyResult
+  /** L3：这条规则当前绑定的计划版本（保存时写入；无绑定为 undefined） */
+  plan?: SuperRunPlanRef
 }
 
 /** 规则行（含暂停状态与暂停期间跳过的事件数） */
@@ -949,11 +957,17 @@ export interface SuperRule {
   island?: SuperRuleIslandSettings | null
   /** WP-18：该规则有 claimed 轮与活跃前台会话同仓并行 */
   busyWithForeground?: boolean
+  /** L3：该规则当前绑定的计划版本（保存时写入；无绑定为 undefined） */
+  plan?: SuperRunPlanRef
+  /** L4：该规则待审查的优化建议数（proposed；0 省略） */
+  feedbackProposed?: number
 }
 
 /** 暂停期间被跳过的事件（state.skipped）：恢复后可原样补跑，所以必须让用户看到丢了什么 */
 export interface SuperSkippedEvent {
   id: number
+  /** 产生该事件的 Provider（多实例时 id 会重复，UI 键必须带 provider） */
+  provider?: string
   source: string
   type: string
   subject: string | null
@@ -1008,12 +1022,33 @@ export interface SuperComponent {
 }
 
 /** 单个提供方（后台循环系统）的连接状态 */
+/** Provider 能力声明：UI 据此展示"能拍板/能动作/本机验证"，不靠 id 特判猜。 */
+export interface SuperProviderCapabilities {
+  answer: boolean
+  ruleAction: boolean
+  historyPage: boolean
+  why: boolean
+  verify: boolean
+  freeze: boolean
+  budget: boolean
+  /** 执行器是否支持节点级检查点/断点续跑（当前 autoloop 为 false，UI 必须如实标注） */
+  checkpoint: boolean
+  /** 执行器是否支持多 Agent 责任交接（当前 autoloop 为 false） */
+  handoff: boolean
+}
+
 export interface SuperProviderStatus {
   id: string
   label: string
   connected: boolean
   /** SSE 增量流在线：变更秒级可见，此时轮询退为兜底 */
   live: boolean
+  /** 已连接但最近一次成功状态拉取超过 3 个轮询周期（UI 显示「数据延迟」，旧帧不冒充实时） */
+  stale?: boolean
+  /** 事实流曾在线、当前离线且水位落后于状态 seq（UI 显示「事实流缺口」；状态仍由轮询更新） */
+  gap?: boolean
+  /** 该实例真实可用的能力（缺省=未知，UI 不猜） */
+  capabilities?: SuperProviderCapabilities
   /** 本机发现该循环的安装痕迹（如 ~/.agent-autoloop/） */
   hubDetected: boolean
   /** http=本人密钥直连 · cli=命令行只读兜底 · off=无可用通道 */
@@ -1028,6 +1063,8 @@ export interface SuperProviderStatus {
 /** 一条真实事实（SSE /v1/stream 的 fact）：type 是上游输入类型，例如 ingest / started / result / createCard / ask / resolve / tick / rules。
  *  rule/lane/source 从 fact 的 changes 里提取（这条事实真实作用的规则与事项）——流水线据此把动画精确落到对应规则行。 */
 export interface SuperFactPulse {
+  /** 事实所属提供方（多实例时 seq 各自独立，去重/播放必须带命名空间） */
+  provider?: string
   seq: number
   type: string
   at: number
@@ -1094,8 +1131,14 @@ export interface SuperAgentSnapshot {
 /** 验证门配置（每规则，岛端持久化 saveState.superAgent.verifyConfigs） */
 export interface SuperVerifyConfig {
   enabled: boolean
-  /** 退出码全 0 视为 pass；空数组 = 只做 git 证据不做命令验证 */
+  /** 退出码全 0 视为 pass；空数组 = 不做命令验证（可只做产物检查 / git 证据） */
   commands: string[]
+  /** 产物检查：相对 cwd 的路径（如 results/*.mat 的具体文件名）；存在且非空才算通过 */
+  artifacts?: string[]
+  /** JSON 产物：相对 cwd 的路径，必须存在且可被 JSON.parse（schema evaluator 最小实现） */
+  jsonArtifacts?: string[]
+  /** 外部读回：执行只读命令并断言输出包含期望文本（如回写 Polarion 后读回状态） */
+  readback?: { command: string; expect: string }[]
   /** 单条命令超时，默认 120000 */
   timeoutMs?: number
   /** M4：需求 ID 提取形态（岛侧打标用）；缺省 'LPTM-\d+'，非法/缺失由提取器回退默认，不抛错 */
@@ -1108,6 +1151,12 @@ export interface SuperVerifyResult {
   /** skip 原因：cwd 非 git / cwd 不存在 / 无配置 */
   reason?: string
   commands?: { command: string; exitCode: number; ms: number; outputTail?: string }[]
+  /** 产物检查结果（相对 cwd 路径；exists=false 或 size=0 即失败） */
+  artifacts?: { path: string; exists: boolean; size: number }[]
+  /** JSON 产物校验结果（valid=false 即失败；error 为解析错误摘要） */
+  jsonArtifacts?: { path: string; valid: boolean; error?: string }[]
+  /** 外部读回结果（found=false 或 exitCode!=0 即失败） */
+  readback?: { command: string; expect: string; found: boolean; exitCode: number; ms: number; outputTail?: string }[]
   git: {
     used: boolean
     /** claimed 时抓的 HEAD_A；非 git 为 null */
@@ -1122,6 +1171,75 @@ export interface SuperVerifyResult {
   /** M4：本轮 summary/工作卡文本里提取的需求 ID（岛侧只读打标；展示与「独立读回命令」核验对账用） */
   requirementIds?: string[]
   ms: number
+}
+
+/** L3：运行/历史条目当前绑定的计划版本（规则保存时写入 plan-bindings） */
+export interface SuperRunPlanRef {
+  planId: string
+  revision: number
+  hash: string
+}
+
+/** L3 运行诊断：本机 Agent 基于 Run Trace 输出人话诊断（只读，不自动改配置）。 */
+export interface SuperRunDiagnoseResult {
+  ok: boolean
+  text?: string
+  error?: string
+  workspaceDir?: string
+}
+
+/** 统一验收包：把命令/产物/JSON/读回/git 证据汇总为一个结论（模型自评不算）。 */
+export type SuperEvaluationState = 'passed' | 'failed' | 'unknown' | 'skipped'
+export interface SuperEvaluationCheck {
+  id: string
+  kind: 'command' | 'git' | 'artifact' | 'schema' | 'readback' | 'human' | 'other'
+  label: string
+  state: SuperEvaluationState
+}
+export interface SuperEvaluationBundle {
+  state: SuperEvaluationState
+  checks: SuperEvaluationCheck[]
+  evidenceRefs: string[]
+  humanAccepted?: boolean
+}
+
+/** L3-B 统一 Run Trace：一轮运行的规则/计划/证据/裁决/事实合并视图。
+ *  事实（facts）只有规则粒度（上游事实不携带 runId）：界面必须标注 factsScope='rule'，
+ *  不能把它伪装成"这一轮专属事实"。 */
+export interface SuperRunTrace {
+  provider: string
+  runId: number
+  rule: string
+  state: string
+  agent: string | null
+  lane: string | null
+  finishedAt: number | null
+  plan?: SuperRunPlanRef
+  evidence?: SuperVerifyResult
+  /** 该规则相关的裁决（本提供方），时间正序 */
+  decisions: SuperDecisionRecord[]
+  /** 该规则相关的事实（本提供方），时间正序 */
+  facts: SuperFactPulse[]
+  /** 统一验收结论（无证据时缺省） */
+  evaluation?: SuperEvaluationBundle
+  factsScope: 'rule'
+  completeness: 'complete' | 'partial' | 'unknown'
+  notes: string[]
+}
+
+/** L4 反馈 Proposal：可审查的优化建议（只生成建议，不自动改规则/提示词/验证门）。 */
+export type SuperFeedbackSeverity = 'info' | 'warn' | 'danger'
+export type SuperFeedbackStatus = 'proposed' | 'accepted' | 'rejected' | 'expired'
+export interface SuperFeedbackProposal {
+  id: string
+  rule: string
+  kind: 'retry' | 'ask' | 'stale' | 'verify' | 'cost' | 'general'
+  title: string
+  detail: string
+  severity: SuperFeedbackSeverity
+  status: SuperFeedbackStatus
+  at: number
+  decidedAt?: number
 }
 
 // ===== WP-4 全局暂停（冻结）与预算熔断 =====
@@ -1154,6 +1272,8 @@ export interface SuperSystemWarning { id: string; tone: 'warn' | 'danger'; text:
 /** 无规则接住的事件（/v1/state 的 unrouted：events 表 routed=[] 的行）——岛端排错回路入口 */
 export interface SuperUnroutedEvent {
   id: number
+  /** 产生该事件的 Provider（远程实例的事件不能拿到本机建规则） */
+  provider?: string
   source: string
   type: string
   subject?: string | null
@@ -1279,6 +1399,8 @@ export interface SuperNightQuiet {
 export interface SuperFactQuery {
   types?: string[]
   rule?: string
+  /** 限定提供方实例（多中台时 seq 各自独立；缺省=全部） */
+  provider?: string
   limit?: number
 }
 
@@ -1314,6 +1436,8 @@ export interface SuperDomainPack {
   version: 1
   verifyPresets: { id: string; label: string; commands: string[] }[]
   chainTemplates: { id: string; label: string; desc?: string; rule: AutoloopRuleDef; verify?: SuperVerifyConfig; source?: { id: string; def: AutoloopSourceDef } }[]
+  /** Domain Pack v2：自然语言任务种子（AI 编排输入的预填档；只预填，不锁定） */
+  planSeeds?: { id: string; label: string; requirement: string }[]
   emitters?: { id: string; label: string; language: 'matlab' | 'python' | 'powershell' | 'curl'; snippet: string }[]
   companions?: { id: string; label: string; expectedMinutes?: number; watchFiles?: string[] }[]
 }
@@ -1530,6 +1654,55 @@ export interface AiPlanHistoryResult {
   ok: boolean
   sessions?: AiPlanSession[]
   session?: AiPlanSession
+  error?: string
+}
+
+/** Agent Runtime Catalog：本机规划/诊断 Agent 可用性与版本（不探测模型，只探测 CLI）。 */
+export interface SuperAgentRuntime {
+  id: 'claude' | 'codex'
+  label: string
+  installed: boolean
+  version: string | null
+  error?: string
+  capabilities: { plan: boolean; diagnose: boolean }
+}
+
+/** 规划过程预览：工作区文件时间线 + plan.json 只读原文（不读其它文件内容）。
+ *  用于规划态的"实时工作台"——让用户看见 Agent 正在产出什么，而不是只看进度条。 */
+export interface AiPlanPreviewFile {
+  name: string
+  size: number
+  mtime: number
+}
+export interface AiPlanPreviewResult {
+  ok: boolean
+  workspaceDir?: string
+  files?: AiPlanPreviewFile[]
+  /** plan.json 原文（≤64KB 截断）；还没生成时为 undefined */
+  planText?: string
+  planJsonValid?: boolean
+  error?: string
+}
+
+/** Plan Store 记录结果：主进程分配 revision（候选每次生成记一版），hash 为内容指纹。 */
+export interface PlanRecordResult {
+  ok: boolean
+  planId?: string
+  revision?: number
+  hash?: string
+  error?: string
+}
+
+export interface PlanListResult {
+  ok: boolean
+  plans?: PlanSummary[]
+  error?: string
+}
+
+export interface PlanGetResult {
+  ok: boolean
+  plan?: OrchestrationPlan
+  hash?: string
   error?: string
 }
 
@@ -1889,7 +2062,7 @@ export interface IslandBridgeApi {
   superDraftSet: (draft: Record<string, unknown> | null) => Promise<{ ok: boolean; error?: string }>
   // ===== M3：裁决日志 / 信任阶梯 / 健康分 / 黑匣子 / 陪伴 / 能力矩阵 / 领域包 =====
   /** WP-5 裁决日志分页读（rule 缺省=全部规则） */
-  superDecisions: (rule: string | undefined, limit?: number) => Promise<{ ok: boolean; items?: SuperDecisionRecord[]; error?: string }>
+  superDecisions: (rule: string | undefined, limit?: number, provider?: string) => Promise<{ ok: boolean; items?: SuperDecisionRecord[]; error?: string }>
   /** WP-5 技能回写：写入 userData/super/memory/<rule>.md（context 资料文件，不是 skill 指令位） */
   superMemoryWrite: (rule: string, md: string) => Promise<{ ok: boolean; path?: string; error?: string }>
   /** §F.6 记忆导出/共享：读单条记忆 md（无文件返回空串；内容来自记忆文件，绝不涉及 decisions.jsonl） */
@@ -1925,6 +2098,35 @@ export interface IslandBridgeApi {
   ) => Promise<AiPlanHistoryResult>
   /** 规划进度（轻量）：只列规划工作区里的文件名（渲染层 1s 轮询推进阶段指示），绝不读文件内容；workspaceDir 缺省=主进程正在跑的那个规划工作区 */
   superAiPlanProgress: (workspaceDir?: string) => Promise<{ ok: boolean; files?: string[]; error?: string }>
+  /** 规划过程预览：文件时间线 + plan.json 只读原文（只读这一个产出文件；≤64KB；不影响 Agent） */
+  superAiPlanPreview: (workspaceDir?: string) => Promise<AiPlanPreviewResult>
+  /** Agent Runtime Catalog：本机 Claude Code / Codex 是否安装与版本（65s 缓存） */
+  superAgentRuntimes: (force?: boolean) => Promise<{ ok: boolean; runtimes?: SuperAgentRuntime[]; error?: string }>
+  /** 取消进行中的规划（杀整棵 Agent 进程树；工作区与已产出文件保留） */
+  superAiPlanCancel: () => Promise<{ ok: boolean; error?: string }>
+  // ===== Plan Store（循环平台 v2）：候选计划按 revision 持久化，主进程是 revision 权威 =====
+  /** 记录一版候选计划：主进程按 manifest 分配下一个 revision，写 revisions/<n>/plan.json 并读回核对 */
+  superPlanRecord: (plan: OrchestrationPlan) => Promise<PlanRecordResult>
+  /** 计划列表（最新更新在前） */
+  superPlanList: () => Promise<PlanListResult>
+  /** 取指定计划（revision 缺省=最新版） */
+  superPlanGet: (planId: string, revision?: number) => Promise<PlanGetResult>
+  /** 推进计划版本状态（候选 → 已保存/已部署/已放弃）；部署时记录规则名用于回滚审计 */
+  superPlanMark: (planId: string, revision: number, state: PlanRevisionState, meta?: { ruleNames?: string[] }) => Promise<{ ok: boolean; error?: string }>
+  /** 绑定规则 → 当前生效的计划版本（运行/历史条目据此显示"按哪版计划在跑"） */
+  superPlanBind: (planId: string, revision: number, hash: string, rule: string) => Promise<{ ok: boolean; error?: string }>
+  /** 全部规则 → 计划版本绑定（循环分区"计划库"总览用） */
+  superPlanBindings: () => Promise<{ ok: boolean; bindings?: { rule: string; planId: string; revision: number; hash: string; at: number }[]; error?: string }>
+  /** 统一 Run Trace：合并计划版本、验证证据、裁决与规则级事实（事实不携带 runId，scope 如实标注） */
+  superRunTrace: (provider: string, runId: number) => Promise<{ ok: boolean; trace?: SuperRunTrace; error?: string }>
+  /** 运行诊断：本机 Agent 读 Run Trace 证据并输出 diagnosis（只读建议，不自动改规则） */
+  superRunDiagnose: (provider: string, runId: number, agent?: 'claude' | 'codex') => Promise<SuperRunDiagnoseResult>
+  /** 规则级 AI 解读：本机 Agent 基于健康分/最近轮次/验证证据/裁决输出诊断（只读） */
+  superRuleDiagnose: (rule: string, agent?: 'claude' | 'codex') => Promise<SuperRunDiagnoseResult>
+  /** L4 反馈建议：list=已有提案（rule 缺省全部）；scan=按健康/验证/重试生成并合并新提案 */
+  superFeedbackList: (rule?: string) => Promise<{ ok: boolean; proposals?: SuperFeedbackProposal[]; error?: string }>
+  superFeedbackScan: (rule: string) => Promise<{ ok: boolean; proposals?: SuperFeedbackProposal[]; error?: string }>
+  superFeedbackDecide: (id: string, status: 'accepted' | 'rejected') => Promise<{ ok: boolean; error?: string }>
   // ===== WP-11 预设管理器：用户验证门预设（userData/super/user-presets.json，上限 100 条，list 按 updatedAt 倒序）=====
   superUserPresets: () => Promise<{ ok: boolean; presets?: UserVerifyPreset[] }>
   superUserPresetAdd: (label: string, commands: string[]) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>

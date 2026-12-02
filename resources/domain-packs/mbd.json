@@ -23,6 +23,18 @@
       "commands": ["& ./tests/Check-HilReport.ps1"]
     }
   ],
+  "planSeeds": [
+    {
+      "id": "mbd-nightly-reports",
+      "label": "夜间回归守夜",
+      "requirement": "每晚检查指定提交的两份 R2023b 回归报告，按提交号汇合；缺报告或版本不一致先提问；不要自动改模型。"
+    },
+    {
+      "id": "mbd-coverage-gate",
+      "label": "覆盖率门",
+      "requirement": "每次模型变更后跑 R2023b 覆盖率检查，低于阈值时给我证据并询问是否修复。"
+    }
+  ],
   "chainTemplates": [
     {
       "id": "mbd-regression-night",

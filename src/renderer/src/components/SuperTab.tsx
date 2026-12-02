@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check, Clock, Copy, ExternalLink, History, Hourglass, Link2, MoreHorizontal, Pause, Play, Plus, RefreshCw, Settings2, ShieldCheck, Snowflake, Square, Trash2, Zap } from 'lucide-react'
-import type { SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperHistoryItem, SuperRule, SuperRuleHealth, SuperRuleWeek, SuperSpendWindow, SuperFreeze, SuperTimer, SuperVerifyResult, SuperWhyLine, SuperWork } from '../../../shared/protocol'
+import type { SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperHistoryItem, SuperProviderCapabilities, SuperRule, SuperRuleHealth, SuperRuleWeek, SuperSpendWindow, SuperFreeze, SuperTimer, SuperVerifyResult, SuperWhyLine, SuperWork } from '../../../shared/protocol'
 import { island } from '../bridge'
 import { MAX_EXTRA_PROVIDERS, slugifyProviderId } from '../../../shared/super-provider-plan'
 import { nightQuietActive } from '../../../shared/super-night'
@@ -20,6 +20,10 @@ import { SuperPipeline } from './SuperPipeline'
 import { HealthBadge, SuperTrustPanel, TrustBadge } from './SuperTrustPanel'
 import { SuperCompanionPanel, SuperMemoryPanel } from './SuperRulePanels'
 import { SuperFactsLog } from './SuperFactsLog'
+import { SuperRunTraceToggle } from './SuperRunTrace'
+import { SuperFeedbackPanel } from './SuperFeedbackPanel'
+import { SuperPlansOverview } from './SuperPlansOverview'
+import { SuperRulePlanPanel } from './SuperRulePlanPanel'
 import { requiredToolGapText, requiredToolGaps } from '../logic/decisionQueue'
 import type { StudioNav } from './SuperConfigStudio'
 import type { ChainSeed } from '../logic/chainComposer'
@@ -29,7 +33,7 @@ type SuperSettingsExt = SuperAgentSettings & { autoPromote?: boolean }
 
 type SuperSeg = 'decide' | 'work' | 'rules' | 'recent'
 /** 规则行内可展开的岛侧面板（WP-5/6/13） */
-type RulePanelKind = 'companion' | 'memory' | 'trust'
+type RulePanelKind = 'companion' | 'memory' | 'trust' | 'feedback' | 'plan'
 /** 近况区子分段（WP-8 黑匣子走「日志」） */
 type RecentSub = 'rounds' | 'timers' | 'log'
 
@@ -39,6 +43,8 @@ interface SuperTabProps {
   onCfgChange: (cfg: SuperAgentSettings) => void
   /** 打开可视化编排工作台（读写 rules.json）；可指定落在哪个分组 */
   onOpenStudio: (nav?: StudioNav, seed?: ChainSeed) => void
+  /** 诊断 → 修订：带着诊断建议进入该规则的 AI 修订态 */
+  onAiRevise?: (rule: string, problem: string) => void
   /** WP-17：队列条「查看」跳转进来时聚焦的 ask 卡（短暂高亮） */
   focusCardId?: string | null
   onFocusCardDone?: () => void
@@ -82,7 +88,7 @@ const WORK_STATE_LABEL: Record<SuperWork['state'], string> = { queued: '排队',
 const OUTCOME_LABEL: Record<SuperHistoryItem['outcome'], string> = { done: '完成', nothing: '没事做', cancelled: '已取消' }
 const OUTCOME_TONE: Record<SuperHistoryItem['outcome'], string> = { done: 'ok', nothing: 'mid', cancelled: 'bad' }
 
-export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, onFocusCardDone, active }: SuperTabProps): React.JSX.Element {
+export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, focusCardId, onFocusCardDone, active }: SuperTabProps): React.JSX.Element {
   const [seg, setSeg] = useState<SuperSeg>('decide')
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [armed, setArmed] = useState<Record<string, boolean>>({})
@@ -178,9 +184,11 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
   const toggleWhy = (h: SuperHistoryItem): void => {
     const open = !whyOpen[h.id]
     setWhyOpen((w) => ({ ...w, [h.id]: open }))
-    if (open && whyCache[h.id] === undefined && provider) {
+    // 按历史行自己的提供方查 why：多实例时不能用第一个（本机）实例兜底，否则会查到错误中台
+    const target = snap?.providers.find((p) => p.id === h.provider)
+    if (open && whyCache[h.id] === undefined && target) {
       setWhyCache((c) => ({ ...c, [h.id]: null as unknown as SuperWhyLine[] })) // 占位：加载中
-      island.superWhy(provider.id, h.runId).then((r) => {
+      island.superWhy(target.id, h.runId).then((r) => {
         setWhyCache((c) => ({ ...c, [h.id]: r.ok ? (r.lines || []) : [] }))
       }).catch(() => setWhyCache((c) => ({ ...c, [h.id]: [] })))
     }
@@ -250,7 +258,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
       {/* 连接配置（未连上或点"配置"时展开；密钥随 save-state 落 DPAPI 加密的 config.json） */}
       {(cfgOpen || notSetUp) && (
         <>
-          <ConfigCard cfg={cfg} onChange={onCfgChange} detected={provider?.hubDetected} discoveredUrl={!cfg.url.trim() ? provider?.url : null} onDone={() => setCfgOpen(false)} onOpenStudio={() => onOpenStudio()} />
+          <ConfigCard cfg={cfg} onChange={onCfgChange} detected={provider?.hubDetected} discoveredUrl={!cfg.url.trim() ? provider?.url : null} caps={provider?.capabilities} onDone={() => setCfgOpen(false)} onOpenStudio={() => onOpenStudio()} />
           {/* WP-10 其他循环运行时：额外提供方（本机 autoloop 之外）的管理卡 */}
           <ProvidersCard providers={cfg.providers} statuses={snap?.providers || []} onChange={(list) => onCfgChange({ ...cfg, providers: list })} />
         </>
@@ -343,6 +351,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
                     onAutoPromoteChange={(v) => onCfgChange({ ...cfg, autoPromote: v } as SuperAgentSettings)}
                     openPanel={panel[key] || null}
                     onOpenPanel={(p) => setPanel((s) => ({ ...s, [key]: s[key] === p ? undefined : p }))}
+                    onAiRevise={onAiRevise}
                     onClosePanel={() => setPanel((s) => ({ ...s, [key]: undefined }))}
                     rules={snap.rules.map((x) => x.name)} />
                 )
@@ -365,6 +374,8 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
                   ))}
                 </div>
               )}
+              {/* L3：计划库总览（规则 → 当前计划版本绑定；审阅入口在 AI 编排计划库） */}
+              <SuperPlansOverview />
               {/* WP-7 本周回顾：岛侧 rule-days 周桶，每规则一行（折叠小块，8+展开） */}
               <WeeklyReview />
             </div>
@@ -382,6 +393,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
             extraHistory={extraHistory}
             historyMoreBusy={historyMoreBusy}
             historyMoreDone={historyMoreDone}
+            onAiRevise={onAiRevise}
             onHistoryMore={() => {
               // 多中台时各库 seq 独立：翻"当前最老一条"所属的中台；无历史则退回第一个
               const oldest = [...(snap?.history || []), ...extraHistory].sort((x, y) => (x.finishedAt ?? 0) - (y.finishedAt ?? 0))[0]
@@ -412,11 +424,11 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, focusCardId, on
 
 /* ---------------- 会话深链：http(s) 直接开；claude:// 等自定义协议只复制（不让卡片数据触发协议处理器） ---------------- */
 
-function LinkChip({ link, session }: { link: string | null; session?: string | null }): React.JSX.Element | null {
+function LinkChip({ link, session, label = '会话' }: { link: string | null; session?: string | null; label?: string }): React.JSX.Element | null {
   const [copied, setCopied] = useState(false)
   if (!link) return null
   if (/^https?:\/\//i.test(link)) {
-    return <Button sm variant="ghost" icon={ExternalLink} title={session ? `会话 ${session}` : link} onClick={() => island.openExternal(link)}>会话</Button>
+    return <Button sm variant="ghost" icon={ExternalLink} title={session ? `会话 ${session}` : link} onClick={() => island.openExternal(link)}>{label}</Button>
   }
   const scheme = `${link.split(':')[0]}://`
   return (
@@ -535,9 +547,11 @@ function ProblemsBar({ problems, onUnrouted }: { problems: SystemProblem[]; onUn
                 <div style={{ fontSize: 9.5, color: ink(1), fontWeight: 650 }}>{p.title}</div>
                 {p.detail && <div style={{ fontSize: 9, color: ink(3), lineHeight: 1.45, wordBreak: 'break-word' }}>{p.detail}</div>}
                 {p.unrouted?.slice(0, limit).map(event => (
-                  <div key={event.id} data-unrouted-event style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+                  <div key={`${event.provider || 'autoloop'}:${event.id}`} data-unrouted-event style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
                     <span style={{ ...text.mono(), color: ink(2) }}>{event.source} · {event.type}</span>
-                    <Button sm onClick={() => onUnrouted({ source: event.source, type: event.type })}>建规则接住它</Button>
+                    {event.provider && event.provider !== 'autoloop'
+                      ? <span style={{ ...text.faint(), fontSize: 8.5 }}>来自 {event.provider}；本机不能替它建规则</span>
+                      : <Button sm onClick={() => onUnrouted({ source: event.source, type: event.type })}>建规则接住它</Button>}
                   </div>
                 ))}
                 {!!p.unrouted && p.unrouted.length > limit && <Button sm variant="ghost" onClick={() => setLimit(limit + 8)}>再看 8 条事件</Button>}
@@ -569,9 +583,13 @@ function MoreRow({ total, shown, open, label, onToggle }: { total: number; shown
 }
 
 function ConnectionChip({ provider, enabled, onConfigure }: { provider: SuperAgentSnapshot['providers'][number] | null; enabled: boolean; onConfigure: () => void }): React.JSX.Element {
-  const connected = provider?.connected
-  const tone = connected ? accent() : provider?.hubDetected || enabled ? sem.warn : ink(4)
-  const label = connected ? '循环在线' : provider?.hubDetected || enabled ? '循环未连上' : '未接入'
+    const connected = provider?.connected
+    const stale = connected && provider?.stale === true
+    const gap = connected && provider?.gap === true
+    const tone = connected ? (stale || gap ? sem.warn : accent()) : provider?.hubDetected || enabled ? sem.warn : ink(4)
+    const label = connected
+      ? (stale ? '循环在线 · 数据延迟' : gap ? '循环在线 · 事实流缺口' : '循环在线')
+      : provider?.hubDetected || enabled ? '循环未连上' : '未接入'
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '3px 10px', borderRadius: R.pill, background: connected ? semBg(accent(), 0.14) : fill(2), flex: 'none' }}>
@@ -590,7 +608,7 @@ function ConnectionChip({ provider, enabled, onConfigure }: { provider: SuperAge
 
 /* ---------------- 连接配置卡 ---------------- */
 
-function ConfigCard({ cfg, onChange, detected, discoveredUrl, onDone, onOpenStudio }: { cfg: SuperAgentSettings; onChange: (c: SuperAgentSettings) => void; detected?: boolean; discoveredUrl?: string | null; onDone: () => void; onOpenStudio: () => void }): React.JSX.Element {
+function ConfigCard({ cfg, onChange, detected, discoveredUrl, caps, onDone, onOpenStudio }: { cfg: SuperAgentSettings; onChange: (c: SuperAgentSettings) => void; detected?: boolean; discoveredUrl?: string | null; caps?: SuperProviderCapabilities; onDone: () => void; onOpenStudio: () => void }): React.JSX.Element {
   return (
     <div style={{ ...surface.card(), padding: SP.md, display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -606,6 +624,19 @@ function ConfigCard({ cfg, onChange, detected, discoveredUrl, onDone, onOpenStud
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 9.5, color: accentText(0.85) }}>
           <span style={{ width: 4, height: 4, borderRadius: 999, background: accent(), flex: 'none' }} />
           自动发现：<span style={text.mono(9.5)}>{discoveredUrl}</span>
+        </div>
+      )}
+      {caps && (
+        <div style={{ ...text.faint(), fontSize: 9, lineHeight: 1.55 }}>
+          执行器能力：{caps.answer ? '拍板' : '只读'}
+          {caps.ruleAction ? ' · 规则动作' : ''}
+          {caps.why ? ' · why' : ''}
+          {caps.verify ? ' · 本机验证' : ''}
+          {caps.freeze ? ' · 冻结' : ''}
+          {caps.budget ? ' · 预算' : ''}
+          <span style={{ color: caps.checkpoint ? ink(3) : sem.warn }}>{caps.checkpoint ? ' · 节点检查点' : ' · 无节点检查点'}</span>
+          <span style={{ color: caps.handoff ? ink(3) : sem.warn }}>{caps.handoff ? ' · 多 Agent 交接' : ' · 无多 Agent 交接'}</span>
+          <span style={{ color: ink(4) }}>（由执行器声明；不支持的能力不会出现在可保存计划里）</span>
         </div>
       )}
       <Input value={cfg.url} onChange={(v) => onChange({ ...cfg, url: v })} placeholder="中台地址（留空自动发现，如 http://127.0.0.1:37890）" icon={Link2} />
@@ -688,6 +719,18 @@ function ProvidersCard({ providers, statuses, onChange }: { providers: SuperAgen
             <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 11, fontWeight: 600, color: ink(1), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.label}</span>
               <span style={{ ...text.mono(9.5), color: ink(3), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.url} · {p.pollMs}s{p.key ? '' : ' · 未配密钥（只读）'}</span>
+              {st?.capabilities && (
+                <span style={{ ...text.faint(), fontSize: 8.5 }}>
+                  能力：{st.capabilities.answer ? '拍板' : '只读'}
+                  {st.capabilities.ruleAction ? ' · 规则动作' : ''}
+                  {st.capabilities.why ? ' · why' : ''}
+                  {st.capabilities.verify ? ' · 本机验证' : ''}
+                  {st.capabilities.freeze ? ' · 冻结' : ''}
+                  {st.capabilities.budget ? ' · 预算' : ''}
+                  {st.capabilities.checkpoint ? ' · 节点检查点' : ' · 无节点检查点'}
+                  {st.capabilities.handoff ? ' · 多 Agent 交接' : ' · 无多 Agent 交接'}
+                </span>
+              )}
             </div>
             <span style={{ fontSize: 9.5, fontWeight: 700, padding: '2px 8px', borderRadius: R.sm, flex: 'none', background: connected ? semBg(accent(), 0.14) : fill(2), color: connected ? accentText(0.9) : ink(3) }}>{connected ? '在线' : '未连上'}</span>
             {armed[p.id] ? (
@@ -887,7 +930,7 @@ function DecisionCard({ d, now, busy, freeText, onFreeText, onAnswer, onResolve,
                 {opt}{d.recommend === i ? ' ✓' : ''}
               </Button>
             ))}
-            {d.link && <Button sm variant="ghost" icon={ExternalLink} onClick={() => island.openExternal(d.link!)}>打开</Button>}
+            {d.link && <LinkChip link={d.link} label="打开" />}
           </div>
           {/* 自由回答：文本经 HTTP JSON 体回传，不拼命令行 */}
           <div style={{ display: 'flex', gap: 7 }}>
@@ -898,7 +941,7 @@ function DecisionCard({ d, now, busy, freeText, onFreeText, onAnswer, onResolve,
       ) : (
         <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
           <Button sm variant="ghost" icon={Check} disabled={busy || !canAct} onClick={onResolve}>已处理</Button>
-          {d.link && <Button sm variant="ghost" icon={ExternalLink} onClick={() => island.openExternal(d.link!)}>打开</Button>}
+          {d.link && <LinkChip link={d.link} label="打开" />}
           <span style={{ marginLeft: 'auto', ...text.faint(), fontSize: 9.5 }}>通知 · 无需决定</span>
         </div>
       )}
@@ -929,6 +972,12 @@ function WorkRow({ w, armed, busy, canAct, onToggleArm, onStop }: {
         <span style={{ width: 6, height: 6, borderRadius: 999, flex: 'none', background: claimed ? accent() : w.state === 'unknown' ? sem.warn : ink(4), boxShadow: claimed ? `0 0 5px ${accent()}` : undefined, animation: claimed ? 'ai-dotpulse 2.4s ease-in-out infinite' : undefined }} />
         <span style={{ fontSize: FS.small, fontWeight: 650, color: ink(1), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.rule}{w.lane ? ` · ${w.lane}` : ''}</span>
         {w.agent && <span style={{ ...text.mono(9.5), background: semBg(sem.focus, 0.12), color: sem.focus, padding: '1px 7px', borderRadius: R.sm, flex: 'none' }}>{w.agent}</span>}
+        {/* L3：这一轮按哪版计划在跑（保存时绑定；无数值时隐藏） */}
+        {w.plan && (
+          <span title={`计划 ${w.plan.planId} · rev ${w.plan.revision} · #${w.plan.hash}`} style={{ ...text.mono(9), color: ink(3), flex: 'none' }}>
+            计划 r{w.plan.revision}
+          </span>
+        )}
         {/* WP-18：这一轮与活跃前台会话同仓并行（知情标注） */}
         {w.foregroundBusy && (
           <span title="这一轮与活跃前台会话同仓并行（岛端感知标注）" style={{ fontSize: 9, fontWeight: 700, padding: '1px 7px', borderRadius: R.sm, background: semBg(sem.warn, 0.16), color: sem.warn, flex: 'none' }}>与前台并行</span>
@@ -987,7 +1036,7 @@ function RuleMenuItem({ label, onClick }: { label: string; onClick: () => void }
   )
 }
 
-function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, replayArmed, onToggleReplayArm, autoPromote, onAutoPromoteChange, openPanel, onOpenPanel, onClosePanel, rules }: {
+function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, replayArmed, onToggleReplayArm, autoPromote, onAutoPromoteChange, openPanel, onOpenPanel, onClosePanel, rules, onAiRevise }: {
   r: SuperRule
   armed: boolean
   busy: boolean
@@ -1007,6 +1056,8 @@ function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, repl
   openPanel: RulePanelKind | null
   onOpenPanel: (p: RulePanelKind) => void
   onClosePanel: () => void
+  /** 诊断 → 修订：带着诊断建议进入 AI 修订 */
+  onAiRevise?: (rule: string, problem: string) => void
 }): React.JSX.Element {
   const [menuOpen, setMenuOpen] = useState(false)
   return (
@@ -1031,6 +1082,29 @@ function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, repl
           </span>
         )}
         <span style={{ flex: 1 }} />
+        {/* L3/L4：当前绑定的计划版本 + 待审查优化建议（点开面板） */}
+        {r.plan && (
+          <button
+            type="button"
+            onClick={() => onOpenPanel('plan')}
+            title={`当前按计划 ${r.plan.planId} rev ${r.plan.revision} · #${r.plan.hash}（点开快览）`}
+            style={{
+              ...text.mono(8.5), color: ink(3), flex: 'none', padding: '0 6px', borderRadius: R.sm,
+              background: fill(1), border: 0, fontFamily: 'inherit', cursor: 'pointer'
+            }}
+          >计划 r{r.plan.revision}</button>
+        )}
+        {(r.feedbackProposed || 0) > 0 && (
+          <button
+            type="button"
+            onClick={() => onOpenPanel('feedback')}
+            title={`${r.feedbackProposed} 条待审查优化建议（只生成建议，不自动改规则）`}
+            style={{
+              border: 0, fontFamily: 'inherit', cursor: 'pointer', flex: 'none', fontSize: 8.5, fontWeight: 700,
+              padding: '0 6px', borderRadius: R.sm, background: semBg(sem.warn, 0.14), color: sem.warn
+            }}
+          >建议 {r.feedbackProposed}</button>
+        )}
         {/* M3 右侧徽章：信任档位（点击开面板）+ 健康分（title 明细） */}
         <TrustBadge level={r.trust} onOpen={() => onOpenPanel('trust')} />
         <HealthBadge health={r.health} />
@@ -1041,6 +1115,7 @@ function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, repl
             <div style={{ position: 'absolute', top: 26, right: 0, zIndex: 40, minWidth: 148, ...surface.overlay(), padding: 4, display: 'flex', flexDirection: 'column' }}>
               <RuleMenuItem label="陪伴设置…" onClick={() => { setMenuOpen(false); onOpenPanel('companion') }} />
               <RuleMenuItem label="提炼操作偏好…" onClick={() => { setMenuOpen(false); onOpenPanel('memory') }} />
+              <RuleMenuItem label="优化建议…" onClick={() => { setMenuOpen(false); onOpenPanel('feedback') }} />
             </div>
           )}
         </div>
@@ -1083,7 +1158,9 @@ function RuleRow({ r, armed, busy, canAct, onToggleArm, onAction, onReplay, repl
         />
       )}
       {openPanel === 'companion' && <SuperCompanionPanel rule={r.name} onClose={onClosePanel} />}
-      {openPanel === 'memory' && <SuperMemoryPanel rule={r.name} agent={r.agent} rules={rules} onClose={onClosePanel} />}
+      {openPanel === 'memory' && <SuperMemoryPanel rule={r.name} agent={r.agent} rules={rules} provider={r.provider} onClose={onClosePanel} />}
+      {openPanel === 'feedback' && <SuperFeedbackPanel rule={r.name} onRevise={onAiRevise} onClose={onClosePanel} />}
+      {openPanel === 'plan' && r.plan && <SuperRulePlanPanel rule={r.name} plan={r.plan} onClose={onClosePanel} />}
     </div>
   )
 }
@@ -1148,7 +1225,7 @@ function HealthSummary({ rules }: { rules: SuperRule[] }): React.JSX.Element | n
 
 /* ---------------- 近况：用量 + 复查 + 历史 ---------------- */
 
-function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory, historyMoreBusy, historyMoreDone, onHistoryMore }: {
+function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory, historyMoreBusy, historyMoreDone, onHistoryMore, onAiRevise }: {
   snap: SuperAgentSnapshot | null
   now: number
   whyOpen: Record<string, boolean>
@@ -1158,6 +1235,7 @@ function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory
   historyMoreBusy: boolean
   historyMoreDone: boolean
   onHistoryMore: () => void
+  onAiRevise?: (rule: string, problem: string) => void
 }): React.JSX.Element {
   const spend = snap?.spend || null
   const timers: SuperTimer[] = snap?.timers || []
@@ -1214,7 +1292,7 @@ function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory
             <span style={{ ...text.faint(), fontSize: 8.5 }}>恢复后在「规则」里补跑</span>
           </div>
           {snap!.skipped.slice(0, 5).map((s) => (
-            <div key={s.id} title={`${s.type}${s.subject ? ` · ${s.subject}` : ''}\n${s.summary || ''}`} style={{ display: 'flex', alignItems: 'baseline', gap: 7, padding: '1px 2px', minWidth: 0 }}>
+            <div key={`${s.provider || 'autoloop'}:${s.id}`} title={`${s.provider && s.provider !== 'autoloop' ? `${s.provider} · ` : ''}${s.type}${s.subject ? ` · ${s.subject}` : ''}\n${s.summary || ''}`} style={{ display: 'flex', alignItems: 'baseline', gap: 7, padding: '1px 2px', minWidth: 0 }}>
               <span style={{ ...text.mono(8.5), color: ink(4), flex: 'none' }}>{s.at ? fmtTime(s.at) : '—'}</span>
               <span style={{ ...text.mono(8.5), color: sem.focus, flex: 'none' }}>{s.type}</span>
               <span style={{ fontSize: 9, color: ink(2), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
@@ -1273,6 +1351,11 @@ function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory
                 <OutcomeChip outcome={h.outcome} />
                 <span style={{ fontSize: 10, fontWeight: 600, color: ink(1), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h.rule}</span>
                 {h.agent && <span style={{ ...text.mono(9), color: ink(3), flex: 'none' }}>{h.agent}</span>}
+                {h.plan && (
+                  <span title={`计划 ${h.plan.planId} · rev ${h.plan.revision} · #${h.plan.hash}`} style={{ ...text.mono(9), color: ink(3), flex: 'none' }}>
+                    计划 r{h.plan.revision}
+                  </span>
+                )}
                 <LinkChip link={h.link} session={h.session} />
                 <span style={{ marginLeft: 'auto', ...text.mono(9), color: ink(4), flex: 'none' }}>{fmtTime(h.finishedAt)}</span>
                 {(h.tokens !== null || h.costUsd !== null) && (
@@ -1281,6 +1364,8 @@ function RecentSection({ snap, now, whyOpen, whyCache, onToggleWhy, extraHistory
               </div>
               {/* WP-2 验证徽章 + 证据卡（点击展开：diff 摘要 + 命令结果 + 重叠标注） */}
               {h.evidence && <EvidenceBadge evidence={h.evidence} />}
+              {/* L3-B：统一运行追踪（规则/计划版本/证据/裁决/规则级事实） */}
+              <SuperRunTraceToggle provider={h.provider} runId={h.runId} onRevise={onAiRevise} />
               {/* M4：验证门证据里的需求 ID——灰字单行，只读标注（岛不写 Polarion，读回核验对账用） */}
               {!!h.evidence?.requirementIds?.length && (
                 <div style={{ fontSize: 9, color: ink(3), lineHeight: 1.45, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1498,6 +1583,31 @@ function EvidenceBadge({ evidence }: { evidence: SuperVerifyResult }): React.JSX
           ) : (
             <div style={{ fontSize: 9, color: ink(3) }}>{evidence.reason || '无 git 窗口'}</div>
           )}
+          {/* 产物检查结果 */}
+          {(evidence.artifacts || []).map((a, i) => (
+            <div key={`a${i}`} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9 }}>
+              <span style={{ fontWeight: 700, color: a.exists ? accentText(0.85) : sem.danger, flex: 'none' }}>{a.exists ? '✓' : '✗'}</span>
+              <span style={{ ...text.mono(8.5), color: ink(2), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.path}>{a.path}</span>
+              <span style={{ ...text.mono(8.5), color: ink(4), flex: 'none' }}>{a.exists ? `${a.size}B` : '缺失/为空'}</span>
+            </div>
+          ))}
+          {/* JSON 产物校验结果 */}
+          {(evidence.jsonArtifacts || []).map((j, i) => (
+            <div key={`j${i}`} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9 }}>
+              <span style={{ fontWeight: 700, color: j.valid ? accentText(0.85) : sem.danger, flex: 'none' }}>{j.valid ? '✓' : '✗'}</span>
+              <span style={{ ...text.mono(8.5), color: ink(2), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={j.path}>{j.path}</span>
+              <span style={{ ...text.faint(), fontSize: 8.5, flex: 'none' }}>{j.valid ? 'JSON 可解析' : (j.error || '解析失败')}</span>
+            </div>
+          ))}
+          {/* 外部读回结果 */}
+          {(evidence.readback || []).map((r, i) => (
+            <div key={`rb${i}`} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9 }}>
+              <span style={{ fontWeight: 700, color: r.found ? accentText(0.85) : sem.danger, flex: 'none' }}>{r.found ? '✓' : '✗'}</span>
+              <span style={{ ...text.mono(8.5), color: ink(2), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${r.command}\n期望包含：${r.expect}`}>{r.command}</span>
+              <span style={{ ...text.faint(), fontSize: 8.5, flex: 'none' }}>期望「{r.expect}」</span>
+              <span style={{ ...text.mono(8.5), color: ink(4), flex: 'none' }}>exit {r.exitCode}</span>
+            </div>
+          ))}
           {/* 命令结果 */}
           {(evidence.commands || []).map((c, i) => (
             <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9 }}>
