@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildFeishuAgentApprovalCard, buildFeishuTestCard, parseFeishuActionValue } from '../src/main/feishu/card.ts'
+import { buildFeishuAgentApprovalCard, buildFeishuRuleCard, buildFeishuTestCard, parseFeishuActionValue } from '../src/main/feishu/card.ts'
 import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, normalizeFeishuConfig } from '../src/main/feishu/config.ts'
 import { FeishuApprovalGateway, type FeishuApprovalSource, type FeishuCliPort } from '../src/main/feishu/gateway.ts'
 import type { FeishuApprovalConfig } from '../src/shared/protocol.ts'
@@ -37,9 +37,10 @@ const actionOf = (card: AnyCard, action: 'allow' | 'deny'): Record<string, unkno
 
 const run = async (): Promise<void> => {
   console.log('[1] 配置归一化与白名单')
-  const cfg0 = normalizeFeishuConfig({ pollSec: 1, answerers: ['ou_owner', 'bad', 'ou_owner', 'ou_second'], identity: 'user', recipientKind: 'chat', recipientId: 'oc_room' })
+  const cfg0 = normalizeFeishuConfig({ pollSec: 1, answerers: ['ou_owner', 'bad', 'ou_owner', 'ou_second'], identity: 'user', recipientKind: 'chat', recipientId: 'oc_room', enableRuleCards: true })
   ok(cfg0.pollSec === 2, 'pollSec 下限夹到 2s')
   ok(cfg0.answerers.join(',') === 'ou_owner,ou_second', 'answerers 去重并过滤非法 id')
+  ok(cfg0.enableRuleCards === true, '规则操作卡开关归一化')
   ok(!cfg0.enabled, '缺省不启用')
   ok(feishuConfigErrors({ ...DEFAULT_FEISHU_CONFIG, enabled: true }).length >= 2, '启用但无收件人/白名单 → 硬错误')
   const good: FeishuApprovalConfig = { ...DEFAULT_FEISHU_CONFIG, enabled: true, recipientId: 'ou_owner', answerers: ['ou_owner'] }
@@ -61,6 +62,14 @@ const run = async (): Promise<void> => {
   ok(parseFeishuActionValue({ ...allow, nonce: 'short' }) === null, '非法 nonce 拒绝')
   const planCard = buildFeishuAgentApprovalCard({ requestId: 'req-bbb-2', nonce: 'abcdef1234567890', tool: 'Claude Code', proj: 'x', isPlan: true, includeCommand: true, command: 'plan body' })
   ok((planCard.header as AnyCard).template === 'blue' && JSON.stringify(planCard).includes('批准计划'), '计划审阅卡使用批准计划/打回修改')
+  const ruleCard = buildFeishuRuleCard({ provider: 'autoloop', rule: '夜间报告', reason: '规则已暂停', paused: true, grade: 'D', nonce: 'abcdef1234567890' })
+  const ruleActions = buttonsOf(ruleCard).map((b) => (b.behaviors as { value: Record<string, unknown> }[])[0].value)
+  ok(ruleActions.length === 2 && ruleActions.every((v) => v.kind === 'rule-action'), '规则卡只有规则动作按钮')
+  ok(ruleActions.some((v) => v.action === 'resume') && ruleActions.some((v) => v.action === 'run'), '暂停规则卡提供恢复/立即运行')
+  const parsedRule = parseFeishuActionValue(ruleActions.find((v) => v.action === 'resume'))
+  ok(parsedRule?.kind === 'rule-action' && parsedRule.provider === 'autoloop' && parsedRule.rule === '夜间报告', '规则动作值可解析')
+  ok(parseFeishuActionValue({ ...parsedRule, provider: 'BAD PROVIDER' }) === null, '非法 provider 拒绝')
+  ok(parseFeishuActionValue({ ...parsedRule, rule: '' }) === null, '空规则名拒绝')
   const hidden = buildFeishuAgentApprovalCard({ requestId: 'req-ccc-3', nonce: 'abcdef1234567890', tool: 'Claude Code', proj: 'x', detail: '请求执行命令：SECRET_COMMAND https://secret.example/x', isPlan: false, includeCommand: false, command: 'SECRET_COMMAND' })
   ok(!JSON.stringify(hidden).includes('SECRET_COMMAND') && !JSON.stringify(hidden).includes('secret.example'), '关闭展示后命令与 detail 原文都不进卡片')
   ok((hidden.config as Record<string, unknown>).enable_forward === false, '审批卡禁止转发')
@@ -164,6 +173,41 @@ const run = async (): Promise<void> => {
   ok(await until(() => attempts >= 2), '退避到点后重试')
   ok(String(actionOf(retryCards[1], 'allow').nonce) === firstNonce, '重试复用同一 nonce（旧卡仍可点）')
   gwRetry.stop()
+
+  console.log('[5] 规则暂停卡：远程恢复')
+  const ruleSent: AnyCard[] = []
+  let ruleCalls: { provider: string; rule: string; action: string }[] = []
+  const ruleCli: FeishuCliPort = {
+    ...cli,
+    sendCard: async (_cfg, c) => { ruleSent.push(c as AnyCard); return { ok: true, messageId: `om_rule_${ruleSent.length}`, raw: '{}' } }
+  }
+  const gwRule = new FeishuApprovalGateway({
+    cli: ruleCli,
+    configPath: join(root, 'feishu', 'rule-config.json'),
+    statePath: join(root, 'feishu', 'rule-state.json'),
+    auditPath: join(root, 'feishu', 'rule-audit.jsonl'),
+    readApprovals: () => [],
+    decide: () => true,
+    readRuleAlerts: () => [{ provider: 'autoloop', rule: '夜间报告', reason: '规则已暂停', paused: true, grade: 'D' }],
+    ruleAction: async (provider, rule, action) => { ruleCalls.push({ provider, rule, action }); return { ok: true } },
+    now: () => 200_000
+  })
+  await gwRule.load()
+  await gwRule.setConfig({ ...good, enableRuleCards: true, updatedAt: 1 })
+  ok(await until(() => ruleSent.length === 1), '规则卡已发出', `sent=${ruleSent.length}`)
+  ok(gwRule.getStatus().trackedRules === 1, '规则卡计入跟踪数')
+  const ruleButtons = buttonsOf(ruleSent[0]).map((b) => (b.behaviors as { value: Record<string, unknown> }[])[0].value)
+  OK: {
+    const resumeValue = ruleButtons.find((v) => v.action === 'resume')
+    if (!resumeValue) { ok(false, '规则卡包含恢复按钮'); break OK }
+    ok(await gwRule.handleEvent({ event_id: 'rev-1', operator_id: 'ou_owner', action_value: JSON.stringify(resumeValue) }), '规则恢复动作成功')
+    ok(ruleCalls.length === 1 && ruleCalls[0].action === 'resume' && ruleCalls[0].rule === '夜间报告', '规则动作直达运行时')
+    ok(gwRule.getStatus().trackedRules === 0, '处理后的规则卡不再计入跟踪')
+    ok(!(await gwRule.handleEvent({ event_id: 'rev-1', operator_id: 'ou_owner', action_value: JSON.stringify(resumeValue) })), '规则动作重复事件不重复执行')
+    ok(ruleCalls.length === 1, '重复事件没有二次执行')
+    ok(!(await gwRule.handleEvent({ event_id: 'rev-2', operator_id: 'ou_intruder', action_value: JSON.stringify(resumeValue) })), '规则动作同样校验白名单')
+  }
+  gwRule.stop()
 
   if (failed) {
     console.error(`\n${failed} 项断言失败`)

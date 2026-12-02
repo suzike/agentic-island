@@ -14,7 +14,8 @@ export const DEFAULT_FEISHU_CONFIG: FeishuApprovalConfig = {
   recipientId: '',
   answerers: [],
   pollSec: 4,
-  includeCommand: true
+  includeCommand: true,
+  enableRuleCards: false
 }
 
 const isOpenId = (s: string): boolean => /^ou_[A-Za-z0-9_-]{4,80}$/.test(s)
@@ -38,6 +39,7 @@ export function normalizeFeishuConfig(raw: unknown): FeishuApprovalConfig {
     answerers,
     pollSec: Number.isFinite(poll) ? Math.min(FEISHU_POLL_MAX, Math.max(FEISHU_POLL_MIN, Math.round(poll))) : DEFAULT_FEISHU_CONFIG.pollSec,
     includeCommand: o.includeCommand !== false,
+    enableRuleCards: o.enableRuleCards === true,
     ...(typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? { updatedAt: o.updatedAt } : {})
   }
 }

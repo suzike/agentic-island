@@ -9,7 +9,7 @@ import { accentText, fill, FS, ink, R, sem, semBg, surface, text } from '../ui/t
 const emptyStatus = (): FeishuApprovalStatus => ({
   available: false, version: null, appId: null, userOpenId: null, botReady: false,
   running: false, consumeRunning: false, lastEventAt: null, lastPollAt: null,
-  tracked: 0, handled: 0, errors: [], config: { enabled: false, identity: 'bot', recipientKind: 'user', recipientId: '', answerers: [], pollSec: 4, includeCommand: true }, warning: null
+  tracked: 0, trackedRules: 0, handled: 0, errors: [], config: { enabled: false, identity: 'bot', recipientKind: 'user', recipientId: '', answerers: [], pollSec: 4, includeCommand: true, enableRuleCards: false }, warning: null
 })
 
 const fmtTime = (ts: number | null): string => ts ? new Date(ts).toLocaleTimeString() : '—'
@@ -134,8 +134,12 @@ export function FeishuRemoteApproval(): React.JSX.Element {
               value={String(d.pollSec) as '2' | '4' | '10' | '30'}
               onChange={(pollSec) => setDraft({ ...d, pollSec: Number(pollSec) })}
             />
+            <span style={{ ...text.overline(), color: ink(3), flex: 'none' }}>展示命令</span>
             <Switch on={d.includeCommand} onChange={(includeCommand) => setDraft({ ...d, includeCommand })} label="卡片展示完整命令/计划" />
             <span style={{ ...text.faint(), fontSize: 8.5 }}>群聊建议关闭</span>
+            <span style={{ ...text.overline(), color: ink(3), flex: 'none' }}>规则操作卡</span>
+            <Switch on={d.enableRuleCards === true} onChange={(enableRuleCards) => setDraft({ ...d, enableRuleCards })} label="规则暂停/健康 D 推操作卡" />
+            <span style={{ ...text.faint(), fontSize: 8.5 }}>暂停/健康 D 时推送</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Button sm variant="primary" disabled={busy !== null} onClick={() => void save()}>{busy === 'save' ? '保存中…' : '保存配置'}</Button>
@@ -147,7 +151,7 @@ export function FeishuRemoteApproval(): React.JSX.Element {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: `0.5px solid ${semBg(ink(4), 0.12)}`, paddingTop: 7 }}>
             <span style={{ ...text.overline(), color: ink(3) }}>通道状态</span>
             <span style={{ fontSize: 9, color: status.running ? sem.calm : ink(3) }}>{status.running ? '轮询中' : '未运行'}</span>
-            <span style={{ ...text.faint(), fontSize: 8.5 }}>事件流 {status.consumeRunning ? '在线' : '离线'} · 跟踪 {status.tracked} · 已处理 {status.handled}</span>
+            <span style={{ ...text.faint(), fontSize: 8.5 }}>事件流 {status.consumeRunning ? '在线' : '离线'} · 跟踪 {status.tracked} · 规则卡 {status.trackedRules} · 已处理 {status.handled}</span>
             <span style={{ ...text.faint(), fontSize: 8.5 }}>最近事件 {fmtTime(status.lastEventAt)}</span>
             {status.available && !status.botReady && <span style={{ fontSize: 8.5, color: sem.warn }}>bot 身份未就绪</span>}
             {status.warning && <span style={{ fontSize: 8.5, color: sem.warn }}>{status.warning}</span>}

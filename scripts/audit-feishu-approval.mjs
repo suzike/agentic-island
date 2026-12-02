@@ -129,6 +129,7 @@ try {
   const t2 = await evaluate(`(document.querySelector('#main-tab-panel')?.innerText || '')`)
   check(/dry-run 通过/.test(t2), '真实 lark-cli dry-run 通过（未发送消息）', (t2.match(/dry-run 通过[^\n]*/) || [''])[0])
   check(/未发送真实消息/.test(t2), '界面明确标注未发送真实消息')
+  check(await evaluate(`[...document.querySelectorAll('#main-tab-panel [role="switch"]')].some(x => (x.getAttribute('aria-label')||'').includes('规则暂停/健康 D'))`), '规则远程操作卡开关可见')
 
   // 配置 IPC + 启停：用当前账号启用（不发送卡，因为隔离实例没有挂起审批），再停用
   const lifecycle = await evaluate(`(async () => {

@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.8.0](https://img.shields.io/badge/release-v1.8.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.8.0)
+[![Release v1.8.1](https://img.shields.io/badge/release-v1.8.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.8.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/feishu-approval-v180.png" alt="Agentic-Island v1.8.0 · 设置中的飞书远程审批通道" width="880"/>
+<img src="screenshots/feishu-approval-v181.png" alt="Agentic-Island v1.8.1 · 设置中的飞书远程审批通道" width="880"/>
 
 </div>
 
@@ -35,16 +35,17 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.8.0 · 飞书远程审批
+## v1.8.1 · 飞书远程审批：Agent 审批 + 规则远控
 
-在飞书里批准 Agent 工具调用与 Plan 审阅：飞书只是第二入口，裁决仍回到岛内同一状态机。桌面仍是第一面。
+在飞书里批准 Agent 工具调用、Plan 审阅，或直接恢复/暂停/运行暂停的循环规则。飞书只是第二入口，裁决仍回到岛内同一状态机；桌面仍是第一面。
 
 - **远程审批卡**：岛内挂起的 Claude Code / Codex 工具审批与 Plan 审阅会推成飞书交互卡片；允许 / 拒绝按钮直接回传本机 Agent，Plan 打回会带上「请继续规划」。
-- **安全闸**：卡片动作必须同时匹配已发送请求、一次性 nonce、操作人 open_id 白名单与 event_id 去重；白名单为空时绝不发送可操作卡片；重复/过期动作只回执，不重复放行。
-- **认证与配置**：认证由本机 `lark-cli` 持有，岛不存 token；设置 → 飞书远程审批可配发送身份、私聊/群聊收件人、可操作人、轮询间隔与命令展示开关；「测试卡（dry-run）」只构造请求，不发送真实消息。
-- **审计**：飞书动作与拒绝原因写入 `userData/feishu/approval-audit.jsonl`，包含操作人、请求号、动作与结果，不记录命令正文。
-- **范围**：本轮覆盖 Agent 工具审批与 Plan 审阅；循环 Super-Agent 的待拍板卡继续走 agent-autoloop 既有飞书通道，规则暂停/恢复卡与飞书计划卡不在本轮（依赖上游通道）。
-- **验证**：106 个离线测试；类型检查、生产构建、对比度硬失败 0；`audit:feishu-approval` 用真实 `lark-cli 1.0.100` 读取身份并跑 dry-run，验证配置启停；同时回归循环平台 v2 的全部真实隔离审计。
+- **规则远控卡**：可选开启「规则暂停/健康 D 推操作卡」——规则暂停或健康度 D 时推送恢复 / 暂停 / 立即运行按钮，动作直达当前运行时，不再需要回到电脑前。
+- **安全闸**：卡片动作必须同时匹配已发送卡片、一次性 nonce、操作人 open_id 白名单与 event_id 去重；白名单为空时绝不发送可操作卡片；重复/过期动作只回执；配置变更使旧卡立即失效。
+- **认证与配置**：认证由本机 `lark-cli` 持有，岛不存 token；设置 → 飞书远程审批可配 bot 身份、私聊/群聊收件人、可操作人、轮询间隔、命令展示与规则操作卡；「测试卡（dry-run）」只构造请求，不发送真实消息。
+- **审计**：飞书动作与结果写入 `userData/feishu/approval-audit.jsonl`，包含操作人、请求号/规则、动作与结果，不记录命令正文。
+- **范围**：本轮覆盖 Agent 工具审批、Plan 审阅与规则远控；循环 Super-Agent 的待拍板卡继续走 agent-autoloop 既有飞书通道；飞书计划卡依赖上游通道。
+- **验证**：106 个离线测试；类型检查、生产构建、对比度硬失败 0；`audit:feishu-approval` 用真实 `lark-cli 1.0.100` 读取身份、跑 dry-run、验证配置启停；规则动作走本机假运行时单测与真实隔离审计。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -78,27 +79,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v180.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v180.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v181.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v181.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v180.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v180.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v181.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v181.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v180.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v180.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v181.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v181.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v180.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v180.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v181.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v181.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v180.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v181.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v180.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v181.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -118,7 +119,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 | **复盘** | 今日工作地图；待办、Agent 活动、git 改动与验收处置汇总（已验收/待核对、补验证次数、未验证项）；AI 日报/周报；工作节律、项目与专注洞察；番茄统计；成果保存到便签；成长记录 |
 | **仓库** | 本地 Git 仓库状态；分支、提交和改动概览；GitHub 热门、我的仓库、搜索、README 摘要与收藏；可选 Token |
 | **终端** | 基于 `@lydell/node-pty` 的真实 Windows ConPTY；多会话与重启恢复；PowerShell 5.1/7、CMD、WSL；项目工作区、启动任务、任务扫描和 Git 上下文；持久历史（按会话分组批量清理）、退出码与耗时；输出搜索/折叠；路径拖入/点击；危险命令确认；加密环境配置；AI 诊断、交接与下一步；隐私快照；工作区导入导出 |
-| **设置** | 运行状态；hooks 接入；7 套内置 OKLCH 主题与自定义主题设计器；宽度、底部倒角四档、字体、缩放、大小和全屏（铺满物理显示器）；通知音；多显示器（真实显示器列表 + 热插拔/DPI 自适应）；开机启动；CalDAV/ICS；**飞书远程审批（Agent/Plan 卡片、白名单、dry-run 测试、启停）**；按供应商隔离的模型/密钥配置与在线模型同步；自动化规则；勿扰；桌面挂件与迷你条；审批策略规则与审计流水；验收规则与门禁（补充验证命令、退出码/条数要求、受保护路径，全局与按项目）；自动更新检查与安装 |
+| **设置** | 运行状态；hooks 接入；7 套内置 OKLCH 主题与自定义主题设计器；宽度、底部倒角四档、字体、缩放、大小和全屏（铺满物理显示器）；通知音；多显示器（真实显示器列表 + 热插拔/DPI 自适应）；开机启动；CalDAV/ICS；**飞书远程审批（Agent/Plan 卡片、规则远控、白名单、dry-run 测试、启停）**；按供应商隔离的模型/密钥配置与在线模型同步；自动化规则；勿扰；桌面挂件与迷你条；审批策略规则与审计流水；验收规则与门禁（补充验证命令、退出码/条数要求、受保护路径，全局与按项目）；自动更新检查与安装 |
 
 ### 全局工具
 
@@ -201,7 +202,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.8.0.exe
+Agentic-Island-Setup-1.8.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

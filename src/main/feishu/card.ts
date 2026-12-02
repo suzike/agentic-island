@@ -18,13 +18,24 @@ export interface FeishuApprovalCardInput {
   createdAt?: number
 }
 
-export interface FeishuCardActionValue {
+export interface FeishuAgentAction {
   v: 1
   kind: 'agent-approval'
   action: 'allow' | 'deny'
   requestId: string
   nonce: string
 }
+
+export interface FeishuRuleAction {
+  v: 1
+  kind: 'rule-action'
+  action: 'pause' | 'resume' | 'run'
+  provider: string
+  rule: string
+  nonce: string
+}
+
+export type FeishuCardActionValue = FeishuAgentAction | FeishuRuleAction
 
 const MAX_COMMAND = 1800
 const truncate = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
@@ -48,11 +59,20 @@ export function parseFeishuActionValue(raw: unknown): FeishuCardActionValue | nu
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const o = value as Record<string, unknown>
-  if (o.v !== 1 || o.kind !== 'agent-approval') return null
-  if (o.action !== 'allow' && o.action !== 'deny') return null
-  if (typeof o.requestId !== 'string' || !/^req-[A-Za-z0-9_-]{3,80}$/.test(o.requestId)) return null
+  if (o.v !== 1) return null
   if (typeof o.nonce !== 'string' || !/^[a-z0-9]{8,40}$/.test(o.nonce)) return null
-  return { v: 1, kind: 'agent-approval', action: o.action, requestId: o.requestId, nonce: o.nonce }
+  if (o.kind === 'agent-approval') {
+    if (o.action !== 'allow' && o.action !== 'deny') return null
+    if (typeof o.requestId !== 'string' || !/^req-[A-Za-z0-9_-]{3,80}$/.test(o.requestId)) return null
+    return { v: 1, kind: 'agent-approval', action: o.action, requestId: o.requestId, nonce: o.nonce }
+  }
+  if (o.kind === 'rule-action') {
+    if (o.action !== 'pause' && o.action !== 'resume' && o.action !== 'run') return null
+    if (typeof o.provider !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,40}$/.test(o.provider)) return null
+    if (typeof o.rule !== 'string' || !o.rule.trim() || o.rule.length > 80 || /[\u0000-\u001f]/.test(o.rule)) return null
+    return { v: 1, kind: 'rule-action', action: o.action, provider: o.provider, rule: o.rule, nonce: o.nonce }
+  }
+  return null
 }
 
 const callbackButton = (label: string, type: string, value: FeishuCardActionValue): Record<string, unknown> => ({
@@ -103,6 +123,45 @@ export function buildFeishuAgentApprovalCard(input: FeishuApprovalCardInput): Re
         { tag: 'markdown', content: '<font color=\'grey\'>允许后将直接回传给本机 Agent；拒绝理由默认“飞书拒绝（未附理由）”。</font>', margin: '8px 0 0 0' },
         allow,
         deny
+      ]
+    }
+  }
+}
+
+/** 规则异常/暂停卡：远程恢复、暂停或立即运行；动作值带 provider/rule + 一次性 nonce。 */
+export function buildFeishuRuleCard(input: {
+  provider: string
+  rule: string
+  reason: string
+  paused: boolean
+  grade: 'A' | 'B' | 'C' | 'D' | null
+  nonce: string
+}): Record<string, unknown> {
+  const title = input.paused ? '规则已暂停，等你处理' : '规则健康度下降'
+  const body: string[] = [
+    `**规则**　${safeMd(input.rule)}`,
+    `**运行时**　${safeMd(input.provider)}`,
+    `**原因**　${safeMd(truncate(input.reason || '—', 300))}`,
+    `**健康**　${input.grade ?? '未评分'}`
+  ]
+  body.push(`<font color='grey'>操作需在飞书白名单内；暂停/恢复/运行都直达当前运行时，同一张卡只生效一次。</font>`)
+  const pause = callbackButton('暂停规则', 'default', { v: 1, kind: 'rule-action', action: 'pause', provider: input.provider, rule: input.rule, nonce: input.nonce })
+  const resume = callbackButton('恢复规则', 'primary_filled', { v: 1, kind: 'rule-action', action: 'resume', provider: input.provider, rule: input.rule, nonce: input.nonce })
+  const run = callbackButton('立即运行', input.paused ? 'default' : 'primary_filled', { v: 1, kind: 'rule-action', action: 'run', provider: input.provider, rule: input.rule, nonce: input.nonce })
+  return {
+    schema: FEISHU_CARD_SCHEMA,
+    config: { width_mode: 'default', enable_forward: false, summary: { content: `${title} · ${input.rule}` } },
+    header: {
+      title: { tag: 'plain_text', content: title },
+      subtitle: { tag: 'plain_text', content: `${input.provider} · ${input.rule}` },
+      template: input.paused ? 'orange' : 'red'
+    },
+    body: {
+      direction: 'vertical',
+      padding: '12px 12px 18px 12px',
+      elements: [
+        { tag: 'markdown', content: body.join('\n') },
+        ...(input.paused ? [resume, run] : [pause, run])
       ]
     }
   }

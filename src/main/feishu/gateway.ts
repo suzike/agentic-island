@@ -10,7 +10,7 @@ import { dirname } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult } from '../../shared/protocol'
 // @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
-import { buildFeishuAgentApprovalCard, buildFeishuTestCard, parseFeishuActionValue } from './card.ts'
+import { buildFeishuAgentApprovalCard, buildFeishuRuleCard, buildFeishuTestCard, parseFeishuActionValue, type FeishuRuleAction } from './card.ts'
 // @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
 import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, feishuConfigWarning, feishuOperatorAllowed, normalizeFeishuConfig } from './config.ts'
 import type { ChildHandle, FeishuWhoami } from './cli'
@@ -25,6 +25,14 @@ export interface FeishuApprovalSource {
   detail?: string
   isPlan: boolean
   createdAt?: number
+}
+
+export interface FeishuRuleAlert {
+  provider: string
+  rule: string
+  reason: string
+  paused: boolean
+  grade: 'A' | 'B' | 'C' | 'D' | null
 }
 
 export interface FeishuCliPort {
@@ -52,12 +60,23 @@ interface SentCard {
 
 interface PendingCard { nonce: string; at: number; gen: number }
 
+interface RuleCard {
+  nonce: string
+  at: number
+  gen: number
+  provider: string
+  rule: string
+  handledAt?: number
+  action?: 'pause' | 'resume' | 'run'
+}
+
 interface GatewayState {
   version: 1
   /** 每次保存配置递增；旧卡动作与旧 pending 都不再生效 */
   generation: number
   sent: Record<string, SentCard>
   pending: Record<string, PendingCard>
+  rules: Record<string, RuleCard>
   seen: Record<string, number>
   handled: number
 }
@@ -69,11 +88,15 @@ export interface FeishuApprovalGatewayOptions {
   auditPath: string
   readApprovals: () => FeishuApprovalSource[]
   decide: (requestId: string, decision: 'allow' | 'deny', reason?: string) => boolean
+  /** 规则异常/暂停卡：读当前需要关注的规则 */
+  readRuleAlerts?: () => FeishuRuleAlert[]
+  /** 规则动作（暂停/恢复/运行）：只走本机运行时 HTTP/既有通道 */
+  ruleAction?: (provider: string, rule: string, action: 'pause' | 'resume' | 'run') => Promise<{ ok: boolean; error?: string }>
   now?: () => number
   onStatus?: (s: FeishuApprovalStatus) => void
 }
 
-const EMPTY_STATE: GatewayState = { version: 1, generation: 1, sent: {}, pending: {}, seen: {}, handled: 0 }
+const EMPTY_STATE: GatewayState = { version: 1, generation: 1, sent: {}, pending: {}, rules: {}, seen: {}, handled: 0 }
 const MAX_SEEN = 1000
 const SEEN_TTL = 7 * 24 * 3_600_000
 const SENT_TTL = 24 * 3_600_000
@@ -99,11 +122,13 @@ export class FeishuApprovalGateway {
   private auditPath: string
   private readApprovals: () => FeishuApprovalSource[]
   private decideFn: (requestId: string, decision: 'allow' | 'deny', reason?: string) => boolean
+  private readRuleAlerts?: () => FeishuRuleAlert[]
+  private ruleActionFn?: (provider: string, rule: string, action: 'pause' | 'resume' | 'run') => Promise<{ ok: boolean; error?: string }>
   private now: () => number
   private onStatus?: (s: FeishuApprovalStatus) => void
 
   private config: FeishuApprovalConfig = { ...DEFAULT_FEISHU_CONFIG }
-  private state: GatewayState = { ...EMPTY_STATE, sent: {}, pending: {}, seen: {} }
+  private state: GatewayState = { ...EMPTY_STATE, sent: {}, pending: {}, rules: {}, seen: {} }
   private errors: string[] = []
   private version: string | null = null
   private whoami: FeishuWhoami | null = null
@@ -117,6 +142,7 @@ export class FeishuApprovalGateway {
   private lastProbeAt = 0
   private handled = 0
   private nextAttempt = new Map<string, number>()
+  private nextRuleAttempt = new Map<string, number>()
   private active = new Set<string>()
   private syncing = false
   private probing: Promise<void> | null = null
@@ -129,6 +155,8 @@ export class FeishuApprovalGateway {
     this.auditPath = opts.auditPath
     this.readApprovals = opts.readApprovals
     this.decideFn = opts.decide
+    this.readRuleAlerts = opts.readRuleAlerts
+    this.ruleActionFn = opts.ruleAction
     this.now = opts.now || Date.now
     this.onStatus = opts.onStatus
   }
@@ -141,6 +169,7 @@ export class FeishuApprovalGateway {
       generation: Number.isSafeInteger(s.generation) && s.generation > 0 ? s.generation : 1,
       sent: s.sent && typeof s.sent === 'object' ? { ...s.sent } : {},
       pending: s.pending && typeof s.pending === 'object' ? { ...s.pending } : {},
+      rules: s.rules && typeof s.rules === 'object' ? { ...s.rules } : {},
       seen: s.seen && typeof s.seen === 'object' ? { ...s.seen } : {},
       handled: Number.isFinite(s.handled) ? s.handled : 0
     }
@@ -168,6 +197,7 @@ export class FeishuApprovalGateway {
       lastEventAt: this.lastEventAt,
       lastPollAt: this.lastPollAt,
       tracked: Object.entries(this.state.sent).filter(([id, v]) => !v.handledAt && v.gen === this.state.generation && this.active.has(id)).length,
+      trackedRules: Object.values(this.state.rules).filter((v) => !v.handledAt && v.gen === this.state.generation).length,
       handled: this.handled,
       errors: this.errors.slice(-5),
       config: this.config,
@@ -322,6 +352,33 @@ export class FeishuApprovalGateway {
       this.nextAttempt.delete(a.requestId)
       await this.persistState()
     }
+    // 规则异常/暂停卡（可选）：一张规则一张活跃卡，动作走既有 ruleAction
+    if (cfg.enableRuleCards && this.readRuleAlerts) {
+      let alerts: FeishuRuleAlert[] = []
+      try { alerts = this.readRuleAlerts() } catch (e) { this.addError(`读取规则告警失败：${String((e as Error)?.message || e)}`) }
+      for (const [key, card] of Object.entries(this.state.rules)) {
+        if (!alerts.some((a) => `${a.provider}:${a.rule}` === key) && now - card.at > SENT_TTL) delete this.state.rules[key]
+      }
+      for (const a of alerts.slice(0, 5)) {
+        if (!this.running || this.state.generation !== gen) return
+        const key = `${a.provider}:${a.rule}`
+        const existing = this.state.rules[key]
+        if (existing && existing.gen === gen && !existing.handledAt) continue
+        if ((this.nextRuleAttempt.get(key) ?? 0) > now) continue
+        const nonce = randomBytes(8).toString('hex')
+        const card = buildFeishuRuleCard({ provider: a.provider, rule: a.rule, reason: a.reason, paused: a.paused, grade: a.grade, nonce })
+        const r = await this.cli.sendCard(cfg, card, { idempotencyKey: `island-rule-${a.provider}-${a.rule}-${gen}` })
+        if (!this.running || this.state.generation !== gen) return
+        if (!r.ok) {
+          this.addError(`发送规则卡失败：${r.error || '未知错误'}`)
+          this.nextRuleAttempt.set(key, now + 30_000)
+          continue
+        }
+        this.state.rules[key] = { nonce, at: now, gen, provider: a.provider, rule: a.rule }
+        this.nextRuleAttempt.delete(key)
+        await this.persistState()
+      }
+    }
     this.pushStatus()
   }
 
@@ -370,11 +427,12 @@ export class FeishuApprovalGateway {
     if (!action) { await this.audit({ eventId, ok: false, reason: '动作值不合法' }); this.pushStatus(); return false }
     const operator = String(e.operator_id || '')
     if (!feishuOperatorAllowed(operator, this.config)) {
-      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '操作人不在白名单' })
+      await this.audit({ eventId, ok: false, requestId: action.kind === 'agent-approval' ? action.requestId : undefined, action: action.action, operator, reason: '操作人不在白名单' })
       await this.receipt('这张卡的操作人不在白名单内，动作已忽略。')
       this.pushStatus()
       return false
     }
+    if (action.kind === 'rule-action') return this.handleRuleAction(eventId, action, operator, now)
     const sent = this.state.sent[action.requestId]
     if (!sent || sent.nonce !== action.nonce || sent.gen !== this.state.generation) {
       await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '请求不存在/已换卡/配置已变更' })
@@ -411,6 +469,51 @@ export class FeishuApprovalGateway {
     await this.persistState()
     await this.audit({ eventId, ok: true, requestId: action.requestId, action: action.action, operator })
     await this.receipt(action.action === 'allow' ? '已在飞书放行，本机 Agent 将继续。' : '已在飞书拒绝，本机 Agent 会收到拒绝理由。')
+    this.pushStatus()
+    return true
+  }
+
+  private async handleRuleAction(eventId: string, action: FeishuRuleAction, operator: string, now: number): Promise<boolean> {
+    const key = `${action.provider}:${action.rule}`
+    const card = this.state.rules[key]
+    if (!card || card.nonce !== action.nonce || card.gen !== this.state.generation) {
+      await this.audit({ eventId, ok: false, provider: action.provider, rule: action.rule, action: action.action, operator, reason: '规则卡不存在/已换卡/配置已变更' })
+      await this.receipt('这张规则卡已失效（规则卡不存在、已换卡或配置已变更）。')
+      this.pushStatus()
+      return false
+    }
+    if (card.handledAt) {
+      await this.audit({ eventId, ok: false, provider: action.provider, rule: action.rule, action: action.action, operator, reason: '重复动作' })
+      await this.receipt('这条规则操作已经在飞书处理过了。')
+      this.pushStatus()
+      return false
+    }
+    if (!this.ruleActionFn) {
+      await this.audit({ eventId, ok: false, provider: action.provider, rule: action.rule, action: action.action, operator, reason: '未接线规则动作' })
+      await this.receipt('规则远控未接线，请在桌面端处理。')
+      this.pushStatus()
+      return false
+    }
+    let r: { ok: boolean; error?: string }
+    try {
+      r = await this.ruleActionFn(action.provider, action.rule, action.action)
+    } catch (e) {
+      r = { ok: false, error: String((e as Error)?.message || e) }
+    }
+    if (!r.ok) {
+      this.addError(`规则远程操作失败：${r.error || '未知错误'}`)
+      await this.audit({ eventId, ok: false, provider: action.provider, rule: action.rule, action: action.action, operator, reason: r.error || '执行失败' })
+      await this.receipt(`规则操作失败：${r.error || '未知错误'}`)
+      this.pushStatus()
+      return false
+    }
+    card.handledAt = now
+    card.action = action.action
+    this.handled += 1
+    this.state.handled = this.handled
+    await this.persistState()
+    await this.audit({ eventId, ok: true, provider: action.provider, rule: action.rule, action: action.action, operator })
+    await this.receipt(action.action === 'pause' ? '已在飞书暂停该规则。' : action.action === 'resume' ? '已在飞书恢复该规则。' : '已在飞书触发一次运行。')
     this.pushStatus()
     return true
   }
