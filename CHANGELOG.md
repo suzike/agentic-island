@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本。日期使用 Asia/Shanghai。
 
+## [1.9.1] - 2026-12-02
+
+稳定性补丁：防止偶发的非 Latin1 请求头让主进程抛出未捕获异常、弹出模态框并阻塞事件循环（整岛卡住）。
+
+- **请求头 ByteString 防御**：某些本机缓存、Cookie 或旧配置可能把 U+2018 等非 Latin1 字符带进出站请求头，Electron WebIDL 会抛 `TypeError: Cannot convert argument to a ByteString` 并弹「A JavaScript error occurred in the main process」。全局 `Headers` 原型覆盖不到 native `net.fetch`，因此在 `global fetch` 与 Electron `net.fetch` 的 `init.headers` 边界统一处理：非敏感头（如 `link`）丢弃该头；`authorization`/`cookie`/签名/校验类敏感头或控制字符返回明确的 `HeaderValueError`，请求不发出；ASCII 与非字符串值保持原样。
+- 发生丢弃/阻止时输出 header 名与请求 URL 的 origin+pathname（不记录值）。新增 `test-header-safety`，离线测试增至 **109**。
+- 其余行为与 1.9.0 一致（通用事件接入 / 本机入站口）。
+
 ## [1.9.0] - 2026-12-02
 
 循环编排的**通用事件接入**：任意来源的 JSON 在可视化编排里声明映射，外部脚本/CI 用来源密钥 POST 到本机入站口，映射成循环事件并触发规则。

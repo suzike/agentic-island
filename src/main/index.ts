@@ -76,6 +76,7 @@ import { DomainPackRegistry } from './super/domain-packs'
 import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
 import { WatchEngine, watchLine } from './super/watch'
 import { SourceFormatStore } from './super/source-format-store'
+import { installSafeGlobalFetch, installSafeNetFetch } from './net-header-safety'
 import { SuperIngressServer } from './super/ingress-server'
 import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
 import { assembleWorkspace, cancelPlannerAgent, readPlanResult, runDiagnoseAgent, runPlannerAgent, runRepair, superAiPlanBusy, validatePlannerCliPath, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
@@ -101,6 +102,8 @@ import { recordingWindowHandle } from '../shared/recording-source'
 
 // 允许 WebAudio 无需用户手势即可播放（提示音/试听）
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+// 请求头 ByteString 边界：外部/缓存数据里的非 Latin1 字符不能让主进程弹模态卡死。
+installSafeGlobalFetch()
 
 // ===== 冷启动计时标记（npm run audit:startup 解析这些行；普通运行只是几行诊断 stdout）=====
 // t=相对本模块加载（≈进程启动）；epoch 是同机墙钟，供审计脚本把子进程标记与 spawn 时刻对齐。
@@ -3989,6 +3992,8 @@ if (!superMcpMode && !allowAuditInstance && !app.requestSingleInstanceLock()) {
 }
 
 app.whenReady().then(async () => {
+  installSafeGlobalFetch()
+  void installSafeNetFetch()
   if (superMcpMode) {
     // 无头 MCP 模式早退：不建窗口/托盘/热键，也不起 bridge/codexTail/更新器/录屏库/剪贴板——
     // 协议进程副作用最小化（MCP 模式不需要 bridge，跳过可少一份端口/token/自愈写盘）；
