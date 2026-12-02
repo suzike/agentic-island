@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
-const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
+const electron = process.env.ELECTRON_BIN || join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const entry = join(root, 'out', 'main', 'index.js')
 if (!existsSync(entry)) {
   console.error('未找到构建产物 out/main/index.js——先跑 npm run build 再审计。')

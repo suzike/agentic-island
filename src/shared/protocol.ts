@@ -1706,6 +1706,55 @@ export interface PlanGetResult {
   error?: string
 }
 
+// ===== 飞书远程审批（P0）：Agent 工具审批 / Plan 审阅推到飞书，卡片动作回岛内裁决 =====
+/** 飞书审批通道配置：不含任何密钥；认证由本机 lark-cli 自身持有。 */
+export interface FeishuApprovalConfig {
+  enabled: boolean
+  /** 发卡身份：bot（默认，card.action.trigger 需要 bot） */
+  identity: 'bot' | 'user'
+  /** 收件人：用户 open_id（ou_）或群 chat_id（oc_） */
+  recipientKind: 'user' | 'chat'
+  recipientId: string
+  /** 允许操作卡片的飞书 open_id 白名单；空 = 不发送可操作卡（防任何人可批） */
+  answerers: string[]
+  /** 轮询待审批并补发卡片的间隔（秒） */
+  pollSec: number
+  /** 卡片正文是否展示完整命令/计划（默认 true；群聊建议关） */
+  includeCommand: boolean
+  /** 最近一次保存时间（主进程写入） */
+  updatedAt?: number
+}
+
+export interface FeishuApprovalStatus {
+  /** lark-cli 与本机配置是否可用 */
+  available: boolean
+  version: string | null
+  /** whoami 解析出的 appId / user openId / bot 状态；不可用时为空 */
+  appId: string | null
+  userOpenId: string | null
+  botReady: boolean
+  /** 审批通道是否在轮询/消费事件 */
+  running: boolean
+  consumeRunning: boolean
+  lastEventAt: number | null
+  lastPollAt: number | null
+  /** 当前跟踪的待审批卡片数 / 已处理动作数（本次进程） */
+  tracked: number
+  handled: number
+  errors: string[]
+  config: FeishuApprovalConfig
+  /** 配置/能力缺口的人话说明；无缺口为空 */
+  warning: string | null
+}
+
+export interface FeishuApprovalTestResult {
+  ok: boolean
+  dryRun: boolean
+  /** dry-run 时 CLI 返回的请求预览（不发送真实消息） */
+  detail?: string
+  error?: string
+}
+
 /** preload 通过 contextBridge 暴露给渲染进程的 API */
 export interface IslandBridgeApi {
   getRuntimeInfo: () => Promise<RuntimeInfo>
@@ -2132,6 +2181,12 @@ export interface IslandBridgeApi {
   superUserPresetAdd: (label: string, commands: string[]) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>
   superUserPresetRename: (id: string, label: string) => Promise<{ ok: boolean; preset?: UserVerifyPreset; error?: string }>
   superUserPresetRemove: (id: string) => Promise<{ ok: boolean; error?: string }>
+  // ===== 飞书远程审批（P0）：Agent 审批 / Plan 审阅推到飞书；写操作只经本机 lark-cli =====
+  feishuApprovalStatus: () => Promise<FeishuApprovalStatus>
+  feishuApprovalConfigGet: () => Promise<FeishuApprovalConfig>
+  feishuApprovalConfigSet: (cfg: FeishuApprovalConfig) => Promise<{ ok: boolean; config?: FeishuApprovalConfig; error?: string }>
+  /** 只生成 dry-run 预览，绝不发送真实消息 */
+  feishuApprovalTest: () => Promise<FeishuApprovalTestResult>
   /** 提示词资产层：全量加载/保存（独立 store userData/prompts.json，DPAPI 加密） */
   promptsLoad: () => Promise<PromptLibrary | null>
   promptsSave: (library: PromptLibrary) => void

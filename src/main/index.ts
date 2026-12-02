@@ -85,8 +85,11 @@ import { AgentRuntimeCatalog, type AgentRuntimeProbe } from './super/agent-runti
 import { proposeFeedback } from './super/feedback'
 import { FeedbackProposalStore } from './super/feedback-proposals'
 import { compilePlanToAutoloop, formatPlanDiagnostics, planHash } from '../shared/plan-compiler'
+import { FeishuCli } from './feishu/cli'
+import { FeishuApprovalGateway, type FeishuApprovalSource } from './feishu/gateway'
+import { DEFAULT_FEISHU_CONFIG } from './feishu/config'
 import { homedir } from 'os'
-import type { AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
 import type { OrchestrationPlan } from '../shared/super-orchestration'
 import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
 import { loopApprovalSilent } from '../shared/super-loop-approval'
@@ -373,6 +376,55 @@ const getPlanBindings = (): PlanBindingStore => {
     void planBindingsRef.load()
   }
   return planBindingsRef
+}
+// ===== 飞书远程审批（P0）：Agent 审批/Plan 审阅的第二入口；认证由 lark-cli 持有 =====
+let feishuGatewayRef: FeishuApprovalGateway | null = null
+let feishuReadyPromise: Promise<FeishuApprovalGateway> | null = null
+const getFeishuGateway = (): FeishuApprovalGateway => {
+  if (!feishuGatewayRef) {
+    const base = join(app.getPath('userData'), 'feishu')
+    feishuGatewayRef = new FeishuApprovalGateway({
+      cli: new FeishuCli(),
+      configPath: join(base, 'approval.json'),
+      statePath: join(base, 'approval-state.json'),
+      auditPath: join(base, 'approval-audit.jsonl'),
+      readApprovals: (): FeishuApprovalSource[] => store.snapshot().agents
+        .filter((a) => a.status === 'needs_approval' && !!a.requestId)
+        .map((a) => ({
+          requestId: a.requestId as string,
+          agentId: a.id,
+          tool: a.tool,
+          proj: a.proj,
+          cwd: a.cwd,
+          command: a.command,
+          detail: a.detail,
+          isPlan: !!a.isPlan,
+          createdAt: a.updatedAt
+        })),
+      decide: (requestId, decision, reason) => {
+        if (!store.hasPending(requestId)) return false
+        store.decide(requestId, decision, reason)
+        return true
+      }
+    })
+  }
+  return feishuGatewayRef
+}
+/** 懒加载配置/身份并启动轮询；重复调用共享同一个 Promise。 */
+const feishuReady = (): Promise<FeishuApprovalGateway> => {
+  feishuReadyPromise ??= (async () => {
+    const g = getFeishuGateway()
+    await g.load()
+    if (g.getConfig().enabled) {
+      await g.probe()
+      g.start()
+    }
+    return g
+  })().catch((err) => {
+    feishuReadyPromise = null
+    throw err
+  })
+  return feishuReadyPromise
 }
 // L4：反馈 Proposal（只生成建议，不自动改规则）
 let feedbackStoreRef: FeedbackProposalStore | null = null
@@ -2120,6 +2172,7 @@ function wireIpc(): void {
   })
   app.on('will-quit', () => {
     flushState(); stopClipboardWatch?.(); ptyKillAll(); killAllFollowups(); globalShortcut.unregisterAll()
+    feishuGatewayRef?.stop()
     for (const share of lanShares) void share.close()
     lanShares.clear()
     if (mjpegServer) { void mjpegServer.close(); mjpegServer = null }
@@ -3094,6 +3147,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   ipcMain.handle('super-rules-validate', (e, json: string) => !ipcOwnerOk(e) ? { ok: false, path: '', error: '仅主窗口可以校验规则' } : mayEditLocalRules() ? getRulesStore().validate(json) : remoteRulesDenied())
   ipcMain.handle('super-rules-create', (e): SuperRulesResult => !ipcOwnerOk(e) ? { ok: false, path: '', error: '仅主窗口可以创建规则' } : mayEditLocalRules() ? getRulesStore().createTemplate() : remoteRulesDenied())
   wireSuperGuardIpc()
+  wireFeishuApprovalIpc()
   ipcMain.handle('super-rules-save', async (e, superJson: string): Promise<SuperRulesResult> => {
     if (!ipcOwnerOk(e)) return { ok: false, path: '', error: '仅主窗口可以保存规则' }
     if (!mayEditLocalRules()) return remoteRulesDenied()
@@ -3717,6 +3771,36 @@ function wireSuperGuardIpc(): void {
   })
 }
 
+/** 飞书远程审批 IPC：认证由 lark-cli 持有；配置写入只接受主窗口主 frame。 */
+function wireFeishuApprovalIpc(): void {
+  const deniedStatus = (): FeishuApprovalStatus => ({
+    available: false, version: null, appId: null, userOpenId: null, botReady: false,
+    running: false, consumeRunning: false, lastEventAt: null, lastPollAt: null,
+    tracked: 0, handled: 0, errors: [], config: { ...DEFAULT_FEISHU_CONFIG }, warning: '仅主窗口可以读取飞书审批状态'
+  })
+  ipcMain.handle('feishu-approval-status', async (e): Promise<FeishuApprovalStatus> => {
+    if (!ipcOwnerOk(e)) return deniedStatus()
+    const g = await feishuReady()
+    await g.probe()
+    return g.getStatus()
+  })
+  ipcMain.handle('feishu-approval-config-get', async (e): Promise<FeishuApprovalConfig> => {
+    if (!ipcOwnerOk(e)) return { ...DEFAULT_FEISHU_CONFIG }
+    return (await feishuReady()).getConfig()
+  })
+  ipcMain.handle('feishu-approval-config-set', async (e, cfg: FeishuApprovalConfig): Promise<{ ok: boolean; config?: FeishuApprovalConfig; error?: string }> => {
+    if (!ipcOwnerOk(e)) return { ok: false, error: '仅主窗口可以修改飞书审批配置' }
+    try {
+      const g = await feishuReady()
+      return { ok: true, config: await g.setConfig(cfg) }
+    } catch (err) { return { ok: false, error: String(err instanceof Error ? err.message : err) } }
+  })
+  ipcMain.handle('feishu-approval-test', async (e): Promise<FeishuApprovalTestResult> => {
+    if (!ipcOwnerOk(e)) return { ok: false, dryRun: true, error: '仅主窗口可以生成测试卡' }
+    try { return await (await feishuReady()).test() } catch (err) { return { ok: false, dryRun: true, error: String(err instanceof Error ? err.message : err) } }
+  })
+}
+
 // ===== M5：拍板 MCP 服务（--super-mcp）接线 =====
 // 复用 GUI 路径的同一套提供方与配置通道（superStore + configureSuper），**不复制第二套轮询逻辑**：
 // 水合 loadState().superAgent → configureSuper（enabled/url/ownerKey/pollMs 即时启停既有轮询，
@@ -3933,6 +4017,7 @@ app.whenReady().then(async () => {
   void getMemoryCadence().load() // §F.6：计数控就绪前裁决不计数（ready 门，重启不丢段）
   if (!isolatedSuper) codexTail.start() // 隔离实例不跟随真实会话日志。
   demoSuper?.start() // profile 与发现文件已经隔离，此时才允许演示快照访问 demo 目录。
+  void feishuReady().catch((err) => console.error('[feishu] approval gateway init failed:', err))
   initUpdater((s) => safeSend('update-state', s)) // 自动更新：设置页可检查/安装
   setApprovalAuditSink((entry) => safeSend('approval-audit', entry)) // 审批策略审计流水推送
   kb.initKb(app.getPath('userData')) // 知识库索引存放于 userData/kb-index.json

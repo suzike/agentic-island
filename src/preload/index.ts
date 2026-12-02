@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AiPlanRequest, ApprovalAuditEntry, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, SuperBudget, SuperFreeze, SuperRuleIslandSettings, SuperTrustEntry, SuperVerifyConfig, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, UpdateState } from '../shared/protocol'
+import type { AiPlanRequest, ApprovalAuditEntry, FeishuApprovalConfig, FeishuApprovalStatus, PinnedShotPayload, ScreenshotSnipRegion, ScrollHudState, DecisionMessage, FollowupEvent, FollowupRequest, IslandSnapshot, IslandBridgeApi, LlmRequestConfig, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, ScreenshotCapture, ScreenshotTarget, SuperAgentSnapshot, SuperBudget, SuperFreeze, SuperRuleIslandSettings, SuperTrustEntry, SuperVerifyConfig, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, UpdateState } from '../shared/protocol'
 
 const api: IslandBridgeApi = {
   getRuntimeInfo: () => ipcRenderer.invoke('runtime-info'),
@@ -364,6 +364,10 @@ const api: IslandBridgeApi = {
   superUserPresetAdd: (label: string, commands: string[]) => ipcRenderer.invoke('super-user-preset-add', label, commands),
   superUserPresetRename: (id: string, label: string) => ipcRenderer.invoke('super-user-preset-rename', id, label),
   superUserPresetRemove: (id: string) => ipcRenderer.invoke('super-user-preset-remove', id),
+  feishuApprovalStatus: (): Promise<FeishuApprovalStatus> => ipcRenderer.invoke('feishu-approval-status'),
+  feishuApprovalConfigGet: (): Promise<FeishuApprovalConfig> => ipcRenderer.invoke('feishu-approval-config-get'),
+  feishuApprovalConfigSet: (cfg: FeishuApprovalConfig): Promise<{ ok: boolean; config?: FeishuApprovalConfig; error?: string }> => ipcRenderer.invoke('feishu-approval-config-set', cfg),
+  feishuApprovalTest: (): Promise<{ ok: boolean; dryRun: boolean; detail?: string; error?: string }> => ipcRenderer.invoke('feishu-approval-test'),
   onSuperSettings: (cb: (s: { verifyConfigs?: Record<string, SuperVerifyConfig>; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; budget?: SuperBudget; freeze?: SuperFreeze | null; tripped?: SuperBudget['tripped'] }) => void) => {
     const handler = (_e: unknown, s: { verifyConfigs?: Record<string, SuperVerifyConfig>; ruleSettings?: Record<string, SuperRuleIslandSettings>; trustEntries?: Record<string, SuperTrustEntry>; budget?: SuperBudget; freeze?: SuperFreeze | null; tripped?: SuperBudget['tripped'] }): void => cb(s)
     ipcRenderer.on('super-settings', handler)

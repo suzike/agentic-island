@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { ApprovalAuditEntry, ApprovalPolicy, DisplayInfo, RuntimeInfo, UpdateState } from '../../../shared/protocol'
 import type { VerificationRules } from '../../../shared/verification'
+import { FeishuRemoteApproval } from './FeishuRemoteApproval'
 import type { AcceptanceGate } from '../types'
 import type { BarConfig } from '../types'
 import { SOUNDS, SOUND_TYPES, type SoundMap } from '../logic/sounds'
@@ -913,6 +914,9 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
           </div>
         </div>
       </CollapsibleSection>
+
+      {/* 飞书远程审批：Agent 审批/Plan 审阅推到飞书；第二入口，桌面仍是第一面 */}
+      <FeishuRemoteApproval />
 
       {/* 常驻迷你条自定义 —— 可折叠；标题固定横排 */}
       <CollapsibleSection

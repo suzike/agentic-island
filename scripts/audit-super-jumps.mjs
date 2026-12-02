@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const root = process.cwd()
 const profile = mkdtempSync(join(tmpdir(), 'aiisland-jump-'))
 const port = 9393
-const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
+const electron = process.env.ELECTRON_BIN || join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const child = spawn(electron, [root, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], {

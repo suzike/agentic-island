@@ -215,6 +215,11 @@ export class AgentsStore extends EventEmitter {
     this.resolvePending(requestId, decision, reason)
   }
 
+  /** 该请求是否仍挂起（远程入口先确认，再决定是否触发本地裁决）。 */
+  hasPending(requestId: string): boolean {
+    return this.pending.has(requestId)
+  }
+
   /** 把队首下一条待审批顶上卡片；队列已空则清档并返回 false */
   private promoteNext(agentId: string): boolean {
     const queue = this.queues.get(agentId)

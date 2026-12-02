@@ -1,0 +1,452 @@
+// 飞书远程审批 · 网关：把岛内挂起的 Agent/Plan 审批推成飞书卡片，并消费 card.action.trigger。
+// 安全边界：
+// - 配置/状态/审计都在 userData/feishu 下；不存任何 token（认证由 lark-cli 持有）。
+// - 卡片动作必须同时匹配：已发送的 requestId + 一次性 nonce + 操作人 open_id 白名单 + event_id 去重。
+// - 本地裁决仍由 AgentsStore 权威执行；飞书只是第二入口，重复/过期动作只回执，不重复放行。
+// - CLI 缺失/认证失败/发送失败一律降级为状态错误，绝不阻塞或影响岛内审批。
+
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import type { FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult } from '../../shared/protocol'
+// @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
+import { buildFeishuAgentApprovalCard, buildFeishuTestCard, parseFeishuActionValue } from './card.ts'
+// @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
+import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, feishuConfigWarning, feishuOperatorAllowed, normalizeFeishuConfig } from './config.ts'
+import type { ChildHandle, FeishuWhoami } from './cli'
+
+export interface FeishuApprovalSource {
+  requestId: string
+  agentId: string
+  tool: string
+  proj: string
+  cwd?: string
+  command?: string
+  detail?: string
+  isPlan: boolean
+  createdAt?: number
+}
+
+export interface FeishuCliPort {
+  available: boolean
+  version(): Promise<string | null>
+  whoami(): Promise<FeishuWhoami | null>
+  authStatus?(): Promise<FeishuWhoami | null>
+  refresh?(): void
+  sendCard(cfg: FeishuApprovalConfig, card: Record<string, unknown>, opts?: { dryRun?: boolean; idempotencyKey?: string }): Promise<{ ok: boolean; messageId: string | null; raw: string; error?: string }>
+  sendText(cfg: FeishuApprovalConfig, text: string, opts?: { dryRun?: boolean; idempotencyKey?: string }): Promise<{ ok: boolean; messageId: string | null; raw: string; error?: string }>
+  consumeActions(onEvent: (event: unknown) => void, onDiag?: (line: string) => void): ChildHandle | null
+}
+
+interface SentCard {
+  nonce: string
+  messageId: string | null
+  at: number
+  agentId: string
+  tool: string
+  isPlan: boolean
+  /** 配置代次：收件人/白名单/展示开关变化后旧卡立即失效 */
+  gen: number
+  handledAt?: number
+}
+
+interface PendingCard { nonce: string; at: number; gen: number }
+
+interface GatewayState {
+  version: 1
+  /** 每次保存配置递增；旧卡动作与旧 pending 都不再生效 */
+  generation: number
+  sent: Record<string, SentCard>
+  pending: Record<string, PendingCard>
+  seen: Record<string, number>
+  handled: number
+}
+
+export interface FeishuApprovalGatewayOptions {
+  cli: FeishuCliPort
+  configPath: string
+  statePath: string
+  auditPath: string
+  readApprovals: () => FeishuApprovalSource[]
+  decide: (requestId: string, decision: 'allow' | 'deny', reason?: string) => boolean
+  now?: () => number
+  onStatus?: (s: FeishuApprovalStatus) => void
+}
+
+const EMPTY_STATE: GatewayState = { version: 1, generation: 1, sent: {}, pending: {}, seen: {}, handled: 0 }
+const MAX_SEEN = 1000
+const SEEN_TTL = 7 * 24 * 3_600_000
+const SENT_TTL = 24 * 3_600_000
+
+const writeAtomic = async (path: string, text: string): Promise<void> => {
+  await mkdir(dirname(path), { recursive: true })
+  const tmp = `${path}.${process.pid}-${randomBytes(3).toString('hex')}.tmp`
+  await writeFile(tmp, text, 'utf8')
+  await rename(tmp, path)
+}
+
+const readJson = async <T>(path: string, fallback: T): Promise<T> => {
+  try {
+    const raw = JSON.parse(await readFile(path, 'utf8')) as unknown
+    return raw && typeof raw === 'object' ? raw as T : fallback
+  } catch { return fallback }
+}
+
+export class FeishuApprovalGateway {
+  private cli: FeishuCliPort
+  private configPath: string
+  private statePath: string
+  private auditPath: string
+  private readApprovals: () => FeishuApprovalSource[]
+  private decideFn: (requestId: string, decision: 'allow' | 'deny', reason?: string) => boolean
+  private now: () => number
+  private onStatus?: (s: FeishuApprovalStatus) => void
+
+  private config: FeishuApprovalConfig = { ...DEFAULT_FEISHU_CONFIG }
+  private state: GatewayState = { ...EMPTY_STATE, sent: {}, pending: {}, seen: {} }
+  private errors: string[] = []
+  private version: string | null = null
+  private whoami: FeishuWhoami | null = null
+  private running = false
+  private pollTimer: NodeJS.Timeout | null = null
+  private restartTimer: NodeJS.Timeout | null = null
+  private consumeChild: ChildHandle | null = null
+  private consumeRestartMs = 3000
+  private lastPollAt: number | null = null
+  private lastEventAt: number | null = null
+  private lastProbeAt = 0
+  private handled = 0
+  private nextAttempt = new Map<string, number>()
+  private active = new Set<string>()
+  private syncing = false
+  private probing: Promise<void> | null = null
+  private stateWrite: Promise<void> = Promise.resolve()
+
+  constructor(opts: FeishuApprovalGatewayOptions) {
+    this.cli = opts.cli
+    this.configPath = opts.configPath
+    this.statePath = opts.statePath
+    this.auditPath = opts.auditPath
+    this.readApprovals = opts.readApprovals
+    this.decideFn = opts.decide
+    this.now = opts.now || Date.now
+    this.onStatus = opts.onStatus
+  }
+
+  async load(): Promise<void> {
+    this.config = normalizeFeishuConfig(await readJson<unknown>(this.configPath, null))
+    const s = await readJson<GatewayState>(this.statePath, EMPTY_STATE)
+    this.state = {
+      version: 1,
+      generation: Number.isSafeInteger(s.generation) && s.generation > 0 ? s.generation : 1,
+      sent: s.sent && typeof s.sent === 'object' ? { ...s.sent } : {},
+      pending: s.pending && typeof s.pending === 'object' ? { ...s.pending } : {},
+      seen: s.seen && typeof s.seen === 'object' ? { ...s.seen } : {},
+      handled: Number.isFinite(s.handled) ? s.handled : 0
+    }
+    this.handled = this.state.handled
+  }
+
+  private status(): FeishuApprovalStatus {
+    const errors = feishuConfigErrors(this.config)
+    const warning = !this.cli.available
+      ? '未找到 lark-cli（npm i -g @larksuite/cli）'
+      : !this.whoami
+        ? '尚未读取到飞书身份（检查 lark-cli auth status）'
+        : !this.whoami.botReady
+          ? 'lark-cli bot 身份未就绪（卡片动作需要 bot）'
+          : feishuConfigWarning(this.config)
+          ?? (errors.length ? errors[0] : null)
+    return {
+      available: this.cli.available,
+      version: this.version,
+      appId: this.whoami?.appId ?? null,
+      userOpenId: this.whoami?.userOpenId ?? null,
+      botReady: this.whoami?.botReady === true,
+      running: this.running,
+      consumeRunning: !!this.consumeChild,
+      lastEventAt: this.lastEventAt,
+      lastPollAt: this.lastPollAt,
+      tracked: Object.entries(this.state.sent).filter(([id, v]) => !v.handledAt && v.gen === this.state.generation && this.active.has(id)).length,
+      handled: this.handled,
+      errors: this.errors.slice(-5),
+      config: this.config,
+      warning
+    }
+  }
+
+  private pushStatus(): void { this.onStatus?.(this.status()) }
+
+  private addError(msg: string): void {
+    const text = String(msg || '').slice(0, 400)
+    this.errors = [...this.errors.filter((x) => x !== text), text].slice(-5)
+  }
+
+  async probe(force = false): Promise<void> {
+    if (this.probing) return this.probing
+    this.probing = this.probeInner(force).finally(() => { this.probing = null })
+    return this.probing
+  }
+
+  private async probeInner(force: boolean): Promise<void> {
+    if (!this.cli.available) this.cli.refresh?.()
+    if (!this.cli.available) { this.pushStatus(); return }
+    if (!force && this.version && this.now() - this.lastProbeAt < 60_000) { this.pushStatus(); return }
+    try {
+      this.version = await this.cli.version()
+      const who = await this.cli.whoami()
+      const auth = this.cli.authStatus ? await this.cli.authStatus() : null
+      this.whoami = who && auth
+        ? {
+            ...who,
+            appId: who.appId || auth.appId,
+            userOpenId: who.userOpenId || auth.userOpenId,
+            userName: who.userName || auth.userName,
+            botReady: auth.botReady
+          }
+        : who || auth
+      if (!this.whoami) this.addError('读取飞书身份失败（whoami）')
+    } catch (e) { this.addError(String((e as Error)?.message || e)) }
+    this.lastProbeAt = this.now()
+    // 用户可能在应用启动后才安装/登录 lark-cli：探测成功后自愈，不用重启应用
+    if (this.config.enabled && !this.running && this.whoami?.botReady && feishuConfigErrors(this.config).length === 0) this.start()
+    this.pushStatus()
+  }
+
+  async setConfig(raw: FeishuApprovalConfig): Promise<FeishuApprovalConfig> {
+    this.config = { ...normalizeFeishuConfig(raw), updatedAt: this.now() }
+    await writeAtomic(this.configPath, JSON.stringify(this.config, null, 2) + '\n')
+    if (this.running) this.stop()
+    // 收件人/白名单/展示开关可能已变：旧卡动作全部作废，未发出的 pending 换新 nonce 重发
+    this.state.generation = (this.state.generation || 1) + 1
+    this.state.pending = {}
+    await this.persistState()
+    if (this.config.enabled) {
+      await this.probe()
+      this.start()
+    } else this.pushStatus()
+    return this.config
+  }
+
+  getConfig(): FeishuApprovalConfig { return this.config }
+
+  start(): void {
+    if (this.running) return
+    const errors = feishuConfigErrors(this.config)
+    if (!this.config.enabled || !this.cli.available || !this.whoami?.botReady || errors.length) { this.pushStatus(); return }
+    this.running = true
+    this.armPoll()
+    this.startConsume()
+    void this.sync()
+    this.pushStatus()
+  }
+
+  stop(): void {
+    this.running = false
+    if (this.pollTimer) clearTimeout(this.pollTimer)
+    this.pollTimer = null
+    if (this.restartTimer) clearTimeout(this.restartTimer)
+    this.restartTimer = null
+    try { this.consumeChild?.kill() } catch { /* 已退出 */ }
+    this.consumeChild = null
+    this.pushStatus()
+  }
+
+  private armPoll(): void {
+    if (!this.running) return
+    if (this.pollTimer) clearTimeout(this.pollTimer)
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null
+      void this.sync().finally(() => this.armPoll())
+    }, Math.max(2, this.config.pollSec) * 1000)
+    this.pollTimer.unref?.()
+  }
+
+  /** 读当前挂起审批 → 给未发过的请求发卡；发送失败按请求退避重试。 */
+  async sync(): Promise<void> {
+    if (this.syncing) return
+    this.syncing = true
+    try { await this.syncInner() } finally { this.syncing = false }
+  }
+
+  private async syncInner(): Promise<void> {
+    if (!this.running) return
+    const cfg = { ...this.config }
+    const gen = this.state.generation
+    const errors = feishuConfigErrors(cfg)
+    if (!this.cli.available || !this.whoami?.botReady || errors.length) { this.pushStatus(); return }
+    let list: FeishuApprovalSource[] = []
+    try { list = this.readApprovals() } catch (e) { this.addError(`读取审批失败：${String((e as Error)?.message || e)}`); return }
+    this.lastPollAt = this.now()
+    this.active = new Set(list.map((a) => a.requestId))
+    const now = this.now()
+    // 清理已结束/过期的追踪记录（保留 24h 供迟到动作回执）
+    for (const [id, s] of Object.entries(this.state.sent)) {
+      if (!this.active.has(id) && now - s.at > SENT_TTL) delete this.state.sent[id]
+    }
+    for (const [id, p] of Object.entries(this.state.pending)) {
+      if (!this.active.has(id) && now - p.at > SENT_TTL) delete this.state.pending[id]
+    }
+    const todo = list
+      .filter((a) => {
+        const s = this.state.sent[a.requestId]
+        return (!s || s.gen !== gen) && (this.nextAttempt.get(a.requestId) ?? 0) <= now
+      })
+      .slice(0, 5)
+    for (const a of todo) {
+      if (!this.running || this.state.generation !== gen) return
+      // nonce 在发送前落盘：CLI 超时/输出解析失败时重试复用同一 nonce 与幂等键，旧卡仍可点
+      let pending = this.state.pending[a.requestId]
+      if (!pending || pending.gen !== gen) {
+        pending = { nonce: randomBytes(8).toString('hex'), at: now, gen }
+        this.state.pending[a.requestId] = pending
+        await this.persistState()
+      }
+      const card = buildFeishuAgentApprovalCard({
+        requestId: a.requestId, nonce: pending.nonce, tool: a.tool, proj: a.proj,
+        cwd: cfg.includeCommand ? a.cwd : undefined,
+        command: a.command,
+        // includeCommand=false 时连 detail 也不传：cc-forward 的 detail 常是命令/URL/搜索词原文
+        detail: cfg.includeCommand ? a.detail : undefined,
+        isPlan: a.isPlan, includeCommand: cfg.includeCommand, createdAt: a.createdAt
+      })
+      const r = await this.cli.sendCard(cfg, card, { idempotencyKey: `island-approval-${a.requestId}-${gen}` })
+      if (!this.running || this.state.generation !== gen) return
+      if (!r.ok) {
+        this.addError(`发送审批卡失败：${r.error || '未知错误'}`)
+        this.nextAttempt.set(a.requestId, now + 30_000)
+        continue
+      }
+      this.state.sent[a.requestId] = { nonce: pending.nonce, messageId: r.messageId, at: now, agentId: a.agentId, tool: a.tool, isPlan: a.isPlan, gen }
+      delete this.state.pending[a.requestId]
+      this.nextAttempt.delete(a.requestId)
+      await this.persistState()
+    }
+    this.pushStatus()
+  }
+
+  private startConsume(): void {
+    if (!this.running || this.consumeChild) return
+    const startedAt = this.now()
+    let settled = false
+    const child = this.cli.consumeActions((event) => { void this.handleEvent(event) }, (line) => {
+      if (/error|failed|denied|invalid|expired/i.test(line)) this.addError(`事件流：${line}`)
+    })
+    if (!child) return
+    this.consumeChild = child
+    const settle = (): void => {
+      if (settled) return
+      settled = true
+      if (this.consumeChild === child) this.consumeChild = null
+      if (!this.running) return
+      // 跑稳过一段时间的退出才算“重新开始”；秒退（认证/订阅失败）按指数退避
+      if (this.now() - startedAt >= 10_000) this.consumeRestartMs = 3000
+      const delay = Math.min(60_000, this.consumeRestartMs)
+      this.consumeRestartMs = Math.min(60_000, this.consumeRestartMs * 2)
+      this.restartTimer = setTimeout(() => { this.restartTimer = null; this.startConsume(); this.pushStatus() }, delay)
+      this.restartTimer.unref?.()
+      this.pushStatus()
+    }
+    child.on('exit', settle)
+    child.on('close', settle)
+    child.on('error', (e) => { this.addError(`事件流异常：${String(e?.message || e)}`); settle() })
+    this.consumeRestartMs = 3000
+    this.pushStatus()
+  }
+
+  /** 处理一条 card.action.trigger。返回是否执行了本地裁决（测试/审计可直接调用）。 */
+  async handleEvent(raw: unknown): Promise<boolean> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const e = raw as Record<string, unknown>
+    const eventId = String(e.event_id || e.eventId || `${String(e.message_id || '')}:${String(e.action_value || '')}`)
+    const now = this.now()
+    this.lastEventAt = now
+    this.pruneSeen(now)
+    if (this.state.seen[eventId]) { this.pushStatus(); return false }
+    this.state.seen[eventId] = now
+    await this.persistState()
+
+    const action = parseFeishuActionValue(e.action_value)
+    if (!action) { await this.audit({ eventId, ok: false, reason: '动作值不合法' }); this.pushStatus(); return false }
+    const operator = String(e.operator_id || '')
+    if (!feishuOperatorAllowed(operator, this.config)) {
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '操作人不在白名单' })
+      await this.receipt('这张卡的操作人不在白名单内，动作已忽略。')
+      this.pushStatus()
+      return false
+    }
+    const sent = this.state.sent[action.requestId]
+    if (!sent || sent.nonce !== action.nonce || sent.gen !== this.state.generation) {
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '请求不存在/已换卡/配置已变更' })
+      await this.receipt('这张审批已失效（请求不存在、已换卡或审批配置已变更）。')
+      this.pushStatus()
+      return false
+    }
+    if (sent.handledAt) {
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '重复动作' })
+      await this.receipt('这条审批已经在飞书处理过了。')
+      this.pushStatus()
+      return false
+    }
+    const denyReason = sent.isPlan ? '请继续规划（飞书打回）' : '飞书拒绝（未附理由）'
+    let decided = false
+    try {
+      decided = this.decideFn(action.requestId, action.action, action.action === 'deny' ? denyReason : undefined)
+    } catch (e) {
+      this.addError(`本地裁决失败：${String((e as Error)?.message || e)}`)
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '本地裁决异常' })
+      await this.receipt('本地裁决失败，请在桌面端处理这条审批。')
+      this.pushStatus()
+      return false
+    }
+    if (!decided) {
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '本地已处理或超时' })
+      await this.receipt('这条审批已在桌面端处理或已超时，飞书动作未重复生效。')
+      this.pushStatus()
+      return false
+    }
+    sent.handledAt = now
+    this.handled += 1
+    this.state.handled = this.handled
+    await this.persistState()
+    await this.audit({ eventId, ok: true, requestId: action.requestId, action: action.action, operator })
+    await this.receipt(action.action === 'allow' ? '已在飞书放行，本机 Agent 将继续。' : '已在飞书拒绝，本机 Agent 会收到拒绝理由。')
+    this.pushStatus()
+    return true
+  }
+
+  private async receipt(text: string): Promise<void> {
+    try { await this.cli.sendText(this.config, text, { idempotencyKey: `island-receipt-${this.now()}` }) } catch { /* 回执失败不影响裁决 */ }
+  }
+
+  private async audit(entry: Record<string, unknown>): Promise<void> {
+    try {
+      await mkdir(dirname(this.auditPath), { recursive: true })
+      await appendFile(this.auditPath, JSON.stringify({ at: new Date(this.now()).toISOString(), ...entry }) + '\n', 'utf8')
+    } catch { /* 审计写失败不阻塞 */ }
+  }
+
+  private pruneSeen(now: number): void {
+    const entries = Object.entries(this.state.seen).filter(([, at]) => now - at <= SEEN_TTL)
+    entries.sort((a, b) => b[1] - a[1])
+    this.state.seen = Object.fromEntries(entries.slice(0, MAX_SEEN))
+  }
+
+  private persistState(): Promise<void> {
+    // 串行化：并发事件/发送各自 rename 会让旧快照覆盖新快照，重启后可能重发卡片或丢去重
+    this.stateWrite = this.stateWrite.then(async () => {
+      try { await writeAtomic(this.statePath, JSON.stringify(this.state, null, 2) + '\n') } catch (e) { this.addError(`状态落盘失败：${String((e as Error)?.message || e)}`) }
+    })
+    return this.stateWrite
+  }
+
+  /** 只做 dry-run 预览，绝不发送真实消息。 */
+  async test(): Promise<FeishuApprovalTestResult> {
+    if (!this.cli.available) return { ok: false, dryRun: true, error: '未找到 lark-cli（npm i -g @larksuite/cli）' }
+    const cfg = this.config.recipientId ? this.config : { ...this.config, recipientId: this.config.recipientKind === 'user' ? 'ou_test' : 'oc_test' }
+    const r = await this.cli.sendCard(cfg, buildFeishuTestCard(), { dryRun: true, idempotencyKey: 'island-feishu-test' })
+    return { ok: r.ok, dryRun: true, detail: r.ok ? r.raw : undefined, error: r.ok ? undefined : r.error }
+  }
+
+  getStatus(): FeishuApprovalStatus { return this.status() }
+}
