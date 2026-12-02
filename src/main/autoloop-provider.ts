@@ -20,8 +20,7 @@ import { dirname, join } from 'path'
 import { homedir } from 'os'
 import type { SuperActionResult, SuperAgentSettings, SuperComponent, SuperDecision, SuperElsewhere, SuperFactPulse, SuperHistoryItem, SuperPipeline, SuperProviderStatus, SuperRule, SuperSkippedEvent, SuperSpend, SuperTimer, SuperUnroutedEvent, SuperWhyLine, SuperWork } from '../shared/protocol'
 import type { SuperCardSettled, SuperProvider, SuperProviderData } from './super-agent'
-// raw-node 测试直载本文件：运行时相对导入必须带 .ts（tsconfig.node 未开 allowImportingTsExtensions）
-// @ts-expect-error 5097: allowImportingTsExtensions is off, but raw-node tests need the .ts suffix
+// raw-node 测试直载本文件：运行时相对导入必须带 .ts（tsconfig.node 已开 allowImportingTsExtensions）
 import { manifestOf, type SuperProviderManifest } from '../shared/super-provider-manifest.ts'
 
 // ---- 注入面（index.ts / 测试提供实现） ----

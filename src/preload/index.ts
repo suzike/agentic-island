@@ -342,6 +342,11 @@ const api: IslandBridgeApi = {
   superSourceKeyReveal: (source, confirmed) => ipcRenderer.invoke('super-source-key-reveal', source, confirmed),
   superEmitPreview: (source, type, subject, draft) => ipcRenderer.invoke('super-emit-preview', source, type, subject, draft),
   superEmitTest: (source, type, subject, confirmed) => ipcRenderer.invoke('super-emit-test', source, type, subject, confirmed),
+  superSourceFormatGet: (source) => ipcRenderer.invoke('super-source-format-get', source),
+  superSourceFormatSet: (source, mapping) => ipcRenderer.invoke('super-source-format-set', source, mapping),
+  superSourceFormatsReconcile: (input) => ipcRenderer.invoke('super-source-formats-reconcile', input),
+  superIngressStatus: () => ipcRenderer.invoke('super-ingress-status'),
+  superIngressLog: (source) => ipcRenderer.invoke('super-ingress-log', source),
   superDraftGet: () => ipcRenderer.invoke('super-draft-get'),
   superDraftSet: (draft: Record<string, unknown> | null) => ipcRenderer.invoke('super-draft-set', draft),
   // M3：裁决日志 / 记忆 / 信任 / 健康 / 黑匣子 / 陪伴 / 能力矩阵 / 领域包

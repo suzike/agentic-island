@@ -13,7 +13,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ```bash
 npm run dev          # 开发运行（app ready 会自动安装全局 hooks；AIISLAND_SKIP_HOOKS=1 可跳过）
 npm run typecheck    # 两套 tsconfig（node=main/preload+shared, web=renderer+shared）
-npm test             # 顺序执行 106 个离线 test-*.ts（排除真实 Claude 登录探针）
+npm test             # 顺序执行 108 个离线 test-*.ts（排除真实 Claude 登录探针）
 npm run build        # electron-vite 三端构建
 npm run package      # NSIS 安装包（原生模块经 asarUnpack **/*.node）
 npm run verify:package # 隔离启动 unpacked、静默安装/启动/卸载 NSIS
@@ -49,6 +49,7 @@ npm run audit:feishu-approval # 隔离 Electron：真实 lark-cli 身份 + dry-r
 npm run audit:super-chain -- --both # 建链/断点续写/Profile/未路由入口（fresh+demo+narrow）
 npm run audit:super-plans   # 计划真实 IPC 入库→部署→绑定→计划库→计划图节点 Inspector
 npm run audit:super-routing # 编排工作台路由体检与事件试投（命中/无人接手）
+npm run audit:event-format  # 任意 JSON → 路径映射 → 本机入站口真实 HTTP（401/映射/迁移）
 npm run audit:startup   # 冷启动到窗口可见耗时与桥端口
 npm run audit:terminal # 隔离 Electron 验证输入、退出码、危险确认与恢复
 npm run audit:ask      # 隔离 Electron 验证回答方法、气泡分析与窄宽布局
@@ -93,7 +94,7 @@ Codex (CLI/桌面端) ────rollout 日志──► src/main/codex-tail.ts
 - **协议契约**：`src/shared/protocol.ts`（三端共用；`IslandBridgeApi` 是 preload 暴露的全部能力面）。
 - **Claude Code 接入**：全生命周期 hooks（SessionStart/UserPromptSubmit/PreToolUse/Stop/Notification/SessionEnd）。PreToolUse 对非只读工具**阻塞审批**（stdout 返回 permissionDecision）；deny 理由回传实现接力 steer；ExitPlanMode→计划审阅；Stop→"等待回复"+ transcript 尾部提取最后回复 + turnEnd 触发 git 小结。
 - **Codex 接入**：rollout 日志跟随为主（`~/.codex/sessions/**/rollout-*.jsonl`，只监控无审批，15min 空闲自动归档）；hooks 桌面端实测会触发（审批可用），CLI 不触发。**CLI/桌面端无法区分**（originator 恒为 codex-tui），统一标 "Codex"。
-- **循环分区（Super-Agent，v0.8 新增）**：监控"后台自主循环"（首个提供方 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，任意 CLI Agent 可被它调度）。主进程 `super-agent.ts`（provider 抽象+聚合 store）+ `autoloop-provider.ts`（实现）+ `autoloop-config.ts`（rules.json 读写：官方 check 校验、备份、原子替换）；HTTP 直连 `/v1/state`（本人密钥）→ 归一化 `SuperAgentSnapshot` → `super-snapshot` 推送（**250ms 合并节流**，防高频 SSE 引发渲染风暴）；**SSE 增量流 `/v1/stream?after=<seq>` 在线时变更秒级可见、轮询退为 12 倍间隔兜底**（after=0 全量重放有 2s 追赶窗口只推进水位不触发刷新）；无密钥时 `agent-autoloop status --json` 只读兜底；动作（拍板/停止/规则暂停·恢复·运行·补跑）**只走 HTTP**，绝不把用户文本拼进命令行。渲染层 `SuperPipeline.tsx` 是**两层真实可视化**：七阶段系统管道（计数来自 totals）+ 每规则一行拓扑（触发方式/Agent/名下并行轮次·待拍板·复查），动画由 SSE fact 的 type + changes 里的 rule/lane/source 驱动。`SuperConfigStudio.tsx` 是可视化编排工作台（四层自定义表单 + JSON 校对 + 校验保存）。编排工作台支持编号改名（自动同步全部引用）、规则克隆、模板创建、未保存二次确认；规则行显示今日 tally 统计；数字键 1-9 快捷拍板；系统问题横幅；历史按 nextBefore 分页。密钥引导：本机 `agent-autoloop key new owner island`。新 ask 卡与 PreToolUse 审批同权重置顶+响铃；完成轮次自动进复盘活动流水。`AIISLAND_DEMO_SUPER=1` 注册演示 provider（内置 fixture 走真实归一化路径，含演示事实流），docs:capture / 对比度审计 / 开发预览共用。设计蓝本与研究材料在 `.research/`（dsh-superagent 与 agent-autoloop 全套文档）。
+- **循环分区（Super-Agent，v0.8 新增）**：监控"后台自主循环"（首个提供方 [agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，任意 CLI Agent 可被它调度）。主进程 `super-agent.ts`（provider 抽象+聚合 store）+ `autoloop-provider.ts`（实现）+ `autoloop-config.ts`（rules.json 读写：官方 check 校验、备份、原子替换）；HTTP 直连 `/v1/state`（本人密钥）→ 归一化 `SuperAgentSnapshot` → `super-snapshot` 推送（**250ms 合并节流**，防高频 SSE 引发渲染风暴）；**SSE 增量流 `/v1/stream?after=<seq>` 在线时变更秒级可见、轮询退为 12 倍间隔兜底**（after=0 全量重放有 2s 追赶窗口只推进水位不触发刷新）；无密钥时 `agent-autoloop status --json` 只读兜底；动作（拍板/停止/规则暂停·恢复·运行·补跑）**只走 HTTP**，绝不把用户文本拼进命令行。渲染层 `SuperPipeline.tsx` 是**两层真实可视化**：七阶段系统管道（计数来自 totals）+ 每规则一行拓扑（触发方式/Agent/名下并行轮次·待拍板·复查），动画由 SSE fact 的 type + changes 里的 rule/lane/source 驱动。`SuperConfigStudio.tsx` 是可视化编排工作台（四层自定义表单 + JSON 校对 + 校验保存）。编排工作台支持编号改名（自动同步全部引用）、规则克隆、模板创建、未保存二次确认；规则行显示今日 tally 统计；数字键 1-9 快捷拍板；系统问题横幅；历史按 nextBefore 分页。密钥引导：本机 `agent-autoloop key new owner island`。**通用事件接入**：`shared/event-format.ts`（任意 JSON→type/subject/id 路径映射，只读、不 eval、拒绝原型键）+ `super/source-format-store.ts`（岛侧 sidecar，规则保存成功后对账改名/删除）+ `super/ingress-server.ts`（仅 127.0.0.1、默认随机端口、来源密钥鉴权，映射后转发 `/v1/events`，事件 id 透传去重）；映射绝不写 rules.json（上游 check 拒绝未知字段）。新 ask 卡与 PreToolUse 审批同权重置顶+响铃；完成轮次自动进复盘活动流水。`AIISLAND_DEMO_SUPER=1` 注册演示 provider（内置 fixture 走真实归一化路径，含演示事实流），docs:capture / 对比度审计 / 开发预览共用。设计蓝本与研究材料在 `.research/`（dsh-superagent 与 agent-autoloop 全套文档）。
 - **专业录屏**：`ScreenRecorderStudio.tsx` 负责采集、Canvas 合成与工作台；`logic/recording.ts` 是坐标/时钟/字幕纯逻辑；主进程 `recording-session-store.ts`、`recording-project-store.ts`、`recording-export.ts` 负责磁盘会话、工程和 FFmpeg。
 
 ## 关键工程约束（踩过的坑，勿重蹈）

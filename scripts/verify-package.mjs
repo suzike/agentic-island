@@ -107,7 +107,7 @@ async function verifyApp(exe, name, port) {
   await mkdir(profile, { recursive: true })
   const child = spawn(exe, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], {
     cwd: root,
-    env: { ...process.env, AIISLAND_SKIP_HOOKS: '1', AIISLAND_BRIDGE_FILE: bridgeFile },
+    env: { ...process.env, AIISLAND_SKIP_HOOKS: '1', AIISLAND_BRIDGE_FILE: bridgeFile, AIISLAND_SUPER_INGRESS_FILE: join(tempRoot, `${name}-super-ingress.json`) },
     stdio: 'ignore',
     windowsHide: true
   })

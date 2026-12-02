@@ -1,6 +1,7 @@
 // 主进程 / 预加载 / 渲染进程三端共用的数据契约。
 // 这是"hook 转发脚本 ↔ 本地桥 ↔ 岛面板"整条链路的类型基准。
 
+import type { EventFormatMapping } from './event-format'
 import type { OrchestrationPlan, PlanRevisionState, PlanSummary } from './super-orchestration'
 
 export type Backend = 'claude-code' | 'codex'
@@ -1294,6 +1295,29 @@ export interface SuperEmitRoute {
 }
 
 export interface SuperRouteRule { rule: string; to: string; cwd?: string }
+/** 通用事件入站：任意 JSON 载荷经岛侧映射成 type/subject，再用来源密钥转发中台。 */
+export interface SuperIngressStatus {
+  ok: boolean
+  running: boolean
+  /** 例 http://127.0.0.1:3377；来源地址为 base + /ingest/<来源编号> */
+  base?: string
+  port?: number
+  /** 本机脚本可读取端口/地址的发现文件 */
+  discoveryFile?: string
+  error?: string
+}
+export interface SuperIngressRecord {
+  at: string
+  source: string
+  ok: boolean
+  mode: 'mapped' | 'direct' | 'rejected'
+  type?: string
+  subject?: string
+  error?: string
+  lines?: string[]
+  simulated?: boolean
+}
+
 /** 只读状态/普通操作不携带明文。仅显式 superSourceKeyReveal 返回 key。 */
 export interface SuperSourceStatus {
   ok: boolean
@@ -2110,6 +2134,15 @@ export interface IslandBridgeApi {
   superEmitPreview: (source: string, type: string, subject?: string, draft?: AutoloopRules) => Promise<{ ok: boolean; route?: SuperEmitRoute; error?: string; simulated?: boolean }>
   /** 仅在用户确认后，向本机绑定地址 POST JSON；密钥不进 argv 或响应。 */
   superEmitTest: (source: string, type: string, subject?: string, confirmed?: boolean) => Promise<{ ok: boolean; lines?: string[]; error?: string; simulated?: boolean }>
+  /** 通用事件入站：读/写某来源的 JSON 路径映射（映射只存岛侧，不写上游 rules.json）。 */
+  superSourceFormatGet: (source: string) => Promise<{ ok: boolean; mapping?: EventFormatMapping; error?: string }>
+  superSourceFormatSet: (source: string, mapping: EventFormatMapping | null) => Promise<{ ok: boolean; error?: string }>
+  /** 规则保存成功后对账：按改名迁移映射，并清理已删除来源的映射。 */
+  superSourceFormatsReconcile: (input: { renames: { from: string; to: string }[]; sources: string[] }) => Promise<{ ok: boolean; error?: string; renamed?: { from: string; to: string }[]; moved?: { from: string; to: string }[] }>
+  /** 入站口状态（幂等启动）；来源地址为 base + /ingest/<来源编号>。 */
+  superIngressStatus: () => Promise<SuperIngressStatus>
+  /** 本次运行最近入站记录；不含原始载荷。 */
+  superIngressLog: (source?: string) => Promise<SuperIngressRecord[]>
   /** 链路向导草稿：读 / 写整文件（userData/super/drafts.json） */
   superDraftGet: () => Promise<SuperChainDraft>
   superDraftSet: (draft: Record<string, unknown> | null) => Promise<{ ok: boolean; error?: string }>

@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep 
 import { pathToFileURL } from 'url'
 import ffmpegStatic from 'ffmpeg-static'
 import { AgentsStore } from './agents-store'
-import { BridgeServer } from './bridge-server'
+import { BridgeServer, BRIDGE_DIR } from './bridge-server'
 import { CodexTail } from './codex-tail'
 import { CHROMIUM_CACHE_DIRS } from './chromium-cache-policy'
 import {
@@ -75,6 +75,8 @@ import { companionActive, RuleHealth } from './super/rule-health'
 import { DomainPackRegistry } from './super/domain-packs'
 import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
 import { WatchEngine, watchLine } from './super/watch'
+import { SourceFormatStore } from './super/source-format-store'
+import { SuperIngressServer } from './super/ingress-server'
 import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
 import { assembleWorkspace, cancelPlannerAgent, readPlanResult, runDiagnoseAgent, runPlannerAgent, runRepair, superAiPlanBusy, validatePlannerCliPath, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
 import { AiPlanHistoryStore } from './super/ai-plan-history'
@@ -90,6 +92,7 @@ import { FeishuApprovalGateway, type FeishuApprovalSource } from './feishu/gatew
 import { DEFAULT_FEISHU_CONFIG } from './feishu/config'
 import { homedir } from 'os'
 import type { AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { EventFormatMapping } from '../shared/event-format'
 import type { OrchestrationPlan } from '../shared/super-orchestration'
 import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
 import { loopApprovalSilent } from '../shared/super-loop-approval'
@@ -217,6 +220,10 @@ function configureSuper(s: Partial<SuperAgentSettings>): void {
     lastSuperRules = []; currentlyPausedSuper.clear(); invalidateSuperRulesMeta()
   }
   sourceConnection = { enabled, url }
+  // 通用入站口随本机中台启用而启动；无映射且未启用时保持零监听（首次打开来源卡会按需启动）。
+  if (enabled && !superMcpMode) {
+    void getSuperIngress().start().catch((err) => console.error('[super-ingress] start failed:', err))
+  }
   if (!isolatedSuper) autoloop.configure(cfg)
   // WP-10：providers 数组是**额外**实例（不替代单值字段驱动的本机 autoloop）；总开关同步门控
   if (!isolatedSuper) assembleSuperProviders(s.providers, enabled)
@@ -335,6 +342,29 @@ const superEmit = new SuperEmit({
   paused: () => isolatedSuper || (sourceConnection.enabled && lastSuperRules.length > 0 && (sourceConnection.url === '' || !!localEventsEndpoint(sourceConnection.url))) ? currentlyPausedSuper : undefined,
   vault: sourceVault, secrets: new SuperSecretsStore({ homeDir: autoloopHome, validSourceId: sourceContract.validSourceId }),
   mint: (id) => autoloopCli(['key', 'new', 'source', id]), request: (...args) => globalThis.fetch(...args)
+})
+// 通用事件入站：映射只存岛侧（上游 rules.json 不接受未知字段）；密钥校验复用来源密钥库。
+let sourceFormats: SourceFormatStore | null = null
+const getSourceFormats = (): SourceFormatStore => sourceFormats ??= new SourceFormatStore(
+  join(app.getPath('userData'), 'super', 'source-formats.json'), sourceContract.validSourceId
+)
+let superIngress: SuperIngressServer | null = null
+const ingressPort = (): number => {
+  const raw = Number(process.env.AIISLAND_SUPER_INGRESS_PORT)
+  return Number.isInteger(raw) && raw >= 0 && raw <= 65535 ? raw : 0
+}
+const ingressDiscoveryFile = (): string => {
+  const custom = process.env.AIISLAND_SUPER_INGRESS_FILE
+  if (custom && isAbsolute(custom)) return custom
+  return isolatedSuper ? join(app.getPath('userData'), 'super-ingress.json') : join(BRIDGE_DIR, 'super-ingress.json')
+}
+const getSuperIngress = (): SuperIngressServer => superIngress ??= new SuperIngressServer({
+  validSourceId: sourceContract.validSourceId,
+  mapping: (source) => getSourceFormats().get(source),
+  verify: (source, key) => superEmit.verifyIngress(source, key),
+  relay: (source, type, subject, eventId) => superEmit.ingest(source, type, subject, eventId),
+  discoveryFile: ingressDiscoveryFile(),
+  port: ingressPort()
 })
 // 草稿存储：userData/super/drafts.json——userData 路径在审计隔离 setPath 之后才确定，懒初始化
 let draftStore: SuperDraftStore | null = null
@@ -2189,6 +2219,7 @@ function wireIpc(): void {
   app.on('will-quit', () => {
     flushState(); stopClipboardWatch?.(); ptyKillAll(); killAllFollowups(); globalShortcut.unregisterAll()
     feishuGatewayRef?.stop()
+    superIngress?.stop()
     for (const share of lanShares) void share.close()
     lanShares.clear()
     if (mjpegServer) { void mjpegServer.close(); mjpegServer = null }
@@ -3274,6 +3305,30 @@ function wireSuperGuardIpc(): void {
   sourceIpc('super-source-key-reveal', superEmit.reveal.bind(superEmit))
   sourceIpc('super-emit-preview', superEmit.preview.bind(superEmit))
   sourceIpc('super-emit-test', superEmit.emitTest.bind(superEmit))
+  // 通用事件入站：路径映射保存在岛侧；入站口只在密钥校验通过后转发。
+  sourceIpc('super-source-format-get', (source: string) => {
+    try {
+      if (!sourceContract.validSourceId(source)) return { ok: false, error: '来源编号无效' }
+      const mapping = getSourceFormats().get(source)
+      return mapping ? { ok: true, mapping } : { ok: true }
+    } catch { return { ok: false, error: '无法读取入站映射' } }
+  })
+  sourceIpc('super-source-format-set', (source: string, mapping: EventFormatMapping | null) => {
+    try {
+      const result = getSourceFormats().set(source, mapping ?? null)
+      if (result.ok && mapping !== null) void getSuperIngress().start()
+      return result
+    } catch { return { ok: false, error: '保存入站映射失败' } }
+  })
+  sourceIpc('super-source-formats-reconcile', (input: { renames: { from: string; to: string }[]; sources: string[] }) => {
+    try { return getSourceFormats().reconcile(input) } catch { return { ok: false, error: '对账入站映射失败' } }
+  })
+  ipcMain.handle('super-ingress-status', async (e) => ipcOwnerOk(e)
+    ? await getSuperIngress().start()
+    : { ok: false, running: false, error: '仅主窗口可以查看入站口' })
+  ipcMain.handle('super-ingress-log', (e, source?: string) => ipcOwnerOk(e)
+    ? getSuperIngress().recent(typeof source === 'string' ? source : undefined)
+    : [])
   ipcMain.handle('super-draft-get', () => getDraftStore().get())
   ipcMain.handle('super-draft-set', (e, draft: Record<string, unknown> | null): { ok: boolean; error?: string } =>
     ipcOwnerOk(e) ? getDraftStore().set(draft) : { ok: false, error: '仅主窗口可以保存草稿' })
@@ -4029,6 +4084,12 @@ app.whenReady().then(async () => {
   void bridge.start()
     .then(() => startupMark('bridge-ready'))
     .catch((err) => console.error('[bridge] start failed:', err))
+  // 通用事件入站口：本机回环监听，不轮询、不出网；未启用且没有任何映射时保持零监听。
+  if (sourceConnection.enabled || getSourceFormats().hasAny()) {
+    void getSuperIngress().start()
+      .then((status) => { if (!status.ok) console.error('[super-ingress] start failed:', status.error) })
+      .catch((err) => console.error('[super-ingress] start failed:', err))
+  }
   watchEngine.start() // WP-13 产物心跳巡检：claimed 轮每 30s 看一次 watchFiles（无陪伴设置时空转，零 IO）
   void getMemoryCadence().load() // §F.6：计数控就绪前裁决不计数（ready 门，重启不丢段）
   if (!isolatedSuper) codexTail.start() // 隔离实例不跟随真实会话日志。

@@ -8,9 +8,7 @@ import type { ChangeSummary, SuperVerifyConfig, SuperVerifyResult } from '../../
 import type { WorktreeBaseline } from '../git-baseline'
 import type { SuperProviderData } from '../super-agent'
 // M4：本文件会被 scripts/test-super-*.ts 以 raw node 直跑，相对导入必须带 .ts 扩展名；
-// 而 tsconfig.node.json 未开 allowImportingTsExtensions（不在本次可改清单），所以只能带扩展名
-// 导入并压制这一行 TS5097——electron-vite 打包时 vite 按真实文件路径正常解析。
-// @ts-expect-error 5097: allowImportingTsExtensions is off, but raw-node tests need the .ts suffix
+// tsconfig.node.json 已开 allowImportingTsExtensions，electron-vite 按真实文件路径解析。
 import { extractRequirementIds } from '../../shared/polarion-ids.ts'
 
 type CommandResults = NonNullable<SuperVerifyResult['commands']>

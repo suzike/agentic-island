@@ -28,16 +28,20 @@ for (const file of ['main/super/secrets.ts', 'main/super/emit.ts', 'main/super/s
 
 const home = mkdtempSync(join(tmpdir(), 'island source test '))
 const ledger: { path?: string; auth: boolean; body: Record<string, unknown> }[] = []
+const seenEventIds = new Set<string>()
 let key = '', reply: 'ack' | 'refuse' | 'redirect' | 'malformed' = 'ack'
 const hub = createServer(async (req, res) => {
   let data = ''
   for await (const c of req) data += c
-  ledger.push({ path: req.url, auth: req.method === 'POST' && req.headers.authorization === `Bearer ${key}` && req.headers['content-type'] === 'application/json', body: JSON.parse(data || '{}') })
+  const body = JSON.parse(data || '{}') as Record<string, unknown>
+  const duplicate = typeof body.id === 'string' && seenEventIds.has(body.id)
+  if (typeof body.id === 'string') seenEventIds.add(body.id)
+  ledger.push({ path: req.url, auth: req.method === 'POST' && req.headers.authorization === `Bearer ${key}` && req.headers['content-type'] === 'application/json', body })
   if (reply === 'redirect') { res.writeHead(307, { Location: '/not-an-events-endpoint' }).end(); return }
   if (reply === 'refuse') { res.writeHead(401).end(key); return }
   if (reply === 'malformed') { res.writeHead(200).end(key); return }
   res.setHeader('Content-Type', 'application/json')
-  res.end(JSON.stringify({ event: ledger.length, duplicate: false, routed: ['回归', key], paused: ['守夜'] })) // 回显也不泄到 UI。
+  res.end(JSON.stringify({ event: ledger.length, duplicate, routed: ['回归', key], paused: ['守夜'] })) // 回显也不泄到 UI。
 })
 try {
   hub.listen(0, '127.0.0.1'); await once(hub, 'listening')
@@ -129,7 +133,21 @@ try {
   const failedCli = new SuperEmit({ ...deps, mint: async () => ({ code: 1, stdout: key, stderr: key }) })
   const fail = await failedCli.keyNew('build', true); assert.ok(!fail.ok && !JSON.stringify(fail).includes(key))
   const rotated = await api.keyNew('build', true); assert.ok(rotated.ok && api.reveal('build', true).key !== key && calls() === 2)
+  // 入站鉴权：只认当前密钥，错误不泄值；转发不需要 UI 二次确认（认证由密钥承担）。
+  const current = api.reveal('build', true).key!
+  const previous = key
+  key = current // 假中台按变量校验 Authorization；轮换后同步，测试的是"新密钥可用"
+  assert.ok(api.verifyIngress('build', current).ok && !api.verifyIngress('build', previous).ok && !api.verifyIngress('build', 'x'.repeat(43)).ok)
+  assert.ok(!api.verifyIngress('build', 'wrong').ok && !JSON.stringify(api.verifyIngress('build', 'wrong')).includes(current))
+  assert.ok(!api.verifyIngress('github', current).ok, '没有密钥的来源不能入站')
+  reply = 'ack'
+  const beforeIngest = ledger.length
+  const ingested = await api.ingest('build', 'sim.fail', '#ingress', 'evt-ingress-1')
+  assert.ok(ingested.ok && ledger.length === beforeIngest + 1 && ledger[beforeIngest].body.subject === '#ingress' && ledger[beforeIngest].body.id === 'evt-ingress-1' && ledger[beforeIngest].auth)
+  const duplicated = await api.ingest('build', 'sim.fail', '#ingress', 'evt-ingress-1')
+  assert.ok(duplicated.ok && duplicated.lines?.[0].includes('重复事件，已去重'), '同一来源事件 id 重试被中台去重')
   writeFileSync(rulesFile, JSON.stringify({ ...rules, sources: {} })); assert.equal(api.reveal('build', true).ok, false)
+  assert.ok(!api.verifyIngress('build', current).ok, '来源删除后入站鉴权失效')
   const never = (): never => { throw new Error('访问了真实后端') }
   const demo = new SuperEmit({ ...deps, simulated: true, settings: never, installedBase: never, readRules: () => rules, paused: () => new Set(),
     vault: { prepare: never, get: never, put: never }, secrets: { status: never, set: never }, mint: never, request: never })
@@ -137,6 +155,6 @@ try {
   assert.ok((await demo.keyNew('build', true)).simulated && demo.reveal('build', true).key !== key)
   assert.ok(demo.webhookSet('github', undefined, true).simulated && demo.webhookStatus('github').exists)
   const fakeSend = await demo.emitTest('build', 'sim.fail', '', true); assert.ok(fakeSend.ok && fakeSend.simulated && fakeSend.lines?.[0].includes('模拟'))
-  assert.equal(calls(), 2); assert.equal(ledger.length, 4)
+  assert.equal(calls(), 2); assert.equal(ledger.length, 6)
   console.log('PASS 来源动作：离线预演 / 未授权零副作用 / 假 CLI 生成与轮换 / 加密重启 / 回环 HTTP JSON / 错误脱敏 / demo 零外部调用')
 } finally { hub.closeAllConnections(); if (hub.listening) await new Promise<void>((r) => hub.close(() => r())); rmSync(home, { recursive: true, force: true }) }

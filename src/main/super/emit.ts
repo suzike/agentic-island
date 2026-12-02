@@ -1,6 +1,6 @@
 // 来源动作边界：每次按主进程配置 + 安装目录 + 当前已保存来源重新授权。预演不走该动作链。
 import { execFile } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { AutoloopRules, SuperActionResult, SuperSecretStatus, SuperSourceStatus } from '../../shared/protocol'
@@ -184,10 +184,16 @@ export class SuperEmit {
       return { ok: true, simulated, route: this.d.contract.simulateRoute(rules, source, type, this.d.paused()) }
     } catch (e) { return { ok: false, simulated, error: message(e, '无法预演，请检查草稿或本机规则文件') } }
   }
+  /** 测试按钮：仍需用户明确确认；与入站转发共用同一条发送实现。 */
   async emitTest(source: string, type: string, subject?: string, confirmed?: boolean): Promise<SuperActionResult & { lines?: string[]; simulated: boolean }> {
+    try { this.confirm(confirmed) } catch (e) { return { ok: false, simulated: this.d.simulated, error: message(e, '需要用户明确确认') } }
+    return this.ingest(source, type, subject)
+  }
+
+  /** 入站口在密钥校验通过后调用；确认由来源密钥承担，不再弹二次确认。 */
+  async ingest(source: string, type: string, subject?: string, eventId?: string): Promise<SuperActionResult & { lines?: string[]; simulated: boolean }> {
     const simulated = this.d.simulated
     try {
-      this.confirm(confirmed)
       const error = this.d.contract.eventInputError(type, subject)
       if (error) deny(error)
       const { endpoint } = this.authorize(source)
@@ -195,18 +201,34 @@ export class SuperEmit {
       const key = this.key(endpoint, source)
       if (!this.d.contract.validSourceKey(key)) deny('请先在来源卡生成 API 密钥')
       if (simulated) return { ok: true, simulated, lines: ['模拟发送，未连接中台、未启动 Agent。'] }
+      const id = typeof eventId === 'string' && eventId.length > 0 && eventId.length <= 200 ? eventId : randomUUID()
       const res = await this.d.request(endpoint, { method: 'POST', redirect: 'error', credentials: 'omit',
         signal: AbortSignal.timeout(6000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ id: randomUUID(), type, ...(subject ? { subject } : {}) }) })
-      if (!res.ok) { await res.body?.cancel(); deny(`中台未接受测试事件（HTTP ${res.status}）`) }
+        body: JSON.stringify({ id, type, ...(subject ? { subject } : {}) }) })
+      if (!res.ok) { await res.body?.cancel(); deny(`中台未接受事件（HTTP ${res.status}）`) }
       const ack = await readAck(res)
-      return { ok: true, simulated, lines: [`中台记录 #${ack.event}：${ack.routed.length} 条派发，${ack.paused?.length ?? 0} 条暂停。`] }
+      return { ok: true, simulated, lines: [`中台记录 #${ack.event}${ack.duplicate ? '（重复事件，已去重）' : ''}：${ack.routed.length} 条派发，${ack.paused?.length ?? 0} 条暂停。`] }
     } catch (e) { return { ok: false, simulated, error: message(e, '未取得有效回执；请检查中台的事件记录再决定是否重发') } }
+  }
+
+  /** 入站口只做常量时间比较；错误信息不回显密钥。 */
+  verifyIngress(source: string, presented: string): { ok: boolean; error?: string } {
+    // 便宜格式预检：随机垃圾不必触发 rules/vault 读取与 DPAPI 解密。
+    if (!this.d.contract.validSourceKey(presented)) return { ok: false, error: '来源密钥不正确' }
+    try {
+      const target = this.authorize(source)
+      const key = this.key(target.endpoint, source)
+      if (!key) return { ok: false, error: '这个来源还没有 API 密钥；请先在来源卡生成' }
+      const a = Buffer.from(key, 'utf8')
+      const b = Buffer.from(String(presented || ''), 'utf8')
+      if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, error: '来源密钥不正确' }
+      return { ok: true }
+    } catch (e) { return { ok: false, error: message(e, '无法校验来源密钥') } }
   }
 }
 
 /** 只取回执序号与数量；即使本机服务把 header/秘密回显到文本字段，也不送去 UI/日志。 */
-async function readAck(response: Response): Promise<{ event: number; routed: string[]; paused?: string[] }> {
+async function readAck(response: Response): Promise<{ event: number; duplicate: boolean; routed: string[]; paused?: string[] }> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('ack')
   let size = 0

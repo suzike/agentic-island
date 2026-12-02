@@ -2,6 +2,17 @@
 
 本项目遵循语义化版本。日期使用 Asia/Shanghai。
 
+## [1.9.0] - 2026-12-02
+
+循环编排的**通用事件接入**：任意来源的 JSON 在可视化编排里声明映射，外部脚本/CI 用来源密钥 POST 到本机入站口，映射成循环事件并触发规则。
+
+- **事件格式化**：来源卡内粘贴任意 JSON，按 `typePath` / `typeLiteral` / `subjectPath` / `idPath` 取值（支持 `a.b[0].c`，只读、不 eval、拒绝原型链）；可一键格式化填入、按当前填写预演命中规则；保存前用样例校验事件契约（含固定 type、type/subject 字符集、事件 id 缺失/超长）。
+- **入站映射**：每个来源保存一条映射到 `userData/super/source-formats.json`（临时文件 + 原子替换）；**不写上游 rules.json**（官方 check 拒绝未知字段）。映射只在 `superRulesSave` 成功后对账：按保存后的来源集合迁移改名、清理已删除来源；放弃改动、保存被官方 check 拒绝都不会留下半套映射。来源卡折叠态自行读取并显示“入站映射已配置”；未保存的映射路径编辑在折叠/切分区后保留（sessionStorage 会话草稿，原始样例 JSON 不落盘），规则保存后来源卡自动刷新“来源已保存/密钥”状态，无需手动点刷新。
+- **本机入站口**：`POST http://127.0.0.1:<随机端口>/ingest/<来源编号>` + `Authorization: Bearer <来源密钥>`；默认随机端口，面板显示实际地址与发现文件路径（`~/.agentic-island/super-ingress.json`）；≤512 KiB；鉴权通过后转发 `/v1/events`。无映射时报文可自带 `type` / `subject` / `id`。
+- **去重与可见性**：映射/直收都可透传来源事件 id，上游按 id 去重，Webhook 重试不会重复启动 Agent；回执显示“重复事件，已去重”与派发/暂停条数。鉴权失败、超限、坏报文、转发失败都进入“本次运行最近入站”（`mode=rejected/mapped/direct`），不记录 Authorization 或原始载荷。
+- **安全与边界**：仅监听 127.0.0.1；来源密钥常量时间比较；格式非法的密钥先便宜预检，不触发 rules/vault 读取；发现文件不覆盖仍存活实例、崩溃留下的死 pid 可替换；`verify-package` 使用隔离发现文件；损坏映射文件先改名备份再重新开始。面板显示“来源已保存/中台可用 · API 密钥 · 入站口”三项就绪检查；改名/删除明确提示不会迁移或吊销已有密钥。本机入站只服务本机脚本/CI，云端 Webhook 仍需本机中继或上游适配器。
+- **验证**：typecheck 0；**108 个离线测试**（新增 `test-event-format`、`test-super-ingress`，扩展 `test-super-source-emit` 的入站鉴权/事件 id/去重断言）；生产构建；`audit:event-format` 隔离 Electron 真实 HTTP（样例校验/401/映射 200/就绪检查/折叠态重挂载/保存后迁移）；对比度硬失败 0；回归 `audit:super`、`audit:super-chain`（fresh/demo/narrow）、`audit:super-plans`、`audit:super-routing`、`audit:startup`、`audit:features`、`audit:feishu-approval`、`bench:ui`。
+
 ## [1.8.1] - 2026-12-02
 
 飞书远程审批补上**规则远控卡**：Agent 审批、Plan 审阅之外，循环规则也能在飞书里恢复/暂停/立即运行。

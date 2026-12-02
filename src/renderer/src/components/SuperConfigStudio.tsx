@@ -11,6 +11,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Check, ChevronDown, ChevronRight, Copy, FolderGit2, Plus, RefreshCw, Save, Trash2, X } from 'lucide-react'
 import type { AutoloopAgentDef, AutoloopChannelDef, AutoloopRuleDef, AutoloopRules, AutoloopSourceDef, SuperRuleIslandSettings, SuperVerifyConfig } from '../../../shared/protocol'
 import { island } from '../bridge'
+import { validSourceId } from '../../../shared/super-source'
+import { clearAllFormatDrafts, clearFormatDraft } from '../logic/super-format-draft'
 import { Button, EmptyState, Input, Switch } from '../ui/components'
 import { Ico } from '../ui/icons'
 import { SuperVerifyEditor } from './SuperVerifyEditor'
@@ -157,6 +159,21 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
   const [pendingSide, setPendingSide] = useState<ProfileSide | null>(null)
   const [sourcePreset, setSourcePreset] = useState('http')
   const [savedNames, setSavedNames] = useState<string[]>([])
+  // 入站映射只在规则保存成功后对账；编辑期的改名先记在这里，放弃改动时自然作废。
+  const sourceRenames = useRef<Map<string, string>>(new Map())
+  const savedSourceIds = useRef<string[]>([])
+  const [formatsNonce, setFormatsNonce] = useState(0)
+  const [rulesSavedNonce, setRulesSavedNonce] = useState(0)
+  const [formatDirtyIds, setFormatDirtyIds] = useState<Set<string>>(new Set())
+  const reportFormatDirty = useCallback((id: string, dirty: boolean): void => {
+    setFormatDirtyIds((prev) => {
+      if (dirty === prev.has(id)) return prev
+      const next = new Set(prev)
+      if (dirty) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
   // AI 编排面板（自然语言 → 候选链路）：与链路向导互斥；向导保存命中 AI 候选时经 aiNotify 回传面板
   const [aiOpen, setAiOpen] = useState(initialAiOpen === true)
   const aiPendingRule = useRef<string | null>(null)
@@ -206,6 +223,26 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
    * 替换目标的旧验证配置照 stageVerify 模式由这里处理：跟随新名迁移进 pendingSide；
    * AI 给了 verify 则即时写岛侧验证门（与 saveReviewedChain 同口径）。规则已保存但验证门失败时带 warn 返回。
    */
+  /** 规则已落盘后对账入站映射：改名迁移 + 删除清理。失败不回滚规则，但必须显式告知。 */
+  const syncSourceFormats = async (saved: AutoloopRules): Promise<{ ok: boolean; error?: string; renamed: boolean; moved: boolean; jsonChanged: boolean }> => {
+    // 规则已落盘：让展开中的来源卡重读密钥/保存状态，不必手动点“刷新状态”。
+    setRulesSavedNonce(n => n + 1)
+    const renames = [...sourceRenames.current].map(([from, to]) => ({ from, to }))
+    const nextIds = Object.keys(saved.sources || {})
+    const previous = new Set(savedSourceIds.current)
+    const added = nextIds.filter((id) => !previous.has(id))
+    const removed = [...previous].filter((id) => !nextIds.includes(id))
+    // 没有卡片改名、却同时少了旧编号又多了新编号：多半是 JSON 页签直接改名，映射不会自动迁移。
+    const jsonChanged = renames.length === 0 && added.length > 0 && removed.length > 0
+    savedSourceIds.current = nextIds
+    try {
+      const r = await island.superSourceFormatsReconcile({ renames, sources: nextIds })
+      if (!r.ok) return { ok: false, error: r.error || '未知原因', renamed: false, moved: false, jsonChanged }
+      sourceRenames.current.clear()
+      setFormatsNonce(n => n + 1)
+      return { ok: true, renamed: (r.renamed?.length ?? 0) > 0, moved: (r.moved?.length ?? 0) > 0, jsonChanged }
+    } catch { return { ok: false, error: '无法连接主进程', renamed: false, moved: false, jsonChanged } }
+  }
   const saveAiReplace = async (doc: ChainDoc, replaceRule: string): Promise<AiReplaceResult> => {
     const gate = aiChainGate()
     if (gate) return { ok: false, error: gate }
@@ -234,6 +271,10 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
       setPendingSide({ ...side, verifyConfigs: { ...rest, [newName]: result.verify ?? cfg } })
       setDirty(true)
     }
+    const formats = await syncSourceFormats(rules)
+    if (!formats.ok) warn = `规则已保存，但入站映射未同步：${formats.error || '未知原因'}`
+    else if (formats.renamed) warn = warn ? `${warn}；来源编号已变，旧 API 密钥不会自动迁移` : '规则已保存；来源编号已变，旧 API 密钥不会自动迁移'
+    else if (formats.jsonChanged) warn = warn ? `${warn}；JSON 页签改名不会迁移入站映射/密钥` : '规则已保存；JSON 页签改名不会迁移入站映射/密钥'
     return { ok: true, rules, ruleName: newName, ...(warn ? { warn } : {}) }
   }
 
@@ -264,6 +305,10 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
         } catch (e) { warns.push(`${r.name}：${messageOf(e)}`) }
       }
     }
+    const formats = await syncSourceFormats(rules)
+    if (!formats.ok) warns.push(`入站映射未同步：${formats.error || '未知原因'}`)
+    else if (formats.renamed) warns.push('来源编号已变，旧 API 密钥不会自动迁移')
+    else if (formats.jsonChanged) warns.push('JSON 页签改名不会迁移入站映射/密钥')
     setDraft(clone(rules))
     setSavedNames(rules.rules.map(r => r.name))
     setDirty(false)
@@ -312,6 +357,10 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
         } catch (e) { warns.push(`${n}：${String((e as Error)?.message || e)}`) }
       }
     }
+    const formats = await syncSourceFormats(rules)
+    if (!formats.ok) warns.push(`入站映射未同步：${formats.error || '未知原因'}`)
+    else if (formats.renamed) warns.push('来源编号已变，旧 API 密钥不会自动迁移')
+    else if (formats.jsonChanged) warns.push('JSON 页签改名不会迁移入站映射/密钥')
     await island.superPlanMark(planId, revision, 'deployed', { ruleNames: names })
     for (const n of names) {
       try { await island.superPlanBind(planId, revision, p.hash || '', n) } catch { /* 绑定失败不影响规则已回滚 */ }
@@ -326,6 +375,9 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
   }
 
   const load = useCallback(async (): Promise<void> => {
+    sourceRenames.current.clear()
+    clearAllFormatDrafts()
+    setFormatDirtyIds(new Set())
     setBusy('load'); setLoadError(null); setCheck(null)
     try {
       const r = await island.superRulesRead()
@@ -333,6 +385,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
       if (r.ok && r.rules) {
         setDraft(clone(r.rules)); setDirty(false); setPendingSide(null)
         setSavedNames(r.rules.rules.map(r => r.name))
+        savedSourceIds.current = Object.keys(r.rules.sources || {})
       } else {
         setDraft(null); setLoadError(r.error || '读取失败')
       }
@@ -370,6 +423,14 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
   const renameKey = useCallback((kind: 'sources' | 'agents' | 'channels', from: string, to: string): void => {
     const next = to.trim()
     if (!draft || !next || next === from) return
+    if (kind === 'sources' && formatDirtyIds.has(from)) {
+      setToast({ ok: false, text: '先保存或清除未保存的入站映射编辑，再改来源编号' })
+      return
+    }
+    if (kind === 'sources' && (!validSourceId(next) || ['constructor', 'prototype'].includes(next))) {
+      setToast({ ok: false, text: '来源编号须是小写字母开头的字母/数字/短横线，且不能是 schedule、constructor 或 prototype' })
+      return
+    }
     const table = (kind === 'sources' ? draft.sources : kind === 'agents' ? draft.agents : (draft.channels || {})) as Record<string, unknown>
     if (Object.hasOwn(table, next)) {
       setToast({ ok: false, text: `编号「${next}」已被占用` })
@@ -399,8 +460,19 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
       }
       return out
     })
-    setToast({ ok: true, text: `已改名 ${from} → ${next}，并同步了引用` })
-  }, [draft, patch])
+    if (kind === 'sources') {
+      // 折叠成"最初编号 → 当前编号"；保存成功后主进程再按它对账入站映射。
+      const map = sourceRenames.current
+      let origin: string | undefined
+      for (const [key, value] of map) if (value === from) { origin = key; break }
+      if (origin) {
+        if (origin === next) map.delete(origin)
+        else map.set(origin, next)
+      } else map.set(from, next)
+    }
+    if (kind === 'sources') clearFormatDraft(from)
+    setToast({ ok: true, text: `已改名 ${from} → ${next}，并同步了引用；保存后生效` })
+  }, [draft, patch, formatDirtyIds])
 
   const doCheck = async (): Promise<void> => {
     if (!draft) return
@@ -421,7 +493,10 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
         setDraft(clone(saved)); setSavedNames(saved.rules.map(rule => rule.name))
         if (pendingSide) onProfileSave(pendingSide)
         setPendingSide(null); setDirty(false); setCheck({ ok: true })
-        setToast({ ok: true, text: `已保存${r.backupPath ? `（原文件备份：${r.backupPath.split(/[\\/]/).pop()}）` : ''} · 中台几秒内自动生效` })
+        const formats = await syncSourceFormats(saved)
+        setToast(formats.ok
+          ? { ok: true, text: `已保存${r.backupPath ? `（原文件备份：${r.backupPath.split(/[\\/]/).pop()}）` : ''} · 中台几秒内自动生效${formats.moved ? ' · 入站映射已迁移' : ''}${formats.renamed ? ' · 来源编号已变，旧 API 密钥不会自动迁移，请为新编号重新生成' : ''}${formats.jsonChanged ? ' · 来源编号集合经 JSON 编辑变化：JSON 改名不会迁移映射/密钥，请改用来源卡或重新保存映射' : ''}` }
+          : { ok: false, text: `规则已保存，但入站映射未同步：${formats.error || '未知原因'}` })
         onSaved?.()
       } else {
         setCheck({ ok: false, error: r.error })
@@ -472,6 +547,11 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
           skills={[...new Set(draft.rules.map(r => r.skill).filter((s): s is string => !!s))]}
           onSaved={saved => {
             setDraft(clone(saved)); setSavedNames(saved.rules.map(r => r.name)); setDirty(false); setPendingSide(null); setCheck({ ok: true }); onSaved?.()
+            // 向导也会新增来源/规则：同样刷新密钥状态并清理已删除来源的映射。
+            void syncSourceFormats(saved).then((formats) => {
+              if (!formats.ok) setToast({ ok: false, text: `规则已保存，但入站映射未同步：${formats.error || '未知原因'}` })
+              else if (formats.jsonChanged) setToast({ ok: false, text: '规则已保存；JSON 页签改名不会迁移入站映射/密钥' })
+            })
             // 「来自 AI 流」的判定：交给向导的候选规则名出现在保存结果里 → 通知面板接手（自动试跑/结论卡）
             const aiName = aiPendingRule.current
             if (aiName && saved.rules.some(r => r.name === aiName)) {
@@ -525,7 +605,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
           variant={reloadArmed ? 'warn' : 'ghost'}
           disabled={busy !== null}
           onClick={() => {
-            if (dirty && !reloadArmed) { setReloadArmed(true); setTimeout(() => setReloadArmed(false), 3200); return }
+            if ((dirty || formatDirtyIds.size > 0) && !reloadArmed) { setReloadArmed(true); setTimeout(() => setReloadArmed(false), 3200); return }
             setReloadArmed(false)
             void load()
           }}
@@ -536,8 +616,9 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
           icon={X}
           onClick={() => {
             // 有未保存改动时先确认（Electron 渲染层没有 confirm）
-            if (dirty && !closeArmed) { setCloseArmed(true); setTimeout(() => setCloseArmed(false), 3200); return }
+            if ((dirty || formatDirtyIds.size > 0) && !closeArmed) { setCloseArmed(true); setTimeout(() => setCloseArmed(false), 3200); return }
             setCloseArmed(false)
+            clearAllFormatDrafts()
             onClose()
           }}
         >{closeArmed ? '放弃改动' : '关闭'}</Button>
@@ -673,7 +754,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
                 return { ...d, sources: { ...d.sources, [id]: def } }
               })}
               render={(id, def) => (
-                <SourceCard id={id} def={def} draft={draft} onPatch={(next) => patch((d) => ({ ...d, sources: { ...d.sources, [id]: next } }))} onRemove={() => patch((d) => { const s = { ...d.sources }; delete s[id]; return { ...d, sources: s } })} onRename={(to) => renameKey('sources', id, to)} />
+                <SourceCard id={id} def={def} draft={draft} formatsNonce={formatsNonce} rulesSavedNonce={rulesSavedNonce} onFormatDirty={reportFormatDirty} onPatch={(next) => patch((d) => ({ ...d, sources: { ...d.sources, [id]: next } }))} onRemove={() => patch((d) => { const s = { ...d.sources }; delete s[id]; return { ...d, sources: s } })} onRename={(to) => renameKey('sources', id, to)} />
               )}
               onAddLabel="新增来源"
             />
@@ -819,6 +900,7 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
         )}
         {toast && <span style={{ fontSize: 9.5, color: toast.ok ? accentText(0.85) : sem.danger, maxWidth: '38%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={toast.text}>{toast.text}</span>}
         <span style={{ flex: 1 }} />
+        {formatDirtyIds.size > 0 && <span style={{ fontSize: 9, color: sem.warn, whiteSpace: 'nowrap' }}>入站映射有未保存改动</span>}
         <Button sm icon={Check} disabled={!dirty || busy !== null} onClick={() => void doCheck()}>{busy === 'check' ? '校验中…' : '校验草稿'}</Button>
         <Button sm variant={dirty ? 'primary' : 'ghost'} icon={Save} disabled={!dirty || busy !== null} onClick={() => void doSave()}>{busy === 'save' ? '保存中…' : '保存并生效'}</Button>
       </div>
@@ -855,13 +937,15 @@ function SectionList<T>({ title, desc, items, render, onAdd, onAddLabel }: {
 
 /* ---------------- 卡片通用外壳（可折叠 + 删除二次确认） ---------------- */
 
-function EntryShell({ badge, title, summary, open, onToggle, onRemove, onClone, children }: {
+function EntryShell({ badge, title, summary, open, onToggle, onRemove, removeHint, onClone, children }: {
   badge: React.ReactNode
   title: React.ReactNode
   summary: string
   open: boolean
   onToggle: () => void
   onRemove: () => void
+  /** 删除二次确认时显示在按钮 tooltip 里的后果说明 */
+  removeHint?: string
   /** 可选的"复制一份"（规则常用：复制一条改改） */
   onClone?: () => void
   children: React.ReactNode
@@ -894,7 +978,7 @@ function EntryShell({ badge, title, summary, open, onToggle, onRemove, onClone, 
         <button
           type="button"
           onClick={armed ? onRemove : () => setArmed(true)}
-          title={armed ? '再点一次确认删除' : '删除'}
+          title={armed ? (removeHint || '再点一次确认删除') : '删除'}
           style={{
             border: 0, borderRadius: R.sm, padding: '3px 7px', display: 'inline-flex', alignItems: 'center', gap: 4,
             background: armed ? semBg(sem.danger, 0.2) : 'transparent', color: armed ? sem.danger : ink(3),
@@ -919,12 +1003,21 @@ const badgeOf = (label: string, tone: 'accent' | 'warn' | 'mid' = 'mid'): React.
 
 /* ---------------- 来源 ---------------- */
 
-function SourceCard({ id, def, onPatch, onRemove, onRename, draft }: { id: string; def: AutoloopSourceDef; onPatch: (v: AutoloopSourceDef) => void; onRemove: () => void; onRename: (to: string) => void; draft: AutoloopRules }): React.JSX.Element {
+function SourceCard({ id, def, onPatch, onRemove, onRename, draft, formatsNonce, rulesSavedNonce, onFormatDirty }: { id: string; def: AutoloopSourceDef; onPatch: (v: AutoloopSourceDef) => void; onRemove: () => void; onRename: (to: string) => void; draft: AutoloopRules; formatsNonce: number; rulesSavedNonce: number; onFormatDirty: (id: string, dirty: boolean) => void }): React.JSX.Element {
+  const reportFormatDirty = useCallback((dirty: boolean) => onFormatDirty(id, dirty), [id, onFormatDirty])
   const [open, setOpen] = useState(false)
   const [idDraft, setIdDraft] = useState(id)
+  const [hasFormat, setHasFormat] = useState(false)
   useEffect(() => setIdDraft(id), [id])
+  // 映射状态由卡片自己读：子组件只在展开时挂载，不能靠它给折叠态供数。
+  useEffect(() => {
+    let active = true
+    void island.superSourceFormatGet(id).then((r) => { if (active) setHasFormat(r.ok && !!r.mapping) }).catch(() => { /* 读取失败按未配置展示 */ })
+    return () => { active = false }
+  }, [id, formatsNonce])
+  const summary = `${hasFormat ? '入站映射已配置 · ' : ''}${def.adapter ? `Webhook 适配器 · ${def.adapter}` : 'HTTP / 轮询 / 定时由规则提供'}`
   return (
-    <EntryShell badge={badgeOf(id, 'accent')} title={def.name || id} summary={def.adapter ? `Webhook 适配器 · ${def.adapter}` : 'HTTP / 轮询 / 定时由规则提供'} open={open} onToggle={() => setOpen((v) => !v)} onRemove={onRemove}>
+    <EntryShell badge={badgeOf(id, 'accent')} title={def.name || id} summary={summary} open={open} onToggle={() => setOpen((v) => !v)} onRemove={() => { reportFormatDirty(false); clearFormatDraft(id); onRemove() }} removeHint="再点一次确认删除（入站映射在保存后清除；API / 验签密钥不会自动吊销，重建同编号会恢复旧凭据）">
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
         <Field label="编号" hint="回车改名并同步引用">
           <Input
@@ -939,9 +1032,10 @@ function SourceCard({ id, def, onPatch, onRemove, onRename, draft }: { id: strin
       <Field label="Webhook 适配器" hint="plugins/<adapter>/source.ts；可选">
         <Input value={def.adapter || ''} onChange={(v) => onPatch({ ...def, adapter: v || undefined })} placeholder="github / gitlab …（留空则只用 HTTP 与轮询）" />
       </Field>
-      <div style={{ ...text.faint(), fontSize: 9 }}>改名会同步更新规则里的 when.source 与 emits.source；失焦不提交，回车生效。</div>
-      <SuperSourceKeys id={id} hasAdapter={!!def.adapter} />
-      <SuperSourceEmit id={id} draft={draft} />
+      <div style={{ ...text.faint(), fontSize: 9 }}>改名会同步更新规则里的 when.source 与 emits.source；失焦不提交，回车生效。改名/删除不会迁移或吊销已生成的 API 密钥与验签密钥；删除来源的入站映射在规则保存后清除。</div>
+      {idDraft.trim() !== id && <div style={{ fontSize: 9, color: sem.warn }}>改编号前需先保存或清除未保存的入站映射编辑（避免改名后丢失草稿）。</div>}
+      <SuperSourceKeys id={id} hasAdapter={!!def.adapter} refreshNonce={rulesSavedNonce} />
+      <SuperSourceEmit id={id} draft={draft} formatsNonce={formatsNonce} rulesSavedNonce={rulesSavedNonce} onFormatChange={setHasFormat} onFormatDirtyChange={reportFormatDirty} />
       <SuperSourceRaw def={def} onPatch={onPatch} />
     </EntryShell>
   )
