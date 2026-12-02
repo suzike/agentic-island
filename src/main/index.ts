@@ -76,7 +76,7 @@ import { DomainPackRegistry } from './super/domain-packs'
 import { applyPromotePlan, applyShadowPlan, AutoPromoter, LEVEL_LABEL, planShadowLevel, promotePlan, SuperTrustLadder as TrustLadder } from './super/trust-ladder'
 import { WatchEngine, watchLine } from './super/watch'
 import { SourceFormatStore } from './super/source-format-store'
-import { installSafeGlobalFetch, installSafeNetFetch } from './net-header-safety'
+import { installSafeGlobalFetch, installSafeNetFetch, installSafeNetRequest } from './net-header-safety'
 import { SuperIngressServer } from './super/ingress-server'
 import { buildMatrix, scanHome, type ToolFamily } from './super/capability'
 import { assembleWorkspace, cancelPlannerAgent, readPlanResult, runDiagnoseAgent, runPlannerAgent, runRepair, superAiPlanBusy, validatePlannerCliPath, withSuperAiPlanSlot } from './super/ai-orchestrator-agent'
@@ -3994,6 +3994,7 @@ if (!superMcpMode && !allowAuditInstance && !app.requestSingleInstanceLock()) {
 app.whenReady().then(async () => {
   installSafeGlobalFetch()
   void installSafeNetFetch()
+  void installSafeNetRequest()
   if (superMcpMode) {
     // 无头 MCP 模式早退：不建窗口/托盘/热键，也不起 bridge/codexTail/更新器/录屏库/剪贴板——
     // 协议进程副作用最小化（MCP 模式不需要 bridge，跳过可少一份端口/token/自愈写盘）；
