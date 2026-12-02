@@ -190,8 +190,9 @@ await section('3 横幅来源单一', () => {
 await section('4 链接只经显式点击', () => {
   const superTabSrc = readFileSync(join(ROOT, SUPER_TAB), 'utf8')
   const decisionCard = fnBody(superTabSrc, 'function DecisionCard(', '/* ---------------- 进行中的轮次')
-  const openBtns = decisionCard.match(/onClick=\{\(\) => island\.openExternal\(d\.link!\)\}/g) || []
-  ok(openBtns.length === 2, 'DecisionCard 的 d.link 外链 = 恰好 2 个 Button（ask 分支 + notice 分支）onClick → island.openExternal')
+  const linkChips = decisionCard.match(/<LinkChip link=\{d\.link\}/g) || []
+  ok(linkChips.length === 2, 'DecisionCard 的 d.link 外链 = 恰好 2 个 LinkChip（ask 分支 + notice 分支，自定义协议走复制）')
+  ok(!/island\.openExternal\(d\.link/.test(decisionCard), 'DecisionCard 不再直接 openExternal 卡片链接（非 http(s) 不会静默无反应）')
   for (const rel of [SUPER_TAB, QUEUE_BAR]) {
     const bare = hits(rel, /island\.openExternal\s*\(/).filter((l) => !/onClick/.test(l.text))
     ok(bare.length === 0, `${rel} 的 island.openExternal 全部位于 onClick 内（无游离调用）${bare.length ? `（行 ${bare.map((f) => f.no).join(',')}）` : ''}`)
