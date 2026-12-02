@@ -9,9 +9,8 @@ import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises
 import { dirname } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult } from '../../shared/protocol'
-// @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
+// raw-node 直载要求显式 .ts 扩展名
 import { buildFeishuAgentApprovalCard, buildFeishuRuleCard, buildFeishuTestCard, parseFeishuActionValue, type FeishuRuleAction } from './card.ts'
-// @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
 import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, feishuConfigWarning, feishuOperatorAllowed, normalizeFeishuConfig } from './config.ts'
 import type { ChildHandle, FeishuWhoami } from './cli'
 

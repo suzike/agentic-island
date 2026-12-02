@@ -12,6 +12,8 @@ interface Props {
   onSourceKey?: (id: string, key: string) => void
   hasAdapter?: boolean
   adapter?: string
+  /** 规则保存成功后递增，触发重新读取来源是否已落盘（新增/改名后立即可生成密钥）。 */
+  refreshNonce?: number
 }
 type Action = 'api' | 'reveal' | 'generate' | 'paste'
 const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 } as const
@@ -20,7 +22,7 @@ const hint = { ...text.faint(), fontSize: FS.small }
 export function SuperSourceKeys(props: Props): React.JSX.Element {
   return <Keys key={`${props.id}:${props.hasAdapter ?? props.adapter ?? ''}`} {...props} />
 }
-function Keys({ id, hasAdapter, adapter }: Props): React.JSX.Element {
+function Keys({ id, hasAdapter, adapter, refreshNonce }: Props): React.JSX.Element {
   const [status, setStatus] = useState<SuperSourceStatus>()
   const [webhook, setWebhook] = useState<SuperSecretStatus>()
   const [revision, refresh] = useState(0)
@@ -42,7 +44,7 @@ function Keys({ id, hasAdapter, adapter }: Props): React.JSX.Element {
       }
     }).catch(() => { if (active) setMsg('无法读取密钥状态') })
     return () => { active = false }
-  }, [id, hasAdapter, adapter, revision])
+  }, [id, hasAdapter, adapter, revision, refreshNonce])
   useEffect(() => {
     if (!shown) return
     const clear = () => setShown('')
@@ -75,7 +77,7 @@ function Keys({ id, hasAdapter, adapter }: Props): React.JSX.Element {
   return <section style={{ display: 'grid', gap: 8, padding: 10, borderRadius: R.md, background: fill(1), color: ink(1) }}>
     <div style={row}><KeyRound size={13} /><strong style={{ fontSize: FS.body }}>来源凭据</strong>
       {status?.simulated && <span style={{ color: sem.warn }}>演示 / 审计 · 只模拟</span>}
-      <Button sm onClick={() => { choose(null); refresh((n) => n + 1) }} disabled={busy}>刷新状态</Button></div>
+      <Button sm onClick={() => { choose(null); refresh((n) => n + 1); window.dispatchEvent(new CustomEvent('super-source-key-changed', { detail: id })) }} disabled={busy}>刷新状态</Button></div>
     <div style={row}><span style={text.subtitle()}>事件 API 密钥</span><span style={hint}>{status?.ok ? shownStatus(status) : status?.error || '读取中…'}</span>
       <Button sm disabled={!status?.ok || busy} onClick={() => choose('api')}>{status?.exists ? '轮换密钥' : '生成密钥'}</Button>
       {justGenerated && <Button sm disabled={busy} onClick={() => choose('reveal')}>查看新密钥</Button>}</div>

@@ -6,7 +6,7 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FeishuApprovalConfig } from '../../shared/protocol'
-// @ts-expect-error TS5097 raw-node 直载要求显式 .ts 扩展名
+// raw-node 直载要求显式 .ts 扩展名
 import { feishuRecipientArgs } from './config.ts'
 
 export interface ExecResult { code: number; stdout: string; stderr: string }

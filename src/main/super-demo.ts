@@ -4,7 +4,7 @@
 
 import { EventEmitter } from 'events'
 import type { SuperProviderStatus } from '../shared/protocol'
-// @ts-expect-error 5097: raw-node tests need the .ts suffix
+// raw-node 直载要求显式 .ts 扩展名
 import { manifestOf, type SuperProviderManifest } from '../shared/super-provider-manifest.ts'
 import { normalizeAutoloopState } from './autoloop-provider'
 import type { SuperProvider, SuperProviderData } from './super-agent'

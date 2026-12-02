@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.8.1](https://img.shields.io/badge/release-v1.8.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.8.1)
+[![Release v1.9.0](https://img.shields.io/badge/release-v1.9.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.0)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/feishu-approval-v181.png" alt="Agentic-Island v1.8.1 · 设置中的飞书远程审批通道" width="880"/>
+<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.0 · 循环编排中的通用事件映射与本机入站口" width="880"/>
 
 </div>
 
@@ -35,17 +35,17 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.8.1 · 飞书远程审批：Agent 审批 + 规则远控
+## v1.9.0 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
 
-在飞书里批准 Agent 工具调用、Plan 审阅，或直接恢复/暂停/运行暂停的循环规则。飞书只是第二入口，裁决仍回到岛内同一状态机；桌面仍是第一面。
+循环编排不再只接受手填的 type/subject：任意来源的 JSON 在来源卡里声明路径映射，本机脚本/CI 用来源密钥 POST 到入站口，就会自动归一化并触发规则。想要新接入，不再需要改代码或写上游适配器，在编排工作台里自己配。
 
-- **远程审批卡**：岛内挂起的 Claude Code / Codex 工具审批与 Plan 审阅会推成飞书交互卡片；允许 / 拒绝按钮直接回传本机 Agent，Plan 打回会带上「请继续规划」。
-- **规则远控卡**：可选开启「规则暂停/健康 D 推操作卡」——规则暂停或健康度 D 时推送恢复 / 暂停 / 立即运行按钮，动作直达当前运行时，不再需要回到电脑前。
-- **安全闸**：卡片动作必须同时匹配已发送卡片、一次性 nonce、操作人 open_id 白名单与 event_id 去重；白名单为空时绝不发送可操作卡片；重复/过期动作只回执；配置变更使旧卡立即失效。
-- **认证与配置**：认证由本机 `lark-cli` 持有，岛不存 token；设置 → 飞书远程审批可配 bot 身份、私聊/群聊收件人、可操作人、轮询间隔、命令展示与规则操作卡；「测试卡（dry-run）」只构造请求，不发送真实消息。
-- **审计**：飞书动作与结果写入 `userData/feishu/approval-audit.jsonl`，包含操作人、请求号/规则、动作与结果，不记录命令正文。
-- **范围**：本轮覆盖 Agent 工具审批、Plan 审阅与规则远控；循环 Super-Agent 的待拍板卡继续走 agent-autoloop 既有飞书通道；飞书计划卡依赖上游通道。
-- **验证**：106 个离线测试；类型检查、生产构建、对比度硬失败 0；`audit:feishu-approval` 用真实 `lark-cli 1.0.100` 读取身份、跑 dry-run、验证配置启停；规则动作走本机假运行时单测与真实隔离审计。
+- **事件格式化**：粘贴任意 JSON，声明 type 路径或固定 type、subject 路径、事件 id 路径（支持 `a.b[0].c`）；一键格式化填入，或按当前填写直接预演会命中哪些规则。保存前会用样例先跑一遍事件契约，错误映射不会落盘。
+- **入站映射**：每个来源保存一条映射到岛侧 `userData/super/source-formats.json`，**不写上游 rules.json**（官方 check 拒绝未知字段）；规则保存成功后才对账改名/删除，放弃草稿或保存被拒都不会留下半套配置；来源卡折叠时也显示“入站映射已配置”；未保存的路径编辑在折叠/切分区后保留，规则保存后自动刷新密钥状态。
+- **本机入站口**：`POST /ingest/<来源编号>` + `Authorization: Bearer <来源密钥>`，只监听 127.0.0.1，默认随机端口；面板直接显示实际地址、curl 片段与发现文件路径。映射后转发 `/v1/events`；无映射时也接受自带 `type` / `subject` / `id` 的报文。
+- **去重与排错**：事件 id 透传上游去重，Webhook 重试不会重复启动 Agent；回执显示派发/暂停条数与“重复事件，已去重”。错误密钥、超限、坏报文、转发失败都会进入“本次运行最近入站”，但绝不记录密钥或原始载荷。
+- **安全与前提**：仅回环监听、来源密钥常量时间比较、错误预检、损坏映射文件先备份、发现文件不抢存活实例；面板用“来源已保存/中台可用 · API 密钥 · 入站口”三项检查明确告诉你还差什么；改名/删除不会自动迁移或吊销已有密钥，会显式提示重新生成。
+- **范围**：本机入站服务脚本/CI，云端 Webhook 仍需上游适配器或本机中继；一次 POST 一个事件，映射只支持简单路径，不替代上游的签名验证与批量能力。
+- **验证**：108 个离线测试；`audit:event-format` 隔离 Electron 真实 HTTP 全链（样例校验 / 401 / 映射转发 / 就绪检查 / 折叠态重挂载 / 保存后迁移）；类型检查、生产构建、对比度硬失败 0；回归循环平台与飞书审批全部真实隔离审计。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -75,7 +75,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 ## 界面一览
 
-截图均由 `npm run docs:capture` 启动当前 Electron 构建、写入隔离演示数据后自动采集，不包含个人配置、真实问答、密钥或本地文件内容。图中主题为浅色预设「冰川控制中心」（冷蓝浅色玻璃）；终端、录屏工坊等自带独立暗色工作区的界面仍按各自设计呈现。
+截图来自 `npm run docs:capture` 与隔离审计（`audit:event-format`），均启动当前 Electron 构建、写入隔离演示数据后自动采集，不包含个人配置、真实问答、密钥或本地文件内容。图中主题为浅色预设「冰川控制中心」（冷蓝浅色玻璃）；终端、录屏工坊等自带独立暗色工作区的界面仍按各自设计呈现。
 
 <table>
 <tr>
@@ -91,7 +91,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 <td width="50%" align="center"><img src="screenshots/review-v181.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v181.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v190.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
 <td width="50%" align="center"><img src="screenshots/recording-v181.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
@@ -108,7 +108,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 | 分区 | 当前能力 |
 |---|---|
 | **Agents** | Claude Code/Codex 会话聚合；运行、等待、审批、完成状态；风险分级；允许/拒绝；拒绝理由回传；git 变更小结；跳回原终端；会话时间线；审批策略自动放行与本会话放行；模型与上下文占用显示 |
-| **循环** | 后台自主 Agent 循环（[agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，任意 CLI Agent 可被调度）的监控、拍板、编排与验收：**流水线可视化**（七阶段系统管道 + 每规则一行拓扑，动画由真实 SSE 事实驱动，多事件并行可看分流）；**可视化编排工作台**（事件来源/规则回路/Agent/通道/全局表单化，官方 check 校验、自动备份、热载生效，**路由体检 + 事件试投**列出断链/重叠/自触发且不发送真实事件）；**计划控制平面**（Plan IR、版本库、部署/回滚、规则→计划版本绑定、计划库与可点节点 Inspector）；**AI 编排**（本机 Claude/Codex 规划，plan.json/工作区时间线可见、可停止、可多轮修订，支持 1–5 条规则 Bundle 与候选验收编辑）；**统一 Run Trace 与验收包**（命令/产物/JSON/读回/git/人工裁决，失败可生成反馈建议并一键带回修订）；待拍板卡片（选项/推荐/自由回答、30 分钟琥珀升级、**投递失败告警**）；SSE 增量流实时（断线退避重连、水位持久化、缺口提示、按 seq 续读）；进行中轮次（Agent 名/重试等待/停止中/会话深链）；规则暂停/恢复/立即运行/**补跑跳过事件**（两步确认）；被跳过事件列表与别处定时任务；用量（未上报轮数如实单列）；复查倒计时；why 时间线；新卡与命令审批同权重置顶提醒；完成轮次进复盘流水；分页与推送节流适配规模；本机中台自动发现、多实例隔离、未装一键复制安装命令、无密钥只读降级；Provider 能力（含检查点/交接）如实声明 |
+| **循环** | 后台自主 Agent 循环（[agent-autoloop](https://github.com/KKKKhazix/agent-autoloop)，任意 CLI Agent 可被调度）的监控、拍板、编排与验收：**流水线可视化**（七阶段系统管道 + 每规则一行拓扑，动画由真实 SSE 事实驱动，多事件并行可看分流）；**可视化编排工作台**（事件来源/规则回路/Agent/通道/全局表单化，官方 check 校验、自动备份、热载生效，**路由体检 + 事件试投**列出断链/重叠/自触发且不发送真实事件；**通用事件接入**把任意 JSON 按路径映射成 type/subject/id，经本机入站口与来源密钥触发规则）；**计划控制平面**（Plan IR、版本库、部署/回滚、规则→计划版本绑定、计划库与可点节点 Inspector）；**AI 编排**（本机 Claude/Codex 规划，plan.json/工作区时间线可见、可停止、可多轮修订，支持 1–5 条规则 Bundle 与候选验收编辑）；**统一 Run Trace 与验收包**（命令/产物/JSON/读回/git/人工裁决，失败可生成反馈建议并一键带回修订）；待拍板卡片（选项/推荐/自由回答、30 分钟琥珀升级、**投递失败告警**）；SSE 增量流实时（断线退避重连、水位持久化、缺口提示、按 seq 续读）；进行中轮次（Agent 名/重试等待/停止中/会话深链）；规则暂停/恢复/立即运行/**补跑跳过事件**（两步确认）；被跳过事件列表与别处定时任务；用量（未上报轮数如实单列）；复查倒计时；why 时间线；新卡与命令审批同权重置顶提醒；完成轮次进复盘流水；分页与推送节流适配规模；本机中台自动发现、多实例隔离、未装一键复制安装命令、无密钥只读降级；Provider 能力（含检查点/交接）如实声明 |
 | **验收** | 计划审阅仍在此进行（Markdown 方案、批准/带理由打回、等待时长、终端定位）；会话结束自动留档最后回复、变更文件与计划原文，按「计划 → 实际改动 → 未验证项」对照；改动按会话基线归属（不含你之前的未提交改动，会话期间提交掉的文件也计入并标「已提交」），计划外判定按**路径级**（精确文件/目录/同名文件，不再用全文子串），验证命令判定走共享规则——覆盖前端/后端工具链、MATLAB/Simulink 回归（`matlab -batch`、`runtests`、`sltest`、`slcoverage`）、C/C++ 构建与测试（cmake/make/ctest/gcc/clang-tidy/cppcheck）与 CANoe，并支持全局/按项目补充规则；验证记录带真实退出码/耗时，失败命令直接进未验证项；**项目级门禁**（验证必须全部退出 0、最少验证条数、受保护路径不得改动）未满足时「标记已验收」要二次确认，确认后留痕；未验证项可一键整理成追问，复制或按会话 id 续跑（`claude --resume` / `codex exec resume`）让它补齐，续跑证据并回原记录且只看每条命令的最新结果；计划项可一键转待办（带验收标准），整条验收可导出 Markdown 凭证存便签，凭证会抽出计划/路径/回复里的需求编号（`SWR-123`、`SourceID:` 等）做需求追溯；记录支持项目筛选、全文搜索与二次确认批量删除 |
 | **问答** | OpenAI 兼容云模型（含 Ollama / LM Studio 本地端点预设）、Anthropic Messages API 与本机 Claude Code/Codex；供应商/账号原子切换与回答模型标记；15 种单轮回答方法与本地智能推荐；23 种附着气泡的深度分析；会话分支树与任意节点 Fork；长期记忆、持续指令和上下文钉选/排除；多模型并行、共识与辩论；每条回答气泡内的连续追问支线；引用追问；对话写入知识库；会话导出 Markdown；动态灵感推荐 |
 | **提示词** | 分组树与搜索；拼音改组名（选词不误保存）；变量填槽、版本对比、批量移组与回收站；复制或直发问答、终端 |
@@ -202,7 +202,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.8.1.exe
+Agentic-Island-Setup-1.9.0.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。
@@ -283,6 +283,7 @@ npm run audit:contrast  # 两主题：13 个主分区与 Studio、向导、预�
 npm run audit:super-chain -- --both  # 空配置建链、断点续写、Profile 文件导入导出与未路由入口
 npm run audit:super-plans            # 计划真实 IPC 入库→部署→绑定→计划库→计划图节点 Inspector
 npm run audit:super-routing          # 编排工作台路由体检与事件试投（命中/无人接手）
+npm run audit:event-format           # 任意 JSON → 路径映射 → 本机入站口真实 HTTP（401/映射/迁移）
 npm run audit:feishu-approval        # 隔离 Electron：真实 lark-cli 身份 + dry-run 测试卡 + 配置启停
 npm run audit:super-mcp              # MCP 8 工具与常驻 GUI 并存
 npm run audit:super-matlab           # 可选：R2023b webwrite → 临时中台 → SSE → 真实排队轮次（不启动 worker）
@@ -300,7 +301,7 @@ npm run demo:plan       # 向运行中的应用注入计划审阅演示
 npm run probe           # hooks 接入诊断与事件跟踪
 ```
 
-`npm test` 当前顺序执行 106 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决与 CLI 参数隔离。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
+`npm test` 当前顺序执行 108 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；通用事件接入覆盖任意 JSON 路径映射、本机入站鉴权/事件 id 去重/失败日志/规则保存后对账；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决与 CLI 参数隔离。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
 
 `.github/workflows/release.yml` 提供可重复的 Windows Release 门禁：在 GitHub Windows runner 上重新安装依赖、执行类型检查和全部离线测试、生成 NSIS 安装包与 SHA-256，并上传到指定草稿 Release 后发布。
 

@@ -41,7 +41,7 @@ export function matlabSerial(rules: AutoloopRuleDef[], selected: ReadonlySet<str
 }
 
 export const SOURCE_TEMPLATES = [
-  { id: 'http', label: '本机 HTTP', desc: 'curl、脚本或 CI 都能用来源密钥投递事件。' },
+  { id: 'http', label: '本机 HTTP', desc: '本机脚本 / CI 用来源密钥投递事件；支持任意 JSON 按路径映射成 type/subject。' },
   { id: 'github', label: 'GitHub', adapter: 'github', desc: '使用 GitHub Webhook 适配器；保存后配置验签密钥。' },
   { id: 'gitlab', label: 'GitLab', adapter: 'gitlab', desc: '使用 GitLab Webhook 适配器；保存后配置验签密钥。' },
   { id: 'folder', label: '目录轮询', desc: '定时运行确定性脚本，让新文件成为 folder.created 事件。' },

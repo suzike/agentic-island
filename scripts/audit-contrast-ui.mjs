@@ -546,7 +546,7 @@ try {
     const source = `(${findText(body, '.sp-entry span', 'github')})?.closest('.sp-entry')`
     await press('展开 GitHub 来源', `(${source})?.querySelector('button:not([title])')`)
     await shot('loop:studio:source', source, findText(source, 'span', '事件 API 密钥'), ['事件 API 密钥', 'Webhook 验签密钥'])
-    const emit = `(${findText(source, 'strong', '发射片段与路由')})?.closest('section')`
+    const emit = `(${findText(source, 'strong', '发射 / 入站与路由')})?.closest('section')`
     await fill(`${theme}/发射事件类型`, `(${emit})?.querySelector('input[placeholder^="事件类型"]')`, 'issues.opened')
     await press('预演（不发送）', btn(emit, '预演当前草稿'))
     const route = `Array.from((${emit})?.querySelectorAll('div') || []).find(el => el.childElementCount === 0 && el.textContent.startsWith('离线预演：github · issues.opened') && el.textContent.includes('处理意见'))`

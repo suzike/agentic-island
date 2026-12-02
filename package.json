@@ -1,6 +1,6 @@
 {
   "name": "agentic-island",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "常驻 Windows 屏幕顶部的 AI 编码 Agent 状态监控、审批与协作面板",
   "main": "./out/main/index.js",
   "author": "Agentic-Island",
@@ -32,6 +32,7 @@
     "audit:super-plans": "node scripts/audit-super-plans.mjs",
     "audit:super-routing": "node scripts/audit-super-routing.mjs",
     "audit:feishu-approval": "node scripts/audit-feishu-approval.mjs",
+    "audit:event-format": "node scripts/audit-event-format.mjs",
     "audit:super-chain": "node scripts/audit-super-chain.mjs",
     "audit:super-matlab": "node --experimental-strip-types scripts/audit-super-matlab.mjs",
     "audit:super-mcp": "node scripts/audit-super-mcp.mjs",
