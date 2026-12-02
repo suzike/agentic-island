@@ -2,6 +2,14 @@
 
 本项目遵循语义化版本。日期使用 Asia/Shanghai。
 
+## [1.9.2] - 2026-12-02
+
+补全 1.9.1 的请求头边界：自动更新器走的是 Electron `net.request`（`ClientRequest` + SimpleURLLoader），不在 `net.fetch` 包装范围内。
+
+- **`net.request` 同样入口防御**：在 `options.headers` 进入 native 前做同一套 `guardHeaders`——非敏感头（如 `link`）丢弃；`authorization`/`cookie`/签名/校验类敏感头或控制字符返回 `HeaderValueError`，请求不发出；ASCII 与非字符串值原样。现在 `global fetch` / `net.fetch` / `net.request` 三条主进程网络路径都受保护。
+- **Electron 隔离验证**：raw `net.request` 带非法 `link` 会把脏值发出去；守卫后服务端收不到 `link`；非法 `authorization` 被显式拒绝。
+- 其余行为与 1.9.1/1.9.0 一致；离线测试仍 **109**。
+
 ## [1.9.1] - 2026-12-02
 
 稳定性补丁：防止偶发的非 Latin1 请求头让主进程抛出未捕获异常、弹出模态框并阻塞事件循环（整岛卡住）。

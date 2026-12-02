@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.9.1](https://img.shields.io/badge/release-v1.9.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.1)
+[![Release v1.9.2](https://img.shields.io/badge/release-v1.9.2-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.2)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.1 · 循环编排中的通用事件映射与本机入站口" width="880"/>
+<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.2 · 循环编排中的通用事件映射与本机入站口" width="880"/>
 
 </div>
 
@@ -35,7 +35,7 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.9.1 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
+## v1.9.2 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
 
 循环编排不再只接受手填的 type/subject：任意来源的 JSON 在来源卡里声明路径映射，本机脚本/CI 用来源密钥 POST 到入站口，就会自动归一化并触发规则。想要新接入，不再需要改代码或写上游适配器，在编排工作台里自己配。
 
@@ -45,7 +45,7 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 - **去重与排错**：事件 id 透传上游去重，Webhook 重试不会重复启动 Agent；回执显示派发/暂停条数与“重复事件，已去重”。错误密钥、超限、坏报文、转发失败都会进入“本次运行最近入站”，但绝不记录密钥或原始载荷。
 - **安全与前提**：仅回环监听、来源密钥常量时间比较、错误预检、损坏映射文件先备份、发现文件不抢存活实例；面板用“来源已保存/中台可用 · API 密钥 · 入站口”三项检查明确告诉你还差什么；改名/删除不会自动迁移或吊销已有密钥，会显式提示重新生成。
 - **范围**：本机入站服务脚本/CI，云端 Webhook 仍需上游适配器或本机中继；一次 POST 一个事件，映射只支持简单路径，不替代上游的签名验证与批量能力。
-- **稳定性补丁（1.9.1）**：某些本机缓存/Cookie/旧配置会把 U+2018 等非 Latin1 字符带进出站请求头，Electron 会抛未捕获异常并弹模态框，阻塞主进程。现在在 `global fetch` / `net.fetch` 的 `init.headers` 边界处理：非敏感头（如 `link`）丢弃，敏感头/控制字符显式失败，ASCII 原样；不再让整岛卡死。
+- **稳定性补丁（1.9.2）**：某些本机缓存/Cookie/旧配置会把 U+2018 等非 Latin1 字符带进出站请求头，Electron 会抛未捕获异常并弹模态框，阻塞主进程。现在在 `global fetch` / `net.fetch` / `net.request` 的请求头入口处理：非敏感头（如 `link`）丢弃，敏感头/控制字符显式失败，ASCII 原样；不再让整岛卡死。
 - **验证**：109 个离线测试（新增 `test-header-safety`）；`audit:event-format` 隔离 Electron 真实 HTTP 全链（样例校验 / 401 / 映射转发 / 就绪检查 / 折叠态重挂载 / 保存后迁移）；类型检查、生产构建、对比度硬失败 0；回归循环平台与飞书审批全部真实隔离审计。
 
 
@@ -203,7 +203,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.9.1.exe
+Agentic-Island-Setup-1.9.2.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

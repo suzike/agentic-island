@@ -76,7 +76,24 @@ export function installSafeGlobalFetch(): void {
   try { g.fetch = wrapFetch(g.fetch, 'global-fetch'); g.__islandSafeFetch = true } catch { /* 不可写时保持原样 */ }
 }
 
-/** electron net.fetch（RSS / LLM / GitHub / 日历 / 更新器走它）。 */
+/** electron net.request（自动更新器走它；ClientRequest 的 ByteString 转换在这里）。 */
+export async function installSafeNetRequest(): Promise<void> {
+  const g = globalThis as unknown as { __islandSafeNetRequest?: boolean }
+  if (g.__islandSafeNetRequest) return
+  try {
+    const { net } = await import('electron')
+    const original = net.request.bind(net)
+    net.request = ((options: Record<string, unknown>) => {
+      const headers = (options as { headers?: HeadersInit }).headers
+      const guarded = guardHeaders(headers)
+      if (guarded.error) throw new HeaderValueError(guarded.error)
+      return original(guarded.headers ? { ...options, headers: guarded.headers } : options)
+    }) as typeof net.request
+    g.__islandSafeNetRequest = true
+  } catch { /* 包装失败不影响启动；调用方仍可能抛原始异常 */ }
+}
+
+/** electron net.fetch（RSS / LLM / GitHub / 日历走它）。 */
 export async function installSafeNetFetch(): Promise<void> {
   const g = globalThis as unknown as { __islandSafeNetFetch?: boolean }
   if (g.__islandSafeNetFetch) return
