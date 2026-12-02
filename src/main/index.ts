@@ -405,6 +405,22 @@ const getFeishuGateway = (): FeishuApprovalGateway => {
         if (!store.hasPending(requestId)) return false
         store.decide(requestId, decision, reason)
         return true
+      },
+      readRuleAlerts: () => superStore.snapshot().rules.flatMap((r) => {
+        const grade = r.provider === 'autoloop' ? getRuleHealth().score(r.name).grade : null
+        if (!r.paused && grade !== 'D') return []
+        return [{
+          provider: r.provider,
+          rule: r.name,
+          reason: r.paused ? (r.pauseReason || '规则已暂停') : `健康度 ${grade}`,
+          paused: r.paused,
+          grade
+        }]
+      }),
+      ruleAction: async (provider, rule, action) => {
+        const p = superStore.find(provider)
+        if (!p?.ruleAction) return { ok: false, error: '该循环不支持规则操作' }
+        return p.ruleAction(rule, action, { reason: '飞书远程操作' })
       }
     })
   }
@@ -3776,7 +3792,7 @@ function wireFeishuApprovalIpc(): void {
   const deniedStatus = (): FeishuApprovalStatus => ({
     available: false, version: null, appId: null, userOpenId: null, botReady: false,
     running: false, consumeRunning: false, lastEventAt: null, lastPollAt: null,
-    tracked: 0, handled: 0, errors: [], config: { ...DEFAULT_FEISHU_CONFIG }, warning: '仅主窗口可以读取飞书审批状态'
+    tracked: 0, trackedRules: 0, handled: 0, errors: [], config: { ...DEFAULT_FEISHU_CONFIG }, warning: '仅主窗口可以读取飞书审批状态'
   })
   ipcMain.handle('feishu-approval-status', async (e): Promise<FeishuApprovalStatus> => {
     if (!ipcOwnerOk(e)) return deniedStatus()

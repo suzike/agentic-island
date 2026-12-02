@@ -1721,6 +1721,8 @@ export interface FeishuApprovalConfig {
   pollSec: number
   /** 卡片正文是否展示完整命令/计划（默认 true；群聊建议关） */
   includeCommand: boolean
+  /** 规则暂停/健康度 D 时也推一张可远程恢复/暂停/运行的操作卡 */
+  enableRuleCards?: boolean
   /** 最近一次保存时间（主进程写入） */
   updatedAt?: number
 }
@@ -1740,6 +1742,8 @@ export interface FeishuApprovalStatus {
   lastPollAt: number | null
   /** 当前跟踪的待审批卡片数 / 已处理动作数（本次进程） */
   tracked: number
+  /** 当前跟踪的规则操作卡数 */
+  trackedRules: number
   handled: number
   errors: string[]
   config: FeishuApprovalConfig
