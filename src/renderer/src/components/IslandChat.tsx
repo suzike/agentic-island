@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUp, ArrowUpRight, Bookmark, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pin, Quote, RefreshCw, Scale, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
 import type { AnswerAnalysis, AnswerAnalysisAction, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
 import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
 import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
@@ -119,11 +119,11 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
       {live.text && <AnswerProse><Markdown text={live.text} /></AnswerProse>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ display: 'inline-block', width: 7, height: 12, borderRadius: 2, background: sem.run, animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
-        <span style={{ ...text.faint(), fontSize: 9 }}>{live.engine === 'claude' ? 'Claude Code' : 'Codex'} 执行中 · 需审批的操作会弹到 Agents 分区</span>
+        <span style={{ ...text.faint(), fontSize: 9 }}>{live.engine === 'llm' ? '云端模型生成中 · 可随时停止' : `${live.engine === 'claude' ? 'Claude Code' : 'Codex'} 执行中 · 需审批的操作会弹到 Agents 分区`}</span>
         <span style={{ flex: 1 }} />
         <span
           className="hv"
-          onClick={() => island.agentCliCancel(live.engine)}
+          onClick={() => { if (live.engine === 'llm') island.llmCancel(live.runId || ''); else island.agentCliCancel(live.engine, live.runId) }}
           style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', borderRadius: R.pill, background: semBg(sem.danger, 0.18), color: sem.danger, fontSize: 9.5, fontWeight: 700 }}
         >
           <Square size={9} strokeWidth={2} fill="currentColor" />停止
@@ -164,12 +164,16 @@ function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element | null 
   )
 }
 
-function ModelStamp({ label }: { label?: string }): React.JSX.Element | null {
-  if (!label) return null
+function ModelStamp({ label, usage }: { label?: string; usage?: ChatMessage['usage'] }): React.JSX.Element | null {
+  if (!label && !usage) return null
+  const total = (usage?.inputTokens || 0) + (usage?.outputTokens || 0)
+  const tokenText = total > 0 ? (total >= 1000 ? `${(total / 1000).toFixed(total >= 10000 ? 0 : 1)}k tokens` : `${total} tokens`) : ''
+  const costText = usage?.costUsd ? `$${usage.costUsd >= 0.01 ? usage.costUsd.toFixed(2) : usage.costUsd.toFixed(4)}` : ''
   return (
-    <div title="本条回答实际使用的模型" style={{ display: 'flex', alignItems: 'center', gap: 4, color: ink(3), fontSize: 10, lineHeight: 1.2 }}>
+    <div title="本条回答实际使用的模型与用量" style={{ display: 'flex', alignItems: 'center', gap: 4, color: ink(3), fontSize: 10, lineHeight: 1.2 }}>
       <Brain size={10} strokeWidth={1.8} style={{ flex: 'none' }} />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+      {label && <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>}
+      {(tokenText || costText) && <span style={{ ...text.faint(), fontSize: 9, flex: 'none' }}>· {[tokenText, costText].filter(Boolean).join(' · ')}</span>}
     </div>
   )
 }
@@ -340,6 +344,9 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [advanceIdx, setAdvanceIdx] = useState<number | null>(null)
   const [messageMenuIdx, setMessageMenuIdx] = useState<number | null>(null)
   const [pendingForkIdx, setPendingForkIdx] = useState<number | null>(null)
+  const [editIdx, setEditIdx] = useState<number | null>(null)
+  const [editText, setEditText] = useState('')
+  const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null)
   const [analysisBusy, setAnalysisBusy] = useState<{ msgIndex: number; action: Exclude<AnswerAnalysisAction, 'council'>; label: string } | null>(null)
   const [answerMethodOpen, setAnswerMethodOpen] = useState(false)
   const [answerMethodGroup, setAnswerMethodGroup] = useState<AnswerMethodGroup | 'recommended'>('recommended')
@@ -349,10 +356,33 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [notice, setNotice] = useState('')
   // 本地 Agent 斜杠命令：输入以 `/` 开头（还没有空格参数）时在输入框上方列候选
   const [slashIdx, setSlashIdx] = useState(0)
+  const [atBottom, setAtBottom] = useState(true)
+  const [expandedMsgs, setExpandedMsgs] = useState<Set<number>>(() => new Set())
+  const [readerIdx, setReaderIdx] = useState<number | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const [composerFocused, setComposerFocused] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const searchHits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return []
+    return p.messages.map((m, mi) => ({
+      mi,
+      role: m.role === 'user' ? '我' : '回答',
+      text: (m.text || blocksToText(m.blocks || [])).replace(/\s+/g, ' ').trim()
+    })).filter((item) => item.text.toLowerCase().includes(q)).slice(0, 30)
+  }, [p.messages, searchQuery])
   const slashQuery = slashFilterQuery(composer.text)
   const slashMatches = slashQuery === null
     ? []
     : (p.slashItems || []).filter((item) => item.name.toLowerCase().includes(slashQuery.toLowerCase())).slice(0, 8)
+  const promptMatches = slashQuery === null
+    ? []
+    : (p.slashPrompts || []).filter((item) => item.label.toLowerCase().includes(slashQuery.toLowerCase()) || item.text.toLowerCase().includes(slashQuery.toLowerCase())).slice(0, 6)
+  const picks: { id: string; label: string; desc: string; insert: string }[] = [
+    ...slashMatches.map((item) => ({ id: item.id, label: '/' + item.name, desc: `${item.kind === 'skill' ? '技能' : '命令'} · ${item.description}`, insert: '/' + item.name + ' ' })),
+    ...promptMatches.map((item) => ({ id: 'prompt:' + item.id, label: item.label, desc: `模板 · ${item.text.replace(/\s+/g, ' ').slice(0, 46)}`, insert: item.text }))
+  ]
   useEffect(() => { setSlashIdx(0) }, [slashQuery])
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
   const [councilMode, setCouncilMode] = useState<'parallel' | 'consensus' | 'debate'>('consensus')
@@ -488,12 +518,43 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
     setSel(null)
   }
 
-  // 新消息自动滚到底部（含本地 Agent 流式更新：正文/思考长度、步骤数变化都触发跟随）
+  // 新消息自动滚到底部；但用户往上读长回答时不能被流式更新拽回底部。
+  // 只有"本来就在底部附近"或"刚发出新问题"才跟随。
   const lastMsg = p.messages[p.messages.length - 1]
+  const stickBottomRef = useRef(true)
   useEffect(() => {
     const el = boxRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (lastMsg?.role === 'user' || stickBottomRef.current) el.scrollTop = el.scrollHeight
   }, [p.messages.length, lastMsg?.typing, lastMsg?.live?.text.length, lastMsg?.live?.think.length, lastMsg?.live?.steps.length])
+  const scrollToBottom = (): void => {
+    const el = boxRef.current
+    if (!el) return
+    stickBottomRef.current = true
+    setAtBottom(true)
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }
+  const toggleExpanded = (mi: number): void => {
+    setExpandedMsgs((prev) => {
+      const next = new Set(prev)
+      if (next.has(mi)) next.delete(mi); else next.add(mi)
+      return next
+    })
+  }
+  useEffect(() => {
+    if (readerIdx === null) return
+    const onKey = (event: KeyboardEvent): void => { if (event.key === 'Escape') setReaderIdx(null) }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [readerIdx])
+  const onDropFiles = (event: React.DragEvent): void => {
+    event.preventDefault()
+    setDragOver(false)
+    const files = Array.from(event.dataTransfer?.files || []).slice(0, 6)
+    for (const file of files) {
+      void readAttachment(file).then((att) => p.onAttach(att.type, att))
+    }
+  }
 
   const followupSignal = p.messages.reduce((sum, message) => sum + (message.followups || []).reduce((inner, item) => inner + 1 + (item.typing ? 1 : 0) + (item.live?.text.length || 0), 0), 0)
   useEffect(() => {
@@ -529,9 +590,41 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 {knowledgeBusy ? '保存中' : '保存会话'}
               </Chip>
             )}
+            <Chip icon={Search} active={searchOpen} onClick={() => setSearchOpen((v) => !v)} title="在本次对话里搜索消息">搜索</Chip>
             <span style={{ flex: 1, minWidth: 4 }} />
             <span style={{ ...text.faint(), fontSize: 9, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.branch.title}</span>
           </div>
+
+          {searchOpen && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: 8, ...surface.inset(), borderRadius: R.md }}>
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                autoFocus
+                placeholder="搜索本次对话的消息…"
+                style={{ width: '100%', boxSizing: 'border-box', ...surface.card(), border: 'none', outline: 'none', color: ink(1), fontSize: FS.small, padding: '5px 9px' }}
+              />
+              {searchQuery.trim() && (searchHits.length > 0
+                ? searchHits.map((hit) => (
+                  <button
+                    key={hit.mi}
+                    type="button"
+                    className="hv"
+                    onClick={() => {
+                      setSearchOpen(false)
+                      stickBottomRef.current = false
+                      document.querySelector(`[data-message-index="${hit.mi}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+                    }}
+                    style={{ display: 'flex', alignItems: 'baseline', gap: 6, padding: '4px 6px', border: 'none', borderRadius: R.sm, background: fill(1), color: ink(2), fontFamily: 'var(--font)', textAlign: 'left', cursor: 'pointer' }}
+                  >
+                    <span style={{ ...text.faint(), flex: 'none', fontSize: 8.5 }}>{hit.role}</span>
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 9.5 }}>{hit.text.slice(0, 90)}</span>
+                  </button>
+                ))
+                : <span style={{ ...text.faint(), fontSize: 9, padding: '2px 4px' }}>没有匹配的消息</span>
+              )}
+            </div>
+          )}
 
           {notice && <div style={{ padding: '6px 10px', borderRadius: R.md, background: semBg(notice.includes('失败') || notice.includes('请先') ? sem.danger : sem.calm, 0.12), color: notice.includes('失败') || notice.includes('请先') ? sem.danger : sem.calm, fontSize: FS.tiny }}>{notice}</div>}
           {councilBusy && <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '6px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), color: ink(2), fontSize: FS.tiny }}><span style={{ width: 7, height: 7, borderRadius: 999, background: accent(), animation: 'ai-dotpulse 1s ease-in-out infinite' }} />多个模型正在处理当前问题，完成后结果会附加到原回答。</div>}
@@ -587,6 +680,9 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 <span style={{ flex: 1 }} />
                 <span style={{ ...text.faint(), alignSelf: 'center', fontVariantNumeric: 'tabular-nums' }}>约 {contextStats.estimatedTokens.toLocaleString()} tokens</span>
               </div>
+              <div style={{ ...text.faint(), fontSize: 8.5, lineHeight: 1.5 }}>
+                本轮请求携带：最近 {contextStats.included} 条{contextStats.pinned ? `（含置顶 ${contextStats.pinned} 条）` : ''}；更早内容会自动省略——需要保留请置顶，或用「从对话更新」压缩成长期记忆。
+              </div>
               <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ ...text.overline() }}>本次对话规则 · 每轮持续生效</span>
                 <textarea value={p.instruction || ''} onChange={(event) => p.onSetInstruction?.(event.target.value)} rows={2} placeholder="例如：始终以资深 TypeScript 架构师视角回答，先指出风险再给方案。" className="ai-scroll" style={{ ...surface.card(), border: 'none', outline: 'none', resize: 'vertical', minHeight: 42, maxHeight: 100, padding: '7px 9px', color: ink(1), fontSize: FS.small, lineHeight: 1.5, fontFamily: 'var(--font)' }} />
@@ -635,14 +731,22 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
         </>
       )}
       {p.messages.length > 0 && (
+        <div style={{ position: 'relative', minWidth: 0 }}>
         <div
           ref={boxRef}
           className="ai-scroll"
+          onScroll={() => {
+            const el = boxRef.current
+            if (!el) return
+            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            stickBottomRef.current = near
+            setAtBottom(near)
+          }}
           style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: p.maxH ?? 230, overflowY: 'auto', paddingRight: 2, scrollBehavior: 'smooth' }}
         >
           {p.messages.map((m, mi) =>
             m.role === 'user' ? (
-              <motion.div key={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-end', maxWidth: '86%', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
+              <motion.div key={mi} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-end', maxWidth: '86%', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
                 {(m.quotes?.length ?? 0) > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', alignItems: 'stretch' }}>
                     {m.quotes!.map((q) => (
@@ -668,7 +772,21 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                     ))}
                   </div>
                 )}
-                {!!m.text && (
+                {editIdx === mi ? (
+                  <div style={{ width: '100%', minWidth: 220, display: 'flex', flexDirection: 'column', gap: 5, padding: 7, ...surface.inset(), borderRadius: R.md }}>
+                    <textarea
+                      value={editText}
+                      onChange={(e) => setEditText(e.target.value)}
+                      rows={2}
+                      className="ai-scroll"
+                      style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', minHeight: 46, maxHeight: 140, outline: 'none', border: 'none', background: 'transparent', color: ink(1), fontSize: FS.small, lineHeight: 1.5, fontFamily: 'var(--font)' }}
+                    />
+                    <div style={{ display: 'flex', gap: 5, justifyContent: 'flex-end' }}>
+                      <Button variant="ghost" sm onClick={() => setEditIdx(null)}>取消</Button>
+                      <Button variant="primary" sm disabled={!editText.trim()} onClick={() => { p.onEditResend?.(mi, editText.trim()); setEditIdx(null) }}>保存并重发</Button>
+                    </div>
+                  </div>
+                ) : !!m.text && (
                   <div
                     onContextMenu={p.enableQuote ? onAiSelect : undefined}
                     style={{ padding: '9px 13px', borderRadius: '14px 14px 4px 14px', background: `linear-gradient(180deg, ${accent(0.52)}, ${accent(0.44)})`, color: solidInk(), fontSize: FS.body, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word', boxShadow: `0 3px 12px -4px ${accent(0.5, 0.35)}, inset 0 1px 0 rgba(255,255,255,0.12)`, userSelect: p.enableQuote ? 'text' : undefined, cursor: p.enableQuote ? 'text' : undefined }}
@@ -686,14 +804,21 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 {/* 用户消息只留一个明确的二级入口。 */}
                 <div className="row-acts" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {m.ts && <span style={{ ...text.faint(), fontSize: 9 }}>{fmtTs(m.ts)}</span>}
-                  <Chip icon={MoreHorizontal} active={messageMenuIdx === mi} onClick={() => { setMessageMenuIdx((value) => value === mi ? null : mi); setAdvanceIdx(null) }} style={{ fontSize: FS.tiny, padding: '2px 8px' }}>更多</Chip>
+                  <Chip icon={MoreHorizontal} active={messageMenuIdx === mi} onClick={() => { setMessageMenuIdx((value) => value === mi ? null : mi); setAdvanceIdx(null); setPendingDeleteIdx(null) }} style={{ fontSize: FS.tiny, padding: '2px 8px' }}>更多</Chip>
                 </div>
                 {messageMenuIdx === mi && (
                   <motion.div variants={fadeScaleIn} initial="initial" animate="animate" style={{ alignSelf: 'stretch', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 5, padding: 6, ...surface.inset() }}>
                     {p.onSetContextMode && <Button variant="ghost" sm onClick={() => { changeContextMode(mi, m.contextMode === 'pinned' ? 'normal' : 'pinned'); setMessageMenuIdx(null) }}><Pin size={11} />{m.contextMode === 'pinned' ? '取消重要标记' : '标为重要内容'}</Button>}
                     {p.onSetContextMode && <Button variant="ghost" sm onClick={() => { changeContextMode(mi, m.contextMode === 'excluded' ? 'normal' : 'excluded'); setMessageMenuIdx(null) }}><EyeOff size={11} />{m.contextMode === 'excluded' ? '恢复给模型' : '不再发送给模型'}</Button>}
                     {p.onFork && <Button variant="ghost" sm disabled={p.busy} onClick={() => { setPendingForkIdx(mi); setMessageMenuIdx(null) }}><GitFork size={11} />从这里建分支</Button>}
+                    {p.onEditResend && <Button variant="ghost" sm disabled={p.busy} onClick={() => { setEditText(m.text || ''); setEditIdx(mi); setMessageMenuIdx(null) }}><Pencil size={11} />编辑并重发</Button>}
                     <Button variant="ghost" sm onClick={() => { copyText(m.text || ''); setMessageMenuIdx(null) }}><Copy size={11} />复制问题</Button>
+                    {p.onDeleteTurn && (
+                      <Button variant={pendingDeleteIdx === mi ? 'danger' : 'ghost'} sm onClick={() => {
+                        if (pendingDeleteIdx === mi) { p.onDeleteTurn?.(mi); setPendingDeleteIdx(null); setMessageMenuIdx(null) }
+                        else setPendingDeleteIdx(mi)
+                      }}><X size={11} />{pendingDeleteIdx === mi ? '确认删除这一轮' : '删除这一轮'}</Button>
+                    )}
                   </motion.div>
                 )}
                 {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
@@ -709,8 +834,27 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 >
                   {m.typing && <TypingDots />}
                   {m.live && <AgentLiveBody live={m.live} />}
-                  {!m.typing && !m.live && <ModelStamp label={m.modelLabel} />}
-                  <AnswerBody blocks={m.blocks} />
+                  {!m.typing && !m.live && <ModelStamp label={m.modelLabel} usage={m.usage} />}
+                  {(() => {
+                    const bodyText = blocksToText(m.blocks || [])
+                    const long = bodyText.length > 4000
+                    const collapsed = long && !expandedMsgs.has(mi)
+                    return (
+                      <>
+                        <div style={collapsed ? { position: 'relative', maxHeight: 420, overflow: 'hidden' } : undefined}>
+                          <AnswerBody blocks={m.blocks} />
+                          {collapsed && (
+                            <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 44, pointerEvents: 'none', background: 'linear-gradient(180deg, transparent, oklch(var(--panel-hi-l) calc(0.02 * var(--css, 1)) var(--ths) / .96))' }} />
+                          )}
+                        </div>
+                        {long && (
+                          <button type="button" onClick={() => toggleExpanded(mi)} className="hv" style={{ alignSelf: 'flex-start', border: 'none', background: 'transparent', color: accentText(0.85), fontSize: 9.5, fontWeight: 650, cursor: 'pointer', padding: 0 }}>
+                            {collapsed ? `展开全文（${bodyText.length} 字）` : '收起长回答'}
+                          </button>
+                        )}
+                      </>
+                    )
+                  })()}
                   <ContextStatus mode={m.contextMode} />
                   {(m.variants?.length || 0) > 0 && <AnswerVariants variants={m.variants!} onAdopt={p.onAdoptVariant ? (id) => p.onAdoptVariant?.(mi, id) : undefined} />}
                   {(m.analyses?.length || 0) > 0 && <AnswerAnalyses items={m.analyses!} />}
@@ -760,9 +904,12 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                           继续追问
                         </Chip>
                       )}
+                      {(m.blocks || []).some((b) => b.t === 'note' && /^(?:请求失败|执行失败|本地 Agent：)/.test(b.text || '')) && p.onRegenerate && mi === p.messages.length - 1 && (
+                        <Chip icon={RefreshCw} onClick={() => p.onRegenerate?.(mi)} title="重新请求这条回答" style={{ fontSize: FS.tiny, padding: '2px 9px' }}>重试</Chip>
+                      )}
                       <span style={{ flex: 1 }} />
                       {p.onAdvance && <Chip icon={ShieldCheck} active={advanceIdx === mi} onClick={() => { setAdvanceIdx((value) => value === mi ? null : mi); setMessageMenuIdx(null) }} title="检查、拆解或继续深化这条回答" style={{ fontSize: FS.tiny, padding: '2px 9px' }}>分析回答</Chip>}
-                      <Chip icon={MoreHorizontal} active={messageMenuIdx === mi} onClick={() => { setMessageMenuIdx((value) => value === mi ? null : mi); setAdvanceIdx(null) }} style={{ fontSize: FS.tiny, padding: '2px 9px' }}>更多</Chip>
+                      <Chip icon={MoreHorizontal} active={messageMenuIdx === mi} onClick={() => { setMessageMenuIdx((value) => value === mi ? null : mi); setAdvanceIdx(null); setPendingDeleteIdx(null) }} style={{ fontSize: FS.tiny, padding: '2px 9px' }}>更多</Chip>
                       {m.ts && <span className="row-acts" style={{ ...text.faint(), fontSize: 9 }}>{fmtTs(m.ts)}</span>}
                     </div>
                   )}
@@ -774,6 +921,22 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                       <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>继续使用</span>
                       {p.onAddQuote && <Button variant="ghost" sm onClick={() => { p.onAddQuote?.({ text: blocksToText(m.blocks || []) }); flash('整条回答已作为引用放入输入区'); setMessageMenuIdx(null) }}><Quote size={11} />引用整条回答</Button>}
                       {p.onFork && <Button variant="ghost" sm disabled={p.busy} onClick={() => { setPendingForkIdx(mi); setMessageMenuIdx(null) }}><GitFork size={11} />从这里建分支</Button>}
+                      <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>轮次</span>
+                      {p.onRegenerate && !m.typing && !m.live && mi === p.messages.length - 1 && (
+                        <Button variant="ghost" sm disabled={p.busy} onClick={() => { p.onRegenerate?.(mi); setMessageMenuIdx(null) }}><RefreshCw size={11} />重新回答</Button>
+                      )}
+                      {p.onContinue && !m.typing && !m.live && (
+                        <Button variant="ghost" sm disabled={p.busy} onClick={() => { p.onContinue?.(mi); setMessageMenuIdx(null) }}><ArrowUpRight size={11} />继续生成</Button>
+                      )}
+                      {!m.typing && !m.live && !!blocksToText(m.blocks || []).trim() && (
+                        <Button variant="ghost" sm onClick={() => { setReaderIdx(mi); setMessageMenuIdx(null) }}><BookOpen size={11} />专注阅读</Button>
+                      )}
+                      {p.onDeleteTurn && !m.typing && !m.live && (
+                        <Button variant={pendingDeleteIdx === mi ? 'danger' : 'ghost'} sm onClick={() => {
+                          if (pendingDeleteIdx === mi) { p.onDeleteTurn?.(mi); setPendingDeleteIdx(null); setMessageMenuIdx(null) }
+                          else setPendingDeleteIdx(mi)
+                        }}><X size={11} />{pendingDeleteIdx === mi ? '确认删除这一轮' : '删除这一轮'}</Button>
+                      )}
                       <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>沉淀与复用</span>
                       {p.onSaveKnowledge && <Button variant="ghost" sm disabled={knowledgeBusy} onClick={() => { void saveKnowledge('message', mi); setMessageMenuIdx(null) }}><Library size={11} />保存到知识库</Button>}
                       {/* 存为提示词：门控——仅 assistant 最终回复气泡（非 typing/live）且正文非空；走 saveAskReplyPrompt 同语义 */}
@@ -861,10 +1024,32 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
             )
           )}
         </div>
+        {!atBottom && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="hv"
+            title="回到底部"
+            style={{ position: 'absolute', right: 12, bottom: 10, zIndex: 6, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 9px', border: 'none', borderRadius: R.pill, ...surface.overlay(), color: ink(2), fontSize: 9.5, fontWeight: 650, cursor: 'pointer' }}
+          >
+            <ChevronDown size={11} strokeWidth={2.2} />回到底部
+          </button>
+        )}
+        </div>
       )}
 
       {/* composer */}
-      <div style={{ ...surface.inset(), borderRadius: R.lg, padding: SP.sm }}>
+      <div
+        style={{ position: 'relative', ...surface.inset(), borderRadius: R.lg, padding: SP.sm, boxShadow: composerFocused ? `inset 0 0 0 1px ${accent(0.6, 0.55)}` : undefined, transition: transition('box-shadow') }}
+        onDragOver={(e) => { e.preventDefault(); if (!dragOver) setDragOver(true) }}
+        onDragLeave={(e) => { if (e.currentTarget.contains(e.relatedTarget as Node)) return; setDragOver(false) }}
+        onDrop={onDropFiles}
+      >
+        {dragOver && (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: R.lg, border: `1px dashed ${accent(0.7, 0.6)}`, background: semBg(accent(), 0.1), color: accentText(), fontSize: FS.small, fontWeight: 650, pointerEvents: 'none' }}>
+            松开以添加图片/文件
+          </div>
+        )}
         {p.busy && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6, color: sem.warn, fontSize: FS.tiny }}>
             <span style={{ width: 6, height: 6, borderRadius: 999, background: sem.warn, animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
@@ -966,45 +1151,51 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
           </div>
         )}
 
-        {/* 斜杠命令候选：只在本机 Agent 引擎 + 输入仍停在 `/关键字` 时出现 */}
-        {slashMatches.length > 0 && (
-          <div className="ai-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 5, ...surface.inset(), borderRadius: R.md, maxHeight: 190, overflowY: 'auto' }}>
-            <div style={{ ...text.overline(), padding: '1px 4px' }}>命令与技能 · /{slashQuery}</div>
-            {slashMatches.map((item, i) => (
-              <button
-                key={item.id}
-                type="button"
-                onMouseDown={(e) => { e.preventDefault(); p.onText('/' + item.name + ' '); taRef.current?.focus() }}
-                className="hv"
-                style={{ display: 'flex', alignItems: 'baseline', gap: 6, padding: '4px 6px', border: 'none', borderRadius: R.sm, background: i === slashIdx ? semBg(accent(), 0.14) : 'transparent', color: ink(1), fontFamily: 'var(--font)', textAlign: 'left', cursor: 'pointer' }}
-              >
-                <span style={{ flex: 'none', fontFamily: 'ui-monospace,monospace', fontSize: 10.5, color: accentText() }}>/{item.name}</span>
-                <span style={{ ...text.faint(), fontSize: 9, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {item.kind === 'skill' ? '技能' : '命令'} · {item.description}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+        {/* 斜杠命令候选：绝对浮层，出现时不改变输入区高度（不挤压回答区） */}
+        <div style={{ position: 'relative' }}>
+          {picks.length > 0 && (
+            <div className="ai-scroll" style={{ position: 'absolute', left: 0, right: 0, bottom: 'calc(100% + 6px)', zIndex: 25, display: 'flex', flexDirection: 'column', gap: 2, padding: 5, ...surface.overlay(), borderRadius: R.md, maxHeight: 210, overflowY: 'auto' }}>
+              <div style={{ ...text.overline(), padding: '1px 4px' }}>命令 / 技能 / 模板 · /{slashQuery}</div>
+              {picks.map((item, i) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); p.onText(item.insert); taRef.current?.focus() }}
+                  className="hv"
+                  style={{ display: 'flex', alignItems: 'baseline', gap: 6, padding: '4px 6px', border: 'none', borderRadius: R.sm, background: i === slashIdx ? semBg(accent(), 0.14) : 'transparent', color: ink(1), fontFamily: 'var(--font)', textAlign: 'left', cursor: 'pointer' }}
+                >
+                  <span style={{ flex: 'none', fontFamily: 'ui-monospace,monospace', fontSize: 10.5, color: accentText() }}>{item.label}</span>
+                  <span style={{ ...text.faint(), fontSize: 9, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
-        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
           {/* 多行输入：Enter 发送 / Shift+Enter 换行，自动增高（可直接粘贴多行代码） */}
           <textarea
             ref={taRef}
             value={composer.text}
             onChange={(e) => p.onText(e.target.value)}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => setComposerFocused(false)}
             onKeyDown={(e) => {
-              if (slashMatches.length) {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, slashMatches.length - 1)); return }
+              if (picks.length) {
+                const pick = picks[Math.min(slashIdx, picks.length - 1)]
+                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, picks.length - 1)); return }
                 if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return }
-                if (e.key === 'Tab') { e.preventDefault(); p.onText('/' + slashMatches[slashIdx].name + ' '); return }
-                // 还没打全名字时 Enter 先选中候选，避免把半截 `/re` 当普通问题发出去
-                const exact = slashMatches.some((item) => item.name.toLowerCase() === (slashQuery || '').toLowerCase())
+                if (e.key === 'Tab') { e.preventDefault(); p.onText(pick.insert); return }
+                // 还没打全命令名时 Enter 先选中候选，避免把半截 `/re` 当普通问题发出去
+                const exact = (p.slashItems || []).some((item) => item.name.toLowerCase() === (slashQuery || '').toLowerCase())
                 if (e.key === 'Enter' && !e.shiftKey && !exact) {
                   e.preventDefault()
-                  p.onText('/' + slashMatches[slashIdx].name + ' ')
+                  p.onText(pick.insert)
                   return
                 }
+              }
+              if (e.key === 'ArrowUp' && !composer.text.trim()) {
+                const lastUser = [...p.messages].reverse().find((m) => m.role === 'user' && m.text?.trim())
+                if (lastUser?.text) { e.preventDefault(); p.onText(lastUser.text); return }
               }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
@@ -1034,6 +1225,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
             <IconButton icon={ImageIcon} title="图片" onClick={() => pickFiles('image/*', p.onAttach)} size={28} style={{ background: 'transparent' }} />
             <IconButton icon={Paperclip} title="文件" onClick={() => pickFiles('', p.onAttach)} size={28} style={{ background: 'transparent' }} />
             <SendBtn size={32} active={canSend} onSend={() => canSend && p.onSend()} title="发送（Enter）· 换行（Shift+Enter）" />
+          </div>
           </div>
         </div>
       </div>
@@ -1076,6 +1268,34 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
           </motion.div>
         </>
       )}
+
+      {/* 专注阅读：整条回答的大字号浮层（按需打开，不占用主界面） */}
+      {readerIdx !== null && (() => {
+        const message = p.messages[readerIdx]
+        if (!message) return null
+        return (
+          <div onClick={() => setReaderIdx(null)} style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, background: 'rgba(0,0,0,.42)' }}>
+            <motion.div
+              variants={overlayPop}
+              initial="initial"
+              animate="animate"
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: 'min(960px, 92vw)', maxHeight: '86vh', ...surface.overlay(), borderRadius: R.lg, padding: '14px 18px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <BookOpen size={13} strokeWidth={1.9} style={{ color: accentText(), flex: 'none' }} />
+                <span style={{ ...text.subtitle(), fontSize: FS.body }}>专注阅读</span>
+                <span style={{ ...text.faint(), fontSize: 9 }}>{message.modelLabel || '回答'} · {fmtTs(message.ts)}</span>
+                <span style={{ flex: 1 }} />
+                <IconButton icon={X} title="关闭（Esc）" size={24} onClick={() => setReaderIdx(null)} />
+              </div>
+              <div className="ai-scroll" style={{ overflowY: 'auto', paddingRight: 6 }}>
+                <AnswerBody blocks={message.blocks} />
+              </div>
+            </motion.div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

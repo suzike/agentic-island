@@ -109,8 +109,16 @@ const api: IslandBridgeApi = {
   },
   installHooks: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('install-hooks'),
   uninstallHooks: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('uninstall-hooks'),
-  llmComplete: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[]) =>
-    ipcRenderer.invoke('llm-complete', cfg, system, user, deep, history),
+  llmComplete: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[], continueOnLength?: boolean) =>
+    ipcRenderer.invoke('llm-complete', cfg, system, user, deep, history, continueOnLength === true),
+  llmStream: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep: boolean, history: { role: 'user' | 'assistant'; content: string }[], runId: string, continueOnLength?: boolean) =>
+    ipcRenderer.invoke('llm-stream', cfg, system, user, deep, history, runId, continueOnLength === true),
+  llmCancel: (runId: string): void => ipcRenderer.send('llm-cancel', runId),
+  onLlmStreamEvent: (cb: (p: { runId: string; ev: import('../shared/protocol').LlmStreamEvent }) => void): (() => void) => {
+    const handler = (_e: unknown, p: { runId: string; ev: import('../shared/protocol').LlmStreamEvent }): void => cb(p)
+    ipcRenderer.on('llm-stream-event', handler)
+    return () => ipcRenderer.removeListener('llm-stream-event', handler)
+  },
   // AI 编排：本地 Agent CLI 规划基座（工作区装配/无头运行/读回/修复回路全在主进程，渲染层只透传）
   superAiPlan: (req: AiPlanRequest): Promise<import('../shared/protocol').AiPlanResult> => ipcRenderer.invoke('super-ai-plan', req),
   // extraFiles 为可选第 6 参（附加文件白名单装配在主进程侧；protocol 契约未扩，多出的可选参数不影响接口兼容）
@@ -166,8 +174,8 @@ const api: IslandBridgeApi = {
   kbGetWiki: () => ipcRenderer.invoke('kb-get-wiki'),
   kbSaveWiki: (key: string, md: string) => ipcRenderer.invoke('kb-save-wiki', key, md),
   agentCliCheck: (engine: 'claude' | 'codex') => ipcRenderer.invoke('agent-cli-check', engine),
-  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: import('../shared/protocol').AgentPermissionMode) => ipcRenderer.invoke('agent-cli-stream', engine, prompt, cwd, cont, permission),
-  agentCliCancel: (engine: 'claude' | 'codex'): void => ipcRenderer.send('agent-cli-cancel', engine),
+  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: import('../shared/protocol').AgentPermissionMode, images?: { name?: string; dataUrl: string }[], model?: string) => ipcRenderer.invoke('agent-cli-stream', engine, prompt, cwd, cont, permission, images, model),
+  agentCliCancel: (engine: 'claude' | 'codex', runId?: string): void => ipcRenderer.send('agent-cli-cancel', engine, runId),
   agentSlashList: (engine: 'claude' | 'codex', cwd?: string) => ipcRenderer.invoke('agent-slash-list', engine, cwd),
   agentSlashExpand: (engine: 'claude' | 'codex', name: string, args: string, cwd?: string) => ipcRenderer.invoke('agent-slash-expand', engine, name, args, cwd),
   setIslandRevealed: (visible: boolean): void => ipcRenderer.send('island-revealed', visible),

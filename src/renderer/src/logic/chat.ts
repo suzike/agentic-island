@@ -245,9 +245,13 @@ function asReplyBlock(obj: unknown): Block | null {
 }
 
 /** 裸数组，或 DeepSeek 的单个 / 逗号并列对象。围栏（包括纯 JSON 围栏）是用户可复制的示例，不是协议。 */
-export function parseBlocks(raw?: string): Block[] | null {
+export function parseBlocks(raw?: string, opts: { allowFence?: boolean } = {}): Block[] | null {
   if (typeof raw !== 'string') return null
-  const t = raw.trim()
+  const trimmed = raw.trim()
+  // 只有"本轮回答"允许剥掉整段代码围栏：模型偶尔把协议 JSON 包进 ```json。
+  // 默认保持严格——技术文档里的 JSON 示例不能被误当成回答协议。
+  const fenced = opts.allowFence ? /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed) : null
+  const t = fenced ? fenced[1].trim() : trimmed
   if (!(t.startsWith('[') && t.endsWith(']')) && !(t.startsWith('{') && t.endsWith('}'))) return null
   // 首个非空行已按 Markdown 缩进为代码时，不因 trim 而把示例升级成回答。
   if (/^(?:[^\S\n]*\n)*(?: {4}|[ ]*\t)/.test(raw)) return null

@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   Cloud, Terminal, Hexagon, Zap, Brain, Library, Layers, Settings2, ChevronDown,
   Pencil, ClipboardList, Plus, History, Sparkles, Lightbulb, X, Check, Star, MessageSquare, MoreHorizontal,
+  GitBranch, ListChecks, Newspaper,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ChatProps, ClipItem, QuickPrompt } from '../types'
@@ -40,6 +41,16 @@ interface AskTabProps {
   /** 本地 Agent 权限档位：默认审批 / 自动接受编辑 / 完全允许 */
   agentPermission: AgentPermissionMode
   onSetAgentPermission: (m: AgentPermissionMode) => void
+  /** 本机 Agent 型号（空=CLI 配置默认） */
+  agentModel: string
+  onSetAgentModel: (m: string) => void
+  /** 跟随工作台当前项目：切换项目时自动更新工作目录 */
+  followProject: boolean
+  onSetFollowProject: (v: boolean) => void
+  projectName?: string
+  projectCwd?: string
+  /** 跨模块上下文：项目 / git 变更 / 未完成待办 / 资讯 → 引用到输入区；返回错误文案或 null */
+  onQuoteWorkContext?: (kind: 'project' | 'git' | 'todos' | 'news') => Promise<string | null>
   suggestions: { id: string; label: string; source: string; go: () => void }[]
   conv: ChatProps
   sessions: { id: number; title: string; busy?: boolean }[]
@@ -121,6 +132,8 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
   const [clipQuery, setClipQuery] = useState('')
   // 本地 Agent CLI 可用性探测（切到该引擎时检测一次）
   const [engineStat, setEngineStat] = useState('')
+  const [permOpen, setPermOpen] = useState(false)
+  const [ctxHint, setCtxHint] = useState('')
   useEffect(() => {
     if (p.engine === 'llm') { setEngineStat(''); return }
     setEngineStat('检测中…')
@@ -139,6 +152,13 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
   }
 
   // 对话开始后不再铺开模板；模板统一从“工具”进入，空态仍可直接选择。
+  const quoteCtx = async (kind: 'project' | 'git' | 'todos' | 'news'): Promise<void> => {
+    if (!p.onQuoteWorkContext) return
+    const error = await p.onQuoteWorkContext(kind)
+    if (error) { setCtxHint(error); return }
+    setCtxHint('')
+    setShowTools(false)
+  }
   const finalConv: ChatProps = {
     ...p.conv,
     quickReplies: undefined,
@@ -212,39 +232,82 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
       )}
       </AnimatePresence>
 
-      {/* 本地 Agent 引擎配置：可用性 + 工作目录（本地技能/MCP/CLAUDE.md 按目录生效） */}
+      {/* 本地 Agent 引擎配置：可用性 + 工作目录（本地技能/MCP/CLAUDE.md 按目录生效）。
+          权限档位收进同一行的浮层——回答主界面高度不被挤占。 */}
       {p.engine !== 'llm' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '7px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.6, 0.25)}` }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <span style={{ flex: 'none', display: 'inline-flex', color: accentText() }}>{p.engine === 'claude' ? <Terminal size={13} strokeWidth={1.75} /> : <Hexagon size={13} strokeWidth={1.75} />}</span>
-            <span style={{ flex: 'none', color: engineStat.startsWith('✗') ? sem.danger : sem.calm, fontSize: 9.5, fontWeight: 600 }}>{engineStat || '…'}</span>
-            <input
-              value={p.agentCwd}
-              onChange={(e) => p.onSetAgentCwd(e.target.value)}
-              placeholder="工作目录（空=用户主目录），如 E:\proj\my-repo"
-              title="本地配置（CLAUDE.md/技能/MCP）按目录生效；也决定 Agent 能读写哪个项目"
-              style={{ flex: 1, minWidth: 0, ...surface.inset(), outline: 'none', color: ink(1), fontSize: 10, padding: '4px 8px', fontFamily: 'ui-monospace,monospace' }}
-            />
-            <span style={{ flex: 'none', ...text.faint(), fontSize: 8.5 }}>岛内上下文 ✓</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span style={{ ...text.overline(), color: ink(3) }}>审批权限</span>
-            <Segmented
-              options={[
-                { key: 'default', label: '默认审批' },
-                { key: 'edits', label: '自动编辑' },
-                { key: 'bypass', label: '完全允许' }
-              ]}
-              value={p.agentPermission}
-              onChange={(k) => p.onSetAgentPermission(k as AgentPermissionMode)}
-            />
-            <span style={{ ...text.faint(), fontSize: 8.5, color: p.agentPermission === 'bypass' ? sem.danger : undefined }}>
-              {p.agentPermission === 'bypass'
-                ? '完全允许：工具不再询问，慎重'
-                : p.agentPermission === 'edits'
-                  ? '自动接受文件修改；命令等仍按需审批'
-                  : '由岛内/飞书审批，和 CLI 默认规则一致'}
-            </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.6, 0.25)}` }}>
+          <span style={{ flex: 'none', display: 'inline-flex', color: accentText() }}>{p.engine === 'claude' ? <Terminal size={13} strokeWidth={1.75} /> : <Hexagon size={13} strokeWidth={1.75} />}</span>
+          <span style={{ flex: 'none', color: engineStat.startsWith('✗') ? sem.danger : sem.calm, fontSize: 9.5, fontWeight: 600 }}>{engineStat || '…'}</span>
+          <input
+            value={p.agentCwd}
+            onChange={(e) => p.onSetAgentCwd(e.target.value)}
+            placeholder="工作目录（空=用户主目录），如 E:\proj\my-repo"
+            title="本地配置（CLAUDE.md/技能/MCP）按目录生效；也决定 Agent 能读写哪个项目"
+            style={{ flex: 1, minWidth: 0, ...surface.inset(), outline: 'none', color: ink(1), fontSize: 10, padding: '4px 8px', fontFamily: 'ui-monospace,monospace' }}
+          />
+          <Chip
+            active={p.followProject}
+            title={p.projectCwd ? `跟随工作台项目：${p.projectName || ''}（${p.projectCwd}）` : '先在顶部选择工作台项目，再开启跟随'}
+            onClick={() => p.onSetFollowProject(!p.followProject)}
+            style={{ flex: 'none', fontSize: 9, padding: '2px 7px', opacity: p.projectCwd ? 1 : 0.6 }}
+          >
+            跟随项目{p.followProject && p.projectName ? ` · ${p.projectName}` : ''}
+          </Chip>
+          <div style={{ position: 'relative', flex: 'none' }}>
+            <Chip
+              active={permOpen}
+              color={p.agentPermission === 'bypass' ? sem.danger : p.agentPermission === 'edits' ? accent() : undefined}
+              title="本机 Agent 的工具审批档位；不影响云端模型"
+              onClick={() => setPermOpen((v) => !v)}
+              style={{ fontSize: 9.5, padding: '2px 8px' }}
+            >
+              权限 · {p.agentPermission === 'bypass' ? '完全允许' : p.agentPermission === 'edits' ? '自动编辑' : '默认审批'}
+            </Chip>
+            {permOpen && (
+              <>
+                <div onMouseDown={() => setPermOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 29 }} />
+                <motion.div
+                  variants={fadeScaleIn}
+                  initial="initial"
+                  animate="animate"
+                  style={{ position: 'absolute', right: 0, top: 'calc(100% + 6px)', zIndex: 30, width: 268, padding: 8, ...surface.overlay(), display: 'flex', flexDirection: 'column', gap: 5 }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ ...text.overline(), color: ink(3) }}>本机 Agent 审批权限</span>
+                    <button type="button" onClick={() => setPermOpen(false)} className="hv" style={{ border: 'none', background: 'transparent', color: ink(4), cursor: 'pointer', display: 'inline-flex', padding: 2 }}><X size={11} /></button>
+                  </div>
+                  {([
+                    { key: 'default', label: '默认审批', desc: '工具按 CLI 规则需要时走岛内/飞书审批' },
+                    { key: 'edits', label: '自动编辑', desc: '自动接受文件修改；命令等仍按需审批' },
+                    { key: 'bypass', label: '完全允许', desc: '工具不再询问，慎重（内部自动分析仍走默认）' }
+                  ] as { key: AgentPermissionMode; label: string; desc: string }[]).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => { p.onSetAgentPermission(opt.key); setPermOpen(false) }}
+                      className="hv"
+                      style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: '6px 7px', border: 'none', borderRadius: R.sm, background: p.agentPermission === opt.key ? semBg(opt.key === 'bypass' ? sem.danger : accent(), 0.14) : fill(1), color: ink(1), fontFamily: 'var(--font)', textAlign: 'left', cursor: 'pointer' }}
+                    >
+                      <span style={{ flex: 'none', width: 6, height: 6, borderRadius: 999, marginTop: 5, background: p.agentPermission === opt.key ? (opt.key === 'bypass' ? sem.danger : accent()) : ink(4) }} />
+                      <span style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        <strong style={{ fontSize: FS.small, color: opt.key === 'bypass' ? sem.danger : ink(1) }}>{opt.label}</strong>
+                        <span style={{ ...text.faint(), fontSize: 8.5, lineHeight: 1.4 }}>{opt.desc}</span>
+                      </span>
+                    </button>
+                  ))}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: `0.5px solid ${hairline(0.1)}`, paddingTop: 6 }}>
+                    <span style={{ ...text.overline(), color: ink(3) }}>模型（可选）</span>
+                    <input
+                      value={p.agentModel}
+                      onChange={(e) => p.onSetAgentModel(e.target.value)}
+                      placeholder="留空=CLI 默认，如 opus / gpt-5.6"
+                      title="传给本机 CLI 的型号名；不确定就留空，沿用 CLI 自身配置"
+                      style={{ ...surface.inset(), outline: 'none', color: ink(1), fontSize: 10, padding: '4px 8px', fontFamily: 'ui-monospace,monospace' }}
+                    />
+                  </div>
+                </motion.div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -284,6 +347,11 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
           <ToolItem icon={ClipboardList} title="剪贴板" detail={p.clips.length ? '复用并处理最近复制的内容' : '暂无可用内容'} count={p.clips.length} disabled={!p.clips.length} onClick={() => { setShowTools(false); setShowClips(true) }} />
           <ToolItem icon={History} title="历史对话" detail={p.sessions.length ? '恢复已归档的话题' : '暂无已归档对话'} count={p.sessions.length} disabled={!p.sessions.length} onClick={() => { setShowTools(false); setShowHistory(true) }} />
           <ToolItem icon={Cloud} title="模型设置" detail="配置供应商、模型和密钥" onClick={() => { setShowTools(false); p.onOpenLlmSettings() }} />
+          <ToolItem icon={Layers} title="引用当前项目" detail={p.projectName ? `${p.projectName} · 项目与仓库路径` : '先选择工作台项目'} disabled={!p.projectName} onClick={() => void quoteCtx('project')} />
+          <ToolItem icon={GitBranch} title="引用 Git 变更" detail={p.projectCwd || p.agentCwd ? '当前项目的 git status' : '先选择项目或填写工作目录'} disabled={!p.projectCwd && !p.agentCwd} onClick={() => void quoteCtx('git')} />
+          <ToolItem icon={ListChecks} title="引用未完成待办" detail="把待办清单带进本轮提问" onClick={() => void quoteCtx('todos')} />
+          <ToolItem icon={Newspaper} title="引用资讯" detail="把最近的资讯标题带进提问" onClick={() => void quoteCtx('news')} />
+          {ctxHint && <div style={{ gridColumn: '1 / -1', color: sem.warn, fontSize: 9, lineHeight: 1.45, padding: '2px 4px' }}>{ctxHint}</div>}
         </motion.div>
       )}
       </AnimatePresence>
@@ -442,13 +510,17 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
       {/* 沉浸式空态：欢迎 + 指令卡片网格 + 示例问题 */}
       {p.empty && (
         <motion.div variants={overlayPop} initial={false} animate="animate" style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '18px 14px 14px', ...surface.section() }}>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-            <div style={{ width: 42, height: 42, borderRadius: 13, background: gradient.brand(), display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: `0 4px 18px ${accent(0.7, 0.35)}, inset 0 1px 0 rgba(255,255,255,0.3)`, color: gradient.onPrimary() }}>
-              <Sparkles size={20} strokeWidth={1.75} />
+          <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+            <div aria-hidden style={{ position: 'absolute', top: -20, left: '50%', width: 240, height: 120, transform: 'translateX(-50%)', background: `radial-gradient(ellipse, ${semBg(accent(), 0.18)}, transparent 70%)`, pointerEvents: 'none' }} />
+            <div style={{ position: 'relative', width: 44, height: 44, borderRadius: 14, background: gradient.brand(), display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: `0 4px 18px ${accent(0.7, 0.35)}, inset 0 1px 0 rgba(255,255,255,0.3)`, color: gradient.onPrimary() }}>
+              <Sparkles size={21} strokeWidth={1.75} />
             </div>
-            <div style={{ ...text.title(), fontSize: 15 }}>工作助手</div>
-            <div style={{ ...text.dim(), textAlign: 'center', lineHeight: 1.6 }}>
+            <div style={{ position: 'relative', ...text.title(), fontSize: 16, letterSpacing: '-.01em' }}>工作助手</div>
+            <div style={{ position: 'relative', ...text.dim(), textAlign: 'center', lineHeight: 1.6 }}>
               从一个明确问题开始 · {p.engine === 'llm' ? (p.kbMode ? '仅依据我的知识库' : p.mode === 'deep' ? '深度回答' : '快速回答') : p.engine === 'claude' ? '交给本机 Claude' : '交给本机 Codex'}
+            </div>
+            <div style={{ position: 'relative', ...text.faint(), fontSize: 8.5, textAlign: 'center', lineHeight: 1.5 }}>
+              引用上下文 · 本机 Agent 权限/技能 · 知识库 · 多模型讨论
             </div>
           </div>
 

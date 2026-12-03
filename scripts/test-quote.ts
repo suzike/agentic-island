@@ -139,6 +139,16 @@ console.log('\n[块协议] parseBlocks / looseBlocks 变体归一化')
   const bs = parseBlocks(std) || []
   ok(bs.length === 2 && bs[0].t === 'h' && bs[1].items.join() === '1,2', '标准形状回归不破坏')
 
+  // 回答路径允许剥整段围栏；默认解析保持严格（技术文档里的 JSON 示例不能被误当协议）
+  const fencedJson = '```json\n[{"t":"p","text":"围栏里的回答"}]\n```'
+  ok(parseBlocks(fencedJson) === null, '默认解析不把 JSON 围栏当回答协议')
+  const bf = parseBlocks(fencedJson, { allowFence: true }) || []
+  ok(bf.length === 1 && bf[0].t === 'p' && bf[0].text === '围栏里的回答', 'allowFence 下 ```json 整段包裹可解析')
+  const fencedBare = '```\n{"t":"h","text":"裸围栏"}\n```'
+  const bb = parseBlocks(fencedBare, { allowFence: true }) || []
+  ok(bb.length === 1 && bb[0].t === 'h', 'allowFence 下裸 ``` 整段包裹可解析')
+  ok(parseBlocks('```ts\n[{"t":"p","text":"代码示例"}]\n```', { allowFence: true }) === null, '非 json 围栏即使 allowFence 也不当协议')
+
   // markdown 回归：普通回答仍走 markdown 兜底（不被误判成块）
   const md = '## 标题\n\n- 要点一\n- 要点二'
   const bm = looseBlocks(md)

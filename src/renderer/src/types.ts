@@ -128,7 +128,9 @@ export interface AgentStep {
 
 /** 本地 Agent 流式进行中的实时状态（挂在 agent 消息上，完成后转为 blocks） */
 export interface AgentLive {
-  engine: 'claude' | 'codex'
+  engine: 'claude' | 'codex' | 'llm'
+  /** 本次运行标识：停止按钮按 runId 精确取消；同引擎可并行多个会话 */
+  runId?: string
   /** 已累计的思考过程（流式）；有正文/步骤后 UI 自动折叠 */
   think: string
   steps: AgentStep[]
@@ -167,6 +169,8 @@ export interface ChatMessage {
   ts?: number
   /** 云端回答实际发起请求时使用的供应商与模型；切换模型后仍保留原始归属。 */
   modelLabel?: string
+  /** 本机 Agent 的 CLI 回传用量（tokens / 成本）；无数据不显示 */
+  usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number }
   /** 本条用户消息携带的引用片段（发送时从输入区带上） */
   quotes?: QuoteRef[]
   /** 就地追问子线程：嵌套在本条回答气泡内的 Q&A（交替 user/agent），上下文仍含整段主对话 */
@@ -536,9 +540,19 @@ export interface ChatProps {
   onAdvance?: (msgIndex: number, action: Exclude<AnswerAnalysisAction, 'council'>) => void | Promise<void>
   /** 气泡「更多」→「存为提示词」：走问答沉淀同语义（tidyPromptText + 密钥警示 + source:'ask'）。未提供则入口不渲染。 */
   onSaveAsPrompt?: (text: string) => void
+  /** 重新生成最后一条回答（不新增用户消息） */
+  onRegenerate?: (msgIndex: number) => void
+  /** 编辑用户问题并从该条重发（截断后续） */
+  onEditResend?: (msgIndex: number, text: string) => void
+  /** 删除这一轮（用户消息连同紧随其后的回答） */
+  onDeleteTurn?: (msgIndex: number) => void
+  /** 从这条回答继续生成（截断/手动续写） */
+  onContinue?: (msgIndex: number) => void
   onUseSuggestion?: (text: string) => void
   /** 本地 Agent 可用的斜杠命令/技能；输入 `/` 时在输入框上方弹出候选 */
   slashItems?: AgentSlashItem[]
+  /** 云端模式：`/` 候选里也列出提问模板（选中后填入模板正文） */
+  slashPrompts?: { id: number; icon: string; label: string; text: string }[]
   /** 当前分支存在尚未完成的主回答或气泡追问；用于阻止问题与回答错配。 */
   busy?: boolean
 }

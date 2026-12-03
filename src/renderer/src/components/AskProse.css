@@ -27,6 +27,10 @@
 .ask-prose li::marker { color: var(--ask-accent); font-size: .9em; font-weight: 650; }
 .ask-prose blockquote { border-inline-start: 2px solid var(--ask-accent); padding-inline-start: .85em; color: var(--ask-secondary); }
 .ask-prose hr { border: 0; border-block-start: .5px solid var(--ask-rule); }
+.ask-prose tbody tr:hover td { background: color-mix(in oklch, var(--ask-accent) 5%, transparent); }
+.ask-math-block { overflow-x: auto; padding: 2px 0; }
+.ask-math-block .katex { font-size: 1.04em; }
+.ask-math-block .katex-display { margin: .35em 0; }
 .ask-prose :not(pre) > code {
   font: .9em/1.45 var(--ask-mono);
   color: var(--ask-accent);
@@ -68,3 +72,22 @@
   font: 12.5px/1.65 var(--ask-mono); white-space: pre; overflow-wrap: normal; word-break: normal;
 }
 .ask-code pre code { font: inherit; }
+/* 语法高亮：只用主题变量与 color-mix，深浅主题都不手写魔法色 */
+.ask-code .hljs-comment,
+.ask-code .hljs-quote { color: var(--ask-secondary); opacity: .72; font-style: italic; }
+.ask-code .hljs-keyword,
+.ask-code .hljs-literal,
+.ask-code .hljs-type,
+.ask-code .hljs-built_in { color: var(--ask-accent); font-weight: 600; }
+.ask-code .hljs-string,
+.ask-code .hljs-regexp,
+.ask-code .hljs-number { color: color-mix(in oklch, var(--ask-accent) 68%, var(--ask-secondary)); }
+.ask-code .hljs-title,
+.ask-code .hljs-section,
+.ask-code .hljs-attr,
+.ask-code .hljs-attribute,
+.ask-code .hljs-variable { color: var(--ask-accent); }
+.ask-code .hljs-meta,
+.ask-code .hljs-symbol { color: var(--ask-secondary); }
+.ask-code .hljs-emphasis { font-style: italic; }
+.ask-code .hljs-strong { font-weight: 700; }

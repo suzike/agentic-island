@@ -1,4 +1,4 @@
-import { buildAnthropicRequestBody, buildChatRequestBody, isAnthropicRequest, isBudgetExhausted, normalizeLlmBaseUrl, normalizeLlmConfig, outputBudgetOf, retryBudget, sanitizeLlmErrorDetail, withOutputBudget } from '../src/main/llm-request.ts'
+import { buildAnthropicRequestBody, buildChatRequestBody, isAnthropicRequest, isBudgetExhausted, isLengthFinish, joinContinuation, normalizeLlmBaseUrl, normalizeLlmConfig, outputBudgetOf, retryBudget, sanitizeLlmErrorDetail, withOutputBudget } from '../src/main/llm-request.ts'
 
 function ok(condition: unknown, message: string): void {
   if (!condition) throw new Error(message)
@@ -133,5 +133,22 @@ const historyBody = buildChatRequestBody({
 }, 'system', 'ping', false, pinnedHistory)
 const sentMessages = historyBody.messages as Array<{ content: string }>
 ok(sentMessages.some((message) => message.content === 'pinned-0') && sentMessages.some((message) => message.content === 'pinned-19'), '代理层不得二次截断渲染层已选定的置顶上下文')
+
+// 输出上限识别与自动续写拼接（问答主路径）
+ok(isLengthFinish('length') && isLengthFinish('max_tokens') && isLengthFinish('MAX_TOKENS'), '输出上限 finish reason 应识别 length/max_tokens')
+ok(!isLengthFinish('stop') && !isLengthFinish('') && !isLengthFinish(undefined), '正常结束不应误判为截断')
+ok(joinContinuation('前半段', '后半段') === '前半段\n后半段', '续写拼接应有换行分隔')
+ok(joinContinuation('前半段\n', '后半段') === '前半段\n后半段', '已有换行不重复添加')
+ok(joinContinuation('', '后半段') === '后半段' && joinContinuation('前半段', '') === '前半段', '空段拼接保持原样')
+const contBody = buildChatRequestBody({
+  baseUrl: 'https://api.deepseek.com/v1', apiKey: 'deep-key', model: 'deepseek-chat'
+}, 'system', '请从截断处继续', false, [
+  { role: 'user', content: '原问题' },
+  { role: 'assistant', content: '已输出的半截回答' }
+])
+const contMessages = (contBody.messages as Array<{ role: string; content: string }>).slice(-3)
+ok(contMessages[0]?.role === 'user' && contMessages[0]?.content === '原问题', '续写请求应带原问题')
+ok(contMessages[1]?.role === 'assistant' && contMessages[1]?.content === '已输出的半截回答', '续写请求应带已输出正文')
+ok(contMessages[2]?.role === 'user' && contMessages[2]?.content === '请从截断处继续', '续写请求末尾是续写指令')
 
 console.log('llm request compatibility tests passed')

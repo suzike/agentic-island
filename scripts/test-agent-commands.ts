@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseSlashInput, slashFilterQuery } from '../src/shared/agent-slash.ts'
 import { listAgentSlash, expandAgentSlash } from '../src/main/agent-commands.ts'
-import { agentCliCommandLine } from '../src/main/agent-cli.ts'
+import { agentCliCommandLine, usageOf } from '../src/main/agent-cli.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'aiisland-agent-commands-'))
 const home = join(root, 'home')
@@ -38,6 +38,7 @@ try {
   assert.equal(parseSlashInput('请用 /refactor-clean 清理'), null, '正文里的 / 不是命令')
   assert.equal(parseSlashInput('//双斜杠'), null)
   assert.equal(slashFilterQuery('/ref'), 'ref')
+  assert.equal(slashFilterQuery('/周报'), '周报')
   assert.equal(slashFilterQuery('/refactor-clean src'), null, '带参数后不再弹候选')
   assert.equal(slashFilterQuery('hello'), null)
 
@@ -84,6 +85,15 @@ try {
   assert.equal(agentCliCommandLine('codex', false, 'default'), 'codex exec --json --skip-git-repo-check -')
   assert.match(agentCliCommandLine('codex', false, 'edits'), /--approve-for-me -$/)
   assert.match(agentCliCommandLine('codex', false, 'bypass'), /--dangerously-bypass-approvals-and-sandbox -$/)
+  assert.match(agentCliCommandLine('claude', false, 'default', 'opus'), /--model opus$/)
+  assert.match(agentCliCommandLine('codex', false, 'default', 'gpt-5.6'), /-m gpt-5\.6 -$/)
+  // 7) CLI 用量解析：Claude（tokens+cost）与 Codex（只有 tokens）/ 畸形输入不抛错
+  const claudeUsage = usageOf({ usage: { input_tokens: 1200, output_tokens: 340 }, total_cost_usd: 0.0123 })
+  assert.deepEqual(claudeUsage, { inputTokens: 1200, outputTokens: 340, costUsd: 0.0123 })
+  const codexUsage = usageOf({ usage: { input_tokens: 88, output_tokens: 12 } })
+  assert.deepEqual(codexUsage, { inputTokens: 88, outputTokens: 12 })
+  assert.equal(usageOf({ usage: { input_tokens: 'bad' } }), undefined, '畸形用量不显示')
+  assert.equal(usageOf({}), undefined)
 
   console.log('agent commands: slash list/expand + permission flags OK')
 } finally {
