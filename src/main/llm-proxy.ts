@@ -3,7 +3,7 @@
 
 import type { LlmRequestConfig } from '../shared/protocol'
 import { netFetch } from './http-client'
-import { buildAnthropicRequestBody, buildChatRequestBody, isAnthropicRequest, isBudgetExhausted, normalizeLlmBaseUrl, normalizeLlmConfig, outputBudgetOf, retryBudget, sanitizeLlmErrorDetail, withOutputBudget } from './llm-request'
+import { buildAnthropicRequestBody, buildChatRequestBody, isAnthropicRequest, isBudgetExhausted, isLengthFinish, joinContinuation, normalizeLlmBaseUrl, normalizeLlmConfig, outputBudgetOf, retryBudget, sanitizeLlmErrorDetail, withOutputBudget } from './llm-request'
 
 const chatUrl = (baseUrl: string): string => normalizeLlmBaseUrl(baseUrl) + '/chat/completions'
 /** 本地端点（Ollama / LM Studio）无密钥：不带 Authorization，避免发送空的 Bearer 头 */
@@ -39,8 +39,10 @@ export async function complete(
   // string=纯文本；数组=多模态 parts（带图提问，需模型支持视觉，否则端点会报错并如实透传）
   user: string | Array<Record<string, unknown>>,
   deep = false,
-  history: { role: 'user' | 'assistant'; content: string }[] = []
-): Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string }> {
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  /** 命中输出上限时自动续写（问答主路径开启；结构化 JSON 调用方保持关闭） */
+  continueOnLength = false
+): Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string; truncated?: boolean }> {
   cfg = normalizeLlmConfig(cfg)
   if (!cfg.baseUrl || !/^https?:\/\//.test(cfg.baseUrl)) return { ok: false, error: 'Base URL 无效' }
   // 不再硬性要求 Key：本地免密钥端点（Ollama / LM Studio）由渲染层按供应商判定；
@@ -106,7 +108,27 @@ export async function complete(
       }
       return { ok: false, error: outcome.error }
     }
-    return { ok: true, text: outcome.text, reasoning: outcome.reasoning }
+    // 命中输出上限：默认原样返回（由调用方决定是否提示）；问答主路径开启自动续写，
+    // 从截断处接着写 1–2 轮，避免用户看到"说到一半突然结束"的回答。
+    if (outcome.ok && continueOnLength && typeof user === 'string' && isLengthFinish(outcome.finishReason)) {
+      let text = outcome.text || ''
+      let reasoning = outcome.reasoning || ''
+      let finish = outcome.finishReason
+      for (let round = 0; round < 2 && isLengthFinish(finish); round += 1) {
+        const instruction = '请从截断处继续输出剩余内容：不要重复已经输出的部分，不要重新开头，直接接着写。'
+        const contHistory = [...history, { role: 'user' as const, content: user }, { role: 'assistant' as const, content: text }]
+        const contBody = anthropic
+          ? buildAnthropicRequestBody(cfg, system, instruction, deep, contHistory)
+          : buildChatRequestBody(cfg, system, instruction, deep, contHistory)
+        const next = await send(contBody)
+        if (!next.ok) break
+        text = joinContinuation(text, next.text || '')
+        reasoning = joinContinuation(reasoning, next.reasoning || '')
+        finish = next.finishReason
+      }
+      return { ok: true, text, reasoning: reasoning || undefined, truncated: isLengthFinish(finish) }
+    }
+    return { ok: true, text: outcome.text, reasoning: outcome.reasoning, truncated: isLengthFinish(outcome.finishReason) }
   } catch (e) {
     return { ok: false, error: sanitizeLlmErrorDetail(String(e), cfg.apiKey) }
   }

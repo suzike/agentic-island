@@ -97,6 +97,16 @@ export function withOutputBudget(body: Record<string, unknown>, value: number): 
   return { ...body, max_tokens: value }
 }
 
+/** 各家输出上限的 finish reason 写法不一（OpenAI/DeepSeek=length，Anthropic 已归一为 length）。 */
+export const isLengthFinish = (reason?: string): boolean => !!reason && /^(?:length|max_tokens)$/i.test(reason)
+
+/** 自动续写拼接：不重复分隔符，避免把段落/代码粘在一行。 */
+export const joinContinuation = (head: string, tail: string): string => {
+  if (!head) return tail
+  if (!tail) return head
+  return head + (/\s$/.test(head) || /^\s/.test(tail) ? '' : '\n') + tail
+}
+
 /** 取请求体当前的输出预算（未设置时按 0 计）。 */
 export function outputBudgetOf(body: Record<string, unknown>): number {
   const value = body['max_completion_tokens'] ?? body['max_tokens']

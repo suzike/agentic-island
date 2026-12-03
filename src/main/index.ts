@@ -2377,8 +2377,8 @@ function wireIpc(): void {
     }
   })
 
-  ipcMain.handle('llm-complete', (_e, cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[]) =>
-    llmComplete(cfg, system, user, deep, history || []))
+  ipcMain.handle('llm-complete', (_e, cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[], continueOnLength?: boolean) =>
+    llmComplete(cfg, system, user, deep, history || [], continueOnLength === true))
 
   ipcMain.on('open-external', (_e, url: string) => {
     const external = safeExternalUrl(url)

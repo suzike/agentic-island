@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.10.0](https://img.shields.io/badge/release-v1.10.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.10.0)
+[![Release v1.10.1](https://img.shields.io/badge/release-v1.10.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.10.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1100.png" alt="Agentic-Island v1.10.0 · 问答：回答宽度自适应与本机 Agent 权限/技能" width="880"/>
+<img src="screenshots/ask-v1100.png" alt="Agentic-Island v1.10.1 · 问答：回答宽度自适应与本机 Agent 权限/技能" width="880"/>
 
 </div>
 
@@ -35,10 +35,11 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.10.0 · 问答自适应 + 本地 Agent 权限/技能 + 飞书审批闭环
+## v1.10.1 · 回答完整性 + 本地 Agent 权限/技能 + 飞书审批闭环
 
-这一版把问答和审批两条日常高频路径补完整：回答正文跟随岛宽，不再在宽屏/全屏下缩在左边；问答里的本机 Claude Code / Codex 可以直接切权限档位、用 `/` 调命令与技能；飞书审批只在人可能不在电脑前时推送，本机处理完会同步改卡，不再让人重复审批。
+这一版把问答和审批两条日常高频路径补完整：回答正文跟随岛宽，不再在宽屏/全屏下缩在左边；模型命中输出上限时自动续写，不再静默截断；问答里的本机 Claude Code / Codex 可以直接切权限档位、用 `/` 调命令与技能；飞书审批只在人可能不在电脑前时推送，本机处理完会同步改卡，不再让人重复审批。
 
+- **回答完整性（1.10.1）**：识别模型的 `finish_reason=length/max_tokens`；问答主路径自动带上下文续写 1–2 轮（从截断处接着写、不重复）；仍不完整时气泡末尾明确提示。本地 Agent 的 `stop_reason=max_tokens` 同样会提示“可能不完整”。
 - **回答宽度自适应**：助手正文跟随气泡内容区，全屏/宽面板下铺满可用宽度，右侧不再留大片空白；窄岛保持原有换行。
 - **本地 Agent 权限档位**：默认审批 / 自动编辑 / 完全允许三档，映射到 Claude 与 Codex 的原生权限参数。默认档不加任何 flag，继续按 CLI 自身规则走岛内/飞书审批；自动编辑与完全允许不再打扰审批。
 - **斜杠命令与技能**：输入 `/` 在输入框上方列出用户级与项目级的自定义命令、技能；选中后由岛内展开——自定义命令读取正文并替换 `$ARGUMENTS/$1…`，技能提示模型调用 `Skill` 工具（`claude -p` 原生不执行斜杠命令）。
@@ -202,7 +203,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.10.0.exe
+Agentic-Island-Setup-1.10.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

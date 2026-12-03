@@ -162,8 +162,10 @@ export async function agentCliStream(
     if (type === 'result') {
       sawResult = true
       clearTimeout(timer)
-      const jj = j as { subtype?: string; result?: string; errors?: unknown }
-      if (jj.subtype === 'success' || typeof jj.result === 'string') finish({ kind: 'result', text: (jj.result ?? accText) || '（无输出）' })
+      const jj = j as { subtype?: string; result?: string; errors?: unknown; stop_reason?: string }
+      // 无头模式同样可能被模型输出上限截断：把 stop_reason 透出去，让气泡明确提示"可能不完整"
+      const truncated = /max_tokens|length/i.test(String(jj.stop_reason || ''))
+      if (jj.subtype === 'success' || typeof jj.result === 'string') finish({ kind: 'result', text: (jj.result ?? accText) || '（无输出）', truncated })
       else finish({ kind: 'error', text: `执行未成功（${jj.subtype || '未知'}）` })
     }
   }

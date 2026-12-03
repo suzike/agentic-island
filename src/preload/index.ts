@@ -109,8 +109,8 @@ const api: IslandBridgeApi = {
   },
   installHooks: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('install-hooks'),
   uninstallHooks: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('uninstall-hooks'),
-  llmComplete: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[]) =>
-    ipcRenderer.invoke('llm-complete', cfg, system, user, deep, history),
+  llmComplete: (cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[], continueOnLength?: boolean) =>
+    ipcRenderer.invoke('llm-complete', cfg, system, user, deep, history, continueOnLength === true),
   // AI 编排：本地 Agent CLI 规划基座（工作区装配/无头运行/读回/修复回路全在主进程，渲染层只透传）
   superAiPlan: (req: AiPlanRequest): Promise<import('../shared/protocol').AiPlanResult> => ipcRenderer.invoke('super-ai-plan', req),
   // extraFiles 为可选第 6 参（附加文件白名单装配在主进程侧；protocol 契约未扩，多出的可选参数不影响接口兼容）

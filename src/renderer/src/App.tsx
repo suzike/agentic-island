@@ -1908,6 +1908,7 @@ export function App(): React.JSX.Element {
         if (live.steps.length) blocks.push({ t: 'steps', steps: live.steps.map((s) => ({ label: s.label, detail: s.detail })) })
         if (ev.kind === 'result') blocks.push(...looseBlocks(ev.text))
         else blocks.push({ t: 'note', text: `本地 Agent：${ev.text || '执行失败'}` })
+        if (ev.truncated) blocks.push({ t: 'note', text: '⚠ 本地 Agent 达到模型输出上限，回答可能不完整；可继续追问补齐。' })
         if (imagesIgnored) blocks.push({ t: 'note', text: '⚠ 本地 Agent 模式暂不支持图片附件，本轮图片已忽略。' })
         done(blocks)
         return
@@ -1986,11 +1987,12 @@ export function App(): React.JSX.Element {
     const system = systemFor(key, deep)
       + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
       + (methodInstruction ? `\n\n${methodInstruction}` : '')
-    island.llmComplete(cfg, system, userPayload, deep, history).then((res) => {
+    island.llmComplete(cfg, system, userPayload, deep, history, true).then((res) => {
       if (res.ok) {
         let blocks = parseBlocks(res.text) || looseBlocks(res.text)
         // 推理型模型单独返回的思维链，作为 think block 置于最前
         if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
+        if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
         finish({ role: 'agent', blocks, modelLabel: requestModelLabel })
       } else {
         finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }], modelLabel: requestModelLabel })
@@ -2008,10 +2010,11 @@ export function App(): React.JSX.Element {
     const sr = await island.kbSearch(em, query, 8)
     if (!sr.ok || !sr.hits?.length) { settle([{ t: 'note', text: '📚 ' + (sr.error || '知识库里没有检索到相关内容，可在知识库面板添加更多资料。') }]); return }
     const system = KB_SYSTEM + (instruction.trim() ? `\n\n本会话额外指令（持续生效）：\n${instruction.trim()}` : '')
-    const res = await island.llmComplete(cfg, system, kbGroundPrompt(query, sr.hits), deep, history)
+    const res = await island.llmComplete(cfg, system, kbGroundPrompt(query, sr.hits), deep, history, true)
     if (!res.ok) { settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }]); return }
     let blocks = parseBlocks(res.text) || looseBlocks(res.text)
     if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
+    if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
     blocks = [...(blocks || []), { t: 'note' as const, text: '📚 依据知识库：' + citeSources(sr.hits) }]
     settle(blocks)
   }, [])
@@ -2215,10 +2218,11 @@ export function App(): React.JSX.Element {
     }
     const instruction = key === 'ask' ? activeAskBranchRef.current.instruction?.trim() : ''
     const system = systemFor(key, deep) + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
-    island.llmComplete(cfg, system, t, deep, history).then((res) => {
+    island.llmComplete(cfg, system, t, deep, history, true).then((res) => {
       if (res.ok) {
         let blocks = parseBlocks(res.text) || looseBlocks(res.text)
         if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
+        if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
         settle(blocks)
       } else {
         settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }])

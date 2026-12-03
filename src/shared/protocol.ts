@@ -570,6 +570,8 @@ export interface AgentCliEvent {
   name?: string
   /** tool：输入摘要（命令/路径/查询等一行） */
   detail?: string
+  /** result：模型因输出上限被截断（Claude stop_reason=max_tokens） */
+  truncated?: boolean
 }
 
 /** 本地 Agent 权限档位：default=走岛内/飞书审批；edits=自动接受编辑；bypass=完全允许 */
@@ -1896,8 +1898,10 @@ export interface IslandBridgeApi {
     system: string,
     user: string | Array<Record<string, unknown>>,
     deep?: boolean,
-    history?: { role: 'user' | 'assistant'; content: string }[]
-  ) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string }>
+    history?: { role: 'user' | 'assistant'; content: string }[],
+    /** 命中输出上限时自动续写（问答主路径开启；结构化 JSON 调用方保持关闭） */
+    continueOnLength?: boolean
+  ) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string; truncated?: boolean }>
   /** 在系统默认浏览器打开链接（仅 http/https） */
   openExternal: (url: string) => void
   llmTest: (cfg: LlmRequestConfig) => Promise<{ ok: boolean; msg: string }>
