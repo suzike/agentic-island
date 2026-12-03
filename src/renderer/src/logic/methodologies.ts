@@ -3,7 +3,7 @@ import type { AnswerAnalysisAction, AnswerMethodId } from '../types'
 
 // 'library' 是选择器 UI 的扩展分组：仅用于装用户自建（不在出厂目录里）的方法条目，出厂目录分组不含它
 export type AnswerMethodGroup = 'structure' | 'reasoning' | 'decision' | 'innovation' | 'execution' | 'library'
-export type AnalysisMethodGroup = 'evidence' | 'reasoning' | 'risk' | 'decision' | 'execution'
+export type AnalysisMethodGroup = 'evidence' | 'reasoning' | 'risk' | 'decision' | 'execution' | 'innovation' | 'dialogue'
 
 export interface AnswerMethodDefinition {
   id: AnswerMethodId
@@ -17,7 +17,8 @@ export interface AnswerMethodDefinition {
 }
 
 export interface AnalysisMethodDefinition {
-  id: Exclude<AnswerAnalysisAction, 'council'>
+  /** 出厂方法为固定 id；提示词库自定义分析方法可用任意字符串 id */
+  id: string
   group: AnalysisMethodGroup
   label: string
   framework: string
@@ -149,8 +150,16 @@ export const ANALYSIS_METHOD_GROUPS: Array<{ id: AnalysisMethodGroup; label: str
   { id: 'reasoning', label: '逻辑因果', description: '检查论证、根因与系统关系' },
   { id: 'risk', label: '风险压力', description: '主动寻找失败模式和边界条件' },
   { id: 'decision', label: '决策取舍', description: '比较方案、代价和不同立场' },
-  { id: 'execution', label: '执行验证', description: '把结论变成步骤和验证闭环' }
+  { id: 'execution', label: '执行验证', description: '把结论变成步骤和验证闭环' },
+  { id: 'innovation', label: '创新探索', description: '生成新方案与设计空间' },
+  { id: 'dialogue', label: '澄清追问', description: '把模糊问题变成可行动的问题' }
 ]
+
+/** 统一分析输出契约：方法提示词之后、目标内容之前注入；suggest 不适用（它要求纯 JSON）。 */
+export const ANALYSIS_OUTPUT_RULE = '输出约束：只写分析结果，不复述原回答、不假装这是一次新的用户提问；先给结论，再给逐项依据；每项尽量包含「依据 / 影响 / 动作」；不确定处标注置信度与所需的补充信息；控制在 600 字内，方法明确要求表格或清单时除外。'
+
+/** 高判断成本的方法强制走深度模式（云端），不跟随发送区的“快速”档。 */
+export const DEEP_ANALYSIS_ACTIONS = new Set<string>(['red-team', 'premortem', 'verification-plan', 'fta', 'stpa', 'ablation', 'doe'])
 
 export const ANALYSIS_METHODS: AnalysisMethodDefinition[] = [
   {
@@ -280,22 +289,76 @@ export const ANALYSIS_METHODS: AnalysisMethodDefinition[] = [
     keywords: ['测试', '验收', '完成', '交付', '质量', '指标', '验证', '上线']
   },
   {
-    id: 'socratic', group: 'execution', label: '关键澄清问题', framework: 'Socratic Questioning', priority: 77,
+    id: 'socratic', group: 'dialogue', label: '关键澄清问题', framework: 'Socratic Questioning', priority: 77,
     description: '找出会实质改变方案选择的未知信息。', outcome: '关键问题 → 为什么重要 → 分支影响',
     prompt: '请基于目标回答提出 5 至 8 个高价值澄清问题。只问会显著改变方案、风险或优先级的问题；每个问题说明为什么重要，以及不同答案会如何改变结论。',
     keywords: ['不清楚', '需求', '确认', '信息不足', '澄清', '未知']
   },
   {
-    id: 'suggest', group: 'execution', label: '高价值下一问', framework: 'Question Formulation', priority: 74,
+    id: 'suggest', group: 'dialogue', label: '高价值下一问', framework: 'Question Formulation', priority: 74,
     description: '生成能推动决策或实施的下一轮问题。', outcome: '4 个可直接追问的问题',
     prompt: '请基于当前完整会话生成 4 个高价值的下一问。问题必须推动决策、降低风险或进入实施，不得重复已经回答的内容。只输出 JSON 字符串数组。',
     keywords: ['下一步', '继续', '深入', '追问', '然后']
+  },
+  {
+    id: 'ablation', group: 'evidence', label: '消融实验', framework: 'Ablation Study', priority: 91,
+    description: '逐个移除组件、步骤或数据源，量化各自贡献与交互。', outcome: '基线 → 移除项 → 指标变化 → 必要/冗余',
+    prompt: '请对目标方案/结论设计消融实验：先定义基线与评价指标，再逐个移除或关闭一个组件、步骤、数据源或特性（每次只变一个），保持其他条件不变，记录指标变化；区分必要组件、冗余组件、协同或抵消交互，并说明哪些结论只是相关而非由该组件导致。若无法真实实验，给出最小可执行的替代验证与预期结果。',
+    keywords: ['消融', 'ablation', '贡献', '归因', '组件', '模块', '移除', '增量', '特性', 'feature']
+  },
+  {
+    id: 'doe', group: 'evidence', label: '实验设计', framework: 'Design of Experiments (DOE)', priority: 88,
+    description: '用因子、水平与交互效应设计可解释的实验。', outcome: '因子/水平 → 设计矩阵 → 主效应/交互 → 结论',
+    prompt: '请把目标问题转成实验设计：列出可控因子与水平、响应指标、噪声因素和实验单元；说明采用全因子、部分因子或正交设计的理由，以及重复、随机化与区组方式；明确主效应、交互效应和混杂风险的解读边界，并给出最小实验矩阵与样本量估算思路。',
+    keywords: ['实验设计', 'doe', '因子', '水平', '正交', 'A/B', '对照', '交互效应', '样本量', '试验']
+  },
+  {
+    id: 'bayesian', group: 'evidence', label: '贝叶斯更新', framework: 'Bayesian Updating', priority: 85,
+    description: '用先验、似然和新证据更新信念，避免忽略基础概率。', outcome: '先验 → 证据强度 → 后验 → 决策阈值',
+    prompt: '请对目标回答做贝叶斯式更新：明确关键命题的先验（含基础概率或历史频率）、当前证据的似然强度与可能偏差；说明证据应把信念推向哪个方向、幅度多大，给出更新后的判断与仍需补充的证据；不要把“看起来合理”当作强证据，也不要把个案当成基础概率。',
+    keywords: ['贝叶斯', 'bayes', '先验', '后验', '基础概率', 'base rate', '概率', '置信', '证据更新']
+  },
+  {
+    id: 'fta', group: 'risk', label: '故障树分析', framework: 'Fault Tree Analysis (FTA)', priority: 93,
+    description: '自顶向下用 AND/OR 门追失效路径与最小割集。', outcome: '顶事件 → 门/原因 → 最小割集 → 防护',
+    prompt: '请对目标方案做故障树分析：定义不可接受的顶事件，自顶向下用 AND/OR 门展开直接原因，直到可干预的基本事件；给出关键最小割集（单点失效优先），标注每个事件的证据或假设，并针对高优先级割集提出防护与探测措施。',
+    keywords: ['故障树', 'fta', '失效', '故障', '安全', '单点', '冗余', '可靠性', '事故', '顶事件']
+  },
+  {
+    id: 'stpa', group: 'risk', label: 'STPA 系统安全', framework: 'STPA', priority: 91,
+    description: '从控制回路识别不安全控制动作与系统级致因。', outcome: '控制结构 → 不安全控制动作 → 致因场景 → 约束',
+    prompt: '请用 STPA 分析目标方案：先画出控制器-执行器-传感器-被控过程的控制结构，列出每个控制动作的四种不安全形式（未提供、提供错误、时机错误、持续时间错误）；再识别导致这些动作的致因场景（控制器、执行器、传感器、通信、环境、人为因素），输出可验证的安全约束与防护。',
+    keywords: ['stpa', '控制系统', '安全', '事故', '不安全控制', '约束', '自动化', '驾驶', '控制回路']
+  },
+  {
+    id: 'pareto', group: 'decision', label: '帕累托前沿', framework: 'Pareto Frontier', priority: 90,
+    description: '给出多目标的非支配解集，再讨论取舍而非先拍权重。', outcome: '目标 → 非支配解 → 拐点 → 取舍条件',
+    prompt: '请把目标回答中的方案放进多目标空间：明确要同时优化的 2 至 3 个目标及其方向，列出候选解，标出被支配解与非支配解（帕累托前沿）；指出前沿拐点、每个解牺牲了什么，以及在什么偏好或约束下应选哪一个。不要先用主观权重把多目标压成单分。',
+    keywords: ['帕累托', 'pareto', '多目标', '非支配', '前沿', '取舍', '权衡', '成本', '性能', '最优']
+  },
+  {
+    id: 'scamper', group: 'innovation', label: 'SCAMPER 创新', framework: 'SCAMPER', priority: 80,
+    description: '用替代、组合、借用等七个动作系统生成新方案。', outcome: '七类改动 → 候选方案 → 筛选',
+    prompt: '请用 SCAMPER 对目标方案做系统创新：分别给出替代（Substitute）、组合（Combine）、借用（Adapt）、修改或放大（Modify/Magnify）、其他用途（Put to other use）、消除（Eliminate）、重排或反转（Rearrange/Reverse）的具体改法；每条说明改什么、预期收益与风险，最后筛出 3 个最值得验证的候选。',
+    keywords: ['创新', 'scamper', '创意', '替代', '组合', '借用', '改进', '方案', '设计']
+  },
+  {
+    id: 'analogy', group: 'innovation', label: '类比迁移', framework: 'Analogical Transfer', priority: 78,
+    description: '从其他行业或系统借机制，并划清可迁移边界。', outcome: '源域机制 → 映射 → 适配 → 不可迁移项',
+    prompt: '请为目标问题寻找跨域类比：选择 2 至 3 个结构相似但领域不同的系统（如生物、航空、制造、软件平台），说明源域的核心机制与映射关系；指出哪些部分可直接迁移、哪些需要改造、哪些因约束不同不可迁移，并给出一个可试验的迁移方案。',
+    keywords: ['类比', 'analogy', '借鉴', '跨行业', '迁移', '仿生', '参照', 'transfer']
+  },
+  {
+    id: 'morphological', group: 'innovation', label: '形态分析', framework: 'Morphological Analysis', priority: 76,
+    description: '把方案拆成维度矩阵，穷举组合并筛选。', outcome: '维度 → 选项矩阵 → 组合 → 筛选',
+    prompt: '请对目标问题做形态分析：先拆出 3 至 5 个相互独立的方案维度，为每个维度列出 2 至 4 个可行选项，形成形态矩阵；从中组合出若干完整方案，标出相互冲突的组合，按可行性、成本与风险筛选出 3 个值得验证的组合。',
+    keywords: ['形态分析', 'morphological', '维度', '组合', '矩阵', '设计空间', '选项', '穷举']
   }
 ]
 
 export const ADVANCE_PROMPTS = Object.fromEntries(
   ANALYSIS_METHODS.map((method) => [method.id, method.prompt])
-) as Record<Exclude<AnswerAnalysisAction, 'council'>, string>
+) as Record<string, string>
 
 function keywordScore(text: string, keywords: string[]): number {
   const normalized = text.toLowerCase()
@@ -311,8 +374,8 @@ export function answerMethodInstruction(id?: AnswerMethodId, methods: AnswerMeth
   return method ? `本轮回答方法（仅本轮生效）：${method.label} / ${method.framework}\n${method.prompt}` : ''
 }
 
-export function analysisMethodById(id: Exclude<AnswerAnalysisAction, 'council'>): AnalysisMethodDefinition {
-  return ANALYSIS_METHODS.find((method) => method.id === id) || ANALYSIS_METHODS[0]
+export function analysisMethodById(id: Exclude<AnswerAnalysisAction, 'council'> | string, methods: AnalysisMethodDefinition[] = ANALYSIS_METHODS): AnalysisMethodDefinition {
+  return methods.find((method) => method.id === id) || methods[0]
 }
 
 export function recommendAnswerMethods(question: string, limit = 3, methods: AnswerMethodDefinition[] = ANSWER_METHODS): AnswerMethodDefinition[] {
@@ -379,11 +442,59 @@ export function answerMethodsFromLibrary(lib?: PromptLibrary | null): AnswerMeth
   })
 }
 
-export function recommendAnalysisMethods(question: string, answer: string, limit = 4): AnalysisMethodDefinition[] {
+/** 分析方法目录：提示词库里 kind='analysis' 的条目覆盖/追加到出厂目录。 */
+export function analysisMethodsFromLibrary(lib?: PromptLibrary | null): AnalysisMethodDefinition[] {
+  const entries = (lib?.prompts || []).filter((p) => p.kind === 'analysis' && !p.trashed)
+  if (!entries.length) return ANALYSIS_METHODS
+  const validGroups = new Set<string>(ANALYSIS_METHOD_GROUPS.map((group) => group.id))
+  const out = ANALYSIS_METHODS.map((method) => ({ ...method }))
+  for (const entry of entries) {
+    const tags = entry.tags || []
+    const groupTag = tags.find((tag) => tag.startsWith('analysis-group:'))
+    const groupId = groupTag ? groupTag.slice('analysis-group:'.length) : ''
+    const group = (validGroups.has(groupId) ? groupId : 'execution') as AnalysisMethodGroup
+    const framework = tags.find((tag) => tag.startsWith('framework:'))?.slice('framework:'.length) || '自定义方法'
+    const outcome = tags.find((tag) => tag.startsWith('outcome:'))?.slice('outcome:'.length) || '按方法正文输出'
+    const keywords = tags.filter((tag) => !tag.startsWith('analysis-group:') && !tag.startsWith('framework:') && !tag.startsWith('outcome:'))
+    const definition: AnalysisMethodDefinition = {
+      id: entry.id,
+      group,
+      label: entry.title || '未命名分析方法',
+      framework,
+      description: entry.summary || (entry.body || '').replace(/\s+/g, ' ').slice(0, 120),
+      outcome,
+      prompt: entry.body || '',
+      keywords: keywords.length ? keywords : [entry.title || ''],
+      priority: 70
+    }
+    const existing = out.findIndex((method) => method.id === entry.id)
+    if (existing >= 0) out[existing] = definition
+    else out.push(definition)
+  }
+  return out
+}
+
+export function recommendAnalysisMethods(question: string, answer: string, limit = 4, methods: AnalysisMethodDefinition[] = ANALYSIS_METHODS): AnalysisMethodDefinition[] {
   const text = `${question}\n${answer}`
-  return [...ANALYSIS_METHODS]
+  const scored = methods
     .map((method) => ({ method, score: keywordScore(text, method.keywords) + method.priority / 20 }))
     .sort((a, b) => b.score - a.score || b.method.priority - a.method.priority)
-    .slice(0, Math.max(1, limit))
-    .map(({ method }) => method)
+  // 多样性：同一分组最多 2 个，先按分数取；不足 limit 时再从剩余里补。
+  const picked: AnalysisMethodDefinition[] = []
+  const perGroup = new Map<AnalysisMethodGroup, number>()
+  const rest: AnalysisMethodDefinition[] = []
+  for (const { method } of scored) {
+    const count = perGroup.get(method.group) || 0
+    if (picked.length < Math.max(1, limit) && count < 2) {
+      picked.push(method)
+      perGroup.set(method.group, count + 1)
+    } else {
+      rest.push(method)
+    }
+  }
+  for (const method of rest) {
+    if (picked.length >= Math.max(1, limit)) break
+    if (!picked.some((item) => item.id === method.id)) picked.push(method)
+  }
+  return picked.slice(0, Math.max(1, limit))
 }

@@ -796,7 +796,7 @@ export interface Prompt {
   body: string
   groupId: string | null
   order: number
-  kind: 'snippet' | 'method' | 'automation' | 'command'
+  kind: 'snippet' | 'method' | 'analysis' | 'automation' | 'command'
   layer?: 'strategy' | 'tactic'
   tags: string[]
   color?: string
