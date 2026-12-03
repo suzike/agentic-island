@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import type { AgentCliEvent, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
+import type { AgentCliEvent, AgentPermissionMode, AgentSlashItem, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
 import type { VerificationRules } from '../../shared/verification'
 import { loopApprovalSilent } from '../../shared/super-loop-approval'
+import { parseSlashInput } from '../../shared/agent-slash'
 import type { AcceptanceGate, AcceptanceRecord, ActivityEntry, AgentLive, AgentVM, AnswerAnalysisAction, AnswerMethodId, AskBranchMeta, AskSession, AutomationRule, Block, ChatMessage, ChatProps, ClipItem, Composer, FeedItem, FeedSource, NewsWatch, QuickPrompt, QuoteRef, StickyNote, TodoItem, WorkArtifact, WorkbenchProject, WorkflowRun } from './types'
 import type { BarConfig } from './types'
 import { emptyComposer, DEFAULT_BAR_CONFIG } from './types'
@@ -324,6 +325,21 @@ export function App(): React.JSX.Element {
   const [agentCwd, setAgentCwd] = useState('')
   const askEngineRef = useRef<'llm' | 'claude' | 'codex'>('llm'); askEngineRef.current = askEngine
   const agentCwdRef = useRef(''); agentCwdRef.current = agentCwd
+  // 本地 Agent 权限档位：default=走岛内/飞书审批；edits=自动接受编辑；bypass=完全允许
+  const [agentPermission, setAgentPermission] = useState<AgentPermissionMode>('default')
+  const agentPermissionRef = useRef<AgentPermissionMode>('default'); agentPermissionRef.current = agentPermission
+  // 本地 Agent 可用的斜杠命令/技能（跟随引擎与工作目录）
+  const [agentSlash, setAgentSlash] = useState<AgentSlashItem[]>([])
+  useEffect(() => {
+    if (askEngine === 'llm') { setAgentSlash([]); return }
+    let alive = true
+    const timer = setTimeout(() => {
+      void island.agentSlashList(askEngine, agentCwd).then((r) => {
+        if (alive && r.ok) setAgentSlash(r.items || [])
+      }).catch(() => { /* 扫描失败不影响问答 */ })
+    }, 150)
+    return () => { alive = false; clearTimeout(timer) }
+  }, [askEngine, agentCwd])
   // Markdown 工作台：id=null 为草稿(保存时新建便签)，否则回写该便签
   const [studio, setStudio] = useState<{ id: number | null; title: string; md: string } | null>(null)
   // 主题设计器 + 用户自定义主题
@@ -498,6 +514,7 @@ export function App(): React.JSX.Element {
         if (Array.isArray(s.automations)) setAutomations(normalizeAutomationRules(s.automations))
         if (s.askEngine === 'llm' || s.askEngine === 'claude' || s.askEngine === 'codex') setAskEngine(s.askEngine)
         if (typeof s.agentCwd === 'string') setAgentCwd(s.agentCwd)
+        if (s.agentPermission === 'default' || s.agentPermission === 'edits' || s.agentPermission === 'bypass') setAgentPermission(s.agentPermission)
         if (s.srsState && typeof s.srsState === 'object') setSrsState(s.srsState as Record<number, SrsCard>)
         if (Array.isArray(s.radar)) setRadar(s.radar as RadarItem[])
         setEmbedConfig(migrateEmbeddingSettings(s.embeddingConfig, s.embedModel, hydratedLlm))
@@ -865,6 +882,10 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (!isShown) releasePanelKeyboardFocus()
   }, [isShown, releasePanelKeyboardFocus])
+  // 飞书推送条件：开关开 + 用户没有主动展开/钉住岛（自动因审批展开不算"人在看"）。
+  // 网关侧还有 10s 宽限：人在电脑前通常会在岛内直接批完，不会收到飞书打扰。
+  const userOpenedIsland = revealed || pinned
+  useEffect(() => { island.setIslandRevealed(userOpenedIsland) }, [userOpenedIsland])
   const attentionSigRef = useRef(''); attentionSigRef.current = attentionSig
   const snoozeNow = useCallback((): void => {
     probePush('collapse', { source: 'snooze' })
@@ -1038,6 +1059,7 @@ export function App(): React.JSX.Element {
       shortcuts,
       askEngine,
       agentCwd,
+      agentPermission,
       srsState,
       radar,
       embedModel,
@@ -1084,7 +1106,7 @@ export function App(): React.JSX.Element {
         providerCatalogVersion: llm.providerCatalogVersion
       }
     })
-  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
+  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, agentPermission, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
 
   // 字体与缩放应用（--font 变量 + 主进程 zoomFactor）
   useEffect(() => {
@@ -1839,6 +1861,19 @@ export function App(): React.JSX.Element {
   // ===== 本地 Agent 流式管线：runId → sink 分发；每次运行以 result/error 收尾 =====
   const agentSinks = useRef(new Map<string, (ev: AgentCliEvent) => void>())
   useEffect(() => island.onAgentCliEvent(({ runId, ev }) => agentSinks.current.get(runId)?.(ev)), [])
+  /** `/name args` → 真正发给 CLI 的提示词（claude -p 不执行斜杠命令，必须由岛展开）。 */
+  const expandSlashText = useCallback(async (eng: 'claude' | 'codex', raw: string, fallback: string): Promise<string> => {
+    const slash = parseSlashInput(raw)
+    if (!slash) return fallback
+    try {
+      const r = await island.agentSlashExpand(eng, slash.name, slash.args, agentCwdRef.current)
+      if (r.ok && r.prompt) return r.prompt
+      showToast(`斜杠命令未展开：${r.error || '/' + slash.name}`)
+    } catch (error) {
+      showToast(`斜杠命令展开失败：${String(error)}`)
+    }
+    return fallback
+  }, [showToast])
   /**
    * 启动一次本地 Agent 流式问答：patch 把"活"消息写进目标位置（主线程/追问子线程），done 以最终 blocks 收尾。
    * 事件节流 80ms 刷一次 UI（token 级事件频率高，逐条 setState 会拖垮渲染）。
@@ -1846,7 +1881,7 @@ export function App(): React.JSX.Element {
   const runAgentStream = useCallback(async (eng: 'claude' | 'codex', prompt: string, cont: boolean, imagesIgnored: boolean, patch: (m: ChatMessage) => void, done: (blocks: Block[]) => void): Promise<void> => {
     let r: Awaited<ReturnType<typeof island.agentCliStream>>
     try {
-      r = await island.agentCliStream(eng, prompt, agentCwdRef.current, cont)
+      r = await island.agentCliStream(eng, prompt, agentCwdRef.current, cont, agentPermissionRef.current)
     } catch (error) {
       done([{ t: 'note', text: `本地 ${eng === 'claude' ? 'Claude Code' : 'Codex'} 启动失败：${String(error)}` }])
       return
@@ -1934,9 +1969,14 @@ export function App(): React.JSX.Element {
     if (useLocalAgent) {
       const eng = askEngineRef.current as 'claude' | 'codex'
       const instruction = activeAskBranchRef.current.instruction?.trim() || ''
-      const prompt = buildAgentContextPrompt(history, fullText, [instruction, methodInstruction].filter(Boolean).join('\n\n'))
       const patch = (message: ChatMessage): void => finish(message)
-      void runAgentStream(eng, prompt, false, images.length > 0, patch, (blocks) => patch({ role: 'agent', blocks }))
+      const baseText = text || (atts.length ? '请分析附带的内容。' : '（用户未输入文字）')
+      // /命令 由岛展开成提示词（claude -p 不执行斜杠命令；技能会提示模型调用 Skill 工具）
+      void (async () => {
+        const expanded = await expandSlashText(eng, text, baseText)
+        const prompt = buildAgentContextPrompt(history, expanded + fileText, [instruction, methodInstruction].filter(Boolean).join('\n\n'))
+        void runAgentStream(eng, prompt, false, images.length > 0, patch, (blocks) => patch({ role: 'agent', blocks }))
+      })()
       return
     }
     const userPayload: string | Array<Record<string, unknown>> = images.length
@@ -1956,7 +1996,7 @@ export function App(): React.JSX.Element {
         finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }], modelLabel: requestModelLabel })
       }
     }).catch((error) => finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + String(error) }], modelLabel: requestModelLabel }))
-  }, [answerMethodDefs, patchAskBranchMessages, runAgentStream])
+  }, [answerMethodDefs, expandSlashText, patchAskBranchMessages, runAgentStream])
 
   // 知识库检索式作答（RAG）：向量检索 top-k → 只依据命中片段作答 → 末尾附出处。settle 收敛到调用方的气泡。
   const runKbReply = useCallback(async (query: string, deep: boolean, history: { role: 'user' | 'assistant'; content: string }[], instruction: string, settle: (blocks: ChatMessage['blocks']) => void): Promise<void> => {
@@ -2155,9 +2195,12 @@ export function App(): React.JSX.Element {
     if (key === 'ask' && askEngineRef.current !== 'llm') {
       const eng = askEngineRef.current as 'claude' | 'codex'
       const instruction = activeAskBranchRef.current.instruction?.trim() || ''
-      const prompt = buildAgentContextPrompt(history, t, instruction)
       const patchLive = (m: ChatMessage): void => patchFollow((fu) => [...fu.filter((x) => !x.typing && !x.live), { ...m, ts: Date.now() }])
-      void runAgentStream(eng, prompt, false, false, patchLive, (blocks) => patchLive({ role: 'agent', blocks }))
+      void (async () => {
+        const expanded = await expandSlashText(eng, t, t)
+        const prompt = buildAgentContextPrompt(history, expanded, instruction)
+        void runAgentStream(eng, prompt, false, false, patchLive, (blocks) => patchLive({ role: 'agent', blocks }))
+      })()
       return
     }
     if (!llmUsable(cfg)) {
@@ -2181,7 +2224,7 @@ export function App(): React.JSX.Element {
         settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }])
       }
     }).catch((error) => settle([{ t: 'note', text: '请求失败：' + String(error) }]))
-  }, [patchAskBranchMessages, runKbReply, runAgentStream])
+  }, [expandSlashText, patchAskBranchMessages, runKbReply, runAgentStream])
 
   const setAskContextMode = useCallback((msgIndex: number, mode: NonNullable<ChatMessage['contextMode']>): void => {
     setThreads((all) => ({
@@ -2425,6 +2468,8 @@ export function App(): React.JSX.Element {
     quotes: quotes[key] || [],
     onAddQuote: (q) => addQuote(key, q),
     onRemoveQuote: (id) => removeQuote(key, id),
+    // 本地 Agent 生效时列出 `/` 命令与技能；云端模型没有斜杠命令
+    slashItems: key === 'ask' && askEngine !== 'llm' ? agentSlash : undefined,
     branch: key === 'ask' ? {
       activeId: activeAskBranch.id,
       title: activeAskBranch.title,
@@ -2456,7 +2501,7 @@ export function App(): React.JSX.Element {
     onSaveAsPrompt: key === 'ask' ? saveAskReplyPrompt : undefined,
     onUseSuggestion: key === 'ask' ? (value) => patchComposer(key, { text: value }) : undefined,
     busy: key === 'ask' ? conversationBusy(threads[key] || []) : undefined
-  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs])
+  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, agentSlash, askEngine])
 
   // ===== LLM 设置 =====
   const setLlmField = (f: 'model' | 'baseUrl' | 'apiKey', v: string): void => setLlm((s) => ({
@@ -3457,6 +3502,7 @@ export function App(): React.JSX.Element {
                 mode={askMode} onSetMode={setAskMode}
                 kbMode={kbMode} onToggleKb={() => setKbMode((v) => !v)} onManageKb={() => setKbOpen(true)} kbCount={kbSources.reduce((a, s) => a + s.docCount, 0)}
                 engine={askEngine} onSetEngine={setAskEngine} agentCwd={agentCwd} onSetAgentCwd={setAgentCwd}
+                agentPermission={agentPermission} onSetAgentPermission={setAgentPermission}
                 suggestions={ambientSuggestions.map((item) => ({
                   id: item.id,
                   label: item.text,

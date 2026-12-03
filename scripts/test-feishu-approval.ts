@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { buildFeishuAgentApprovalCard, buildFeishuRuleCard, buildFeishuTestCard, parseFeishuActionValue } from '../src/main/feishu/card.ts'
 import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, normalizeFeishuConfig } from '../src/main/feishu/config.ts'
 import { FeishuApprovalGateway, type FeishuApprovalSource, type FeishuCliPort } from '../src/main/feishu/gateway.ts'
+import { FeishuCli } from '../src/main/feishu/cli.ts'
 import type { FeishuApprovalConfig } from '../src/shared/protocol.ts'
 
 let failed = 0
@@ -46,6 +47,26 @@ const run = async (): Promise<void> => {
   const good: FeishuApprovalConfig = { ...DEFAULT_FEISHU_CONFIG, enabled: true, recipientId: 'ou_owner', answerers: ['ou_owner'] }
   ok(feishuConfigErrors(good).length === 0, '合法配置无硬错误')
 
+  console.log('[1b] 卡片动作回调预检（--dry-run 解析）')
+  const blockedCli = new FeishuCli({
+    scriptPath: 'C:\\fake\\lark-cli.js',
+    execImpl: async () => ({
+      code: 0,
+      stderr: '',
+      stdout: JSON.stringify({ ok: true, data: { decision: { status: 'blocked', preconditions: [
+        { name: 'credentials_available', status: 'ok' },
+        { name: 'console_event_published', status: 'blocked', detail: 'requires callbacks not subscribed in console: card.action.trigger', hint: 'subscribe these callbacks by scanning: https://open.feishu.cn/page/launcher?clientID=cli_x' }
+      ] } } })
+    })
+  })
+  const blockedPre = await blockedCli.consumePrecheck()
+  ok(blockedPre?.ok === false && /card\.action\.trigger/.test(blockedPre.detail || '') && /open\.feishu\.cn/.test(blockedPre.hint || ''), '未订阅回调：预检返回缺口与订阅入口')
+  const readyCli = new FeishuCli({
+    scriptPath: 'C:\\fake\\lark-cli.js',
+    execImpl: async () => ({ code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: { decision: { status: 'ok', preconditions: [] } } }) })
+  })
+  ok((await readyCli.consumePrecheck())?.ok === true, '已订阅：预检放行')
+
   console.log('[2] 卡片与动作值')
   const card = buildFeishuAgentApprovalCard({
     requestId: 'req-aaa-1', nonce: 'abcdef1234567890', tool: 'Claude Code CLI', proj: 'demo', cwd: 'C:/work/demo',
@@ -79,6 +100,10 @@ const run = async (): Promise<void> => {
   const injectedBody = JSON.stringify(injected.body)
   ok(!injectedBody.includes('<at id=all>') && injectedBody.includes('&lt;at'), '外部文本在 markdown 正文中的 HTML/at 标签被转义（header 为 plain_text）')
   ok((buildFeishuTestCard().schema as string) === '2.0', '测试卡可构造')
+  const noActions = buildFeishuAgentApprovalCard({ requestId: 'req-fff-6', nonce: 'abcdef1234567890', tool: 'Claude Code', proj: 'x', isPlan: false, includeCommand: true, actionsReady: false })
+  ok(buttonsOf(noActions).length === 0 && JSON.stringify(noActions).includes('回调尚未订阅'), '回调未订阅的卡片不渲染按钮，避免点了没反应')
+  const resolvedLocal = buildFeishuAgentApprovalCard({ requestId: 'req-ggg-7', nonce: 'abcdef1234567890', tool: 'Claude Code', proj: 'x', isPlan: false, includeCommand: true, resolved: 'local' })
+  ok(buttonsOf(resolvedLocal).length === 0 && JSON.stringify(resolvedLocal).includes('已在桌面端处理'), '本机已处理的卡片去掉按钮并标记状态')
 
   console.log('[3] 网关：发卡/白名单/去重/本地裁决')
   const sent: { card: AnyCard; dryRun: boolean }[] = []
@@ -106,6 +131,8 @@ const run = async (): Promise<void> => {
   })
   await gw.load()
   await gw.setConfig({ ...good, updatedAt: 1 })
+  gw.setIslandVisible(false)
+  await gw.sync()
   gw.start()
   ok(await until(() => sent.length === 2), '两张待审批卡已发出', `sent=${sent.length}`)
   ok(sent.every((s) => !s.dryRun), '真实发送路径不是 dry-run')
@@ -157,6 +184,8 @@ const run = async (): Promise<void> => {
   })
   await gwRetry.load()
   await gwRetry.setConfig({ ...good, updatedAt: 1 })
+  gwRetry.setIslandVisible(false)
+  await gwRetry.sync()
   ok(await until(() => attempts === 1), '首次发送失败', `attempts=${attempts}`)
   if (attempts === 0) {
     console.log('  retry approvals=', JSON.stringify(approvals[0]))
@@ -194,6 +223,8 @@ const run = async (): Promise<void> => {
   })
   await gwRule.load()
   await gwRule.setConfig({ ...good, enableRuleCards: true, updatedAt: 1 })
+  gwRule.setIslandVisible(false)
+  await gwRule.sync()
   ok(await until(() => ruleSent.length === 1), '规则卡已发出', `sent=${ruleSent.length}`)
   ok(gwRule.getStatus().trackedRules === 1, '规则卡计入跟踪数')
   const ruleButtons = buttonsOf(ruleSent[0]).map((b) => (b.behaviors as { value: Record<string, unknown> }[])[0].value)
@@ -208,6 +239,42 @@ const run = async (): Promise<void> => {
     ok(!(await gwRule.handleEvent({ event_id: 'rev-2', operator_id: 'ou_intruder', action_value: JSON.stringify(resumeValue) })), '规则动作同样校验白名单')
   }
   gwRule.stop()
+
+  console.log('[6] 推送时机：岛展开不推；收起才推；本机处理后就地改卡')
+  const localSent: AnyCard[] = []
+  const patches: { id: string; card: AnyCard }[] = []
+  let localApprovals: FeishuApprovalSource[] = [approvals[0]]
+  const cliLocal: FeishuCliPort = {
+    ...cli,
+    sendCard: async (_cfg, c) => { localSent.push(c as AnyCard); return { ok: true, messageId: `om_local_${localSent.length}`, raw: '{}' } },
+    patchCard: async (_cfg, id, card) => { patches.push({ id, card: card as AnyCard }); return { ok: true } }
+  }
+  const gwLocal = new FeishuApprovalGateway({
+    cli: cliLocal,
+    configPath: join(root, 'feishu', 'local-config.json'),
+    statePath: join(root, 'feishu', 'local-state.json'),
+    auditPath: join(root, 'feishu', 'local-audit.jsonl'),
+    readApprovals: () => localApprovals,
+    decide: () => true,
+    now: () => 300_000
+  })
+  await gwLocal.load()
+  await gwLocal.setConfig({ ...good, updatedAt: 1 })
+  gwLocal.setIslandVisible(true)
+  gwLocal.start()
+  await new Promise((r) => setTimeout(r, 150))
+  ok(localSent.length === 0, '岛展开时审批留在本地，不推飞书')
+  gwLocal.setIslandVisible(false)
+  await gwLocal.sync()
+  ok(await until(() => localSent.length === 1), '岛收起后补推飞书')
+  ok(JSON.stringify(localSent[0]).includes('允许'), '收起后的卡片带审批按钮')
+  localApprovals = []
+  await gwLocal.sync()
+  ok(await until(() => patches.length === 1), '本机处理完成后把飞书卡改为已处理')
+  ok(patches[0]?.id === 'om_local_1' && buttonsOf(patches[0].card).length === 0, '已处理卡片不再有按钮')
+  ok(JSON.stringify(patches[0].card).includes('已在桌面端处理'), '已处理卡片写明桌面端处理')
+  ok(gwLocal.getStatus().tracked === 0, '本机处理后不再计入待跟踪')
+  gwLocal.stop()
 
   if (failed) {
     console.error(`\n${failed} 项断言失败`)

@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本。日期使用 Asia/Shanghai。
 
+## [1.10.0] - 2026-12-03
+
+问答阅读体验与本地 Agent 可用性：回答宽度跟随岛宽；本机 Claude Code / Codex 支持权限档位与斜杠命令；飞书审批按“岛收起 + 开关开”推送，并在本机处理后更新卡片状态。
+
+- **回答宽度自适应**：`.ask-prose` 不再固定 `76ch`；宽岛/全屏下回答正文跟随气泡内容区，右侧不再留大片空白。窄岛行为不变；回归 `audit:ask` 新增“正文填满气泡”断言。
+- **本地 Agent 权限档位**：问答的本机引擎新增「默认审批 / 自动编辑 / 完全允许」三档，并映射到 CLI 原生权限：Claude `--permission-mode acceptEdits|bypassPermissions`，Codex `--approve-for-me` / `--dangerously-bypass-approvals-and-sandbox`。默认档不加任何 flag，继续按 CLI 自身规则（PermissionRequest）走岛内/飞书审批；完全允许档不再弹审批。
+- **斜杠命令与技能**：扫描用户级 `~/.claude|.codex` 与项目级 `.claude|.codex` 的 commands/prompts/skills；输入 `/` 在输入框上方弹出候选（↑↓ 选择、Tab/点击填入、Enter 发送）。发送前由岛展开：自定义命令读取正文并替换 `$ARGUMENTS/$1…`；技能生成“调用 Skill 工具/读取 SKILL.md”的指令（`claude -p` 本身不执行斜杠命令）。
+- **飞书推送时机**：只有“飞书开关打开 + 用户没有主动展开/钉住岛 + 审批超过 10 秒仍未处理”才推卡片；岛内审批始终可用，飞书只是人不在电脑前/在飞书里的第二入口。
+- **卡片状态闭环**：本机批准/拒绝或请求结束后，把已发的飞书卡片改成“已处理”（去掉按钮）；飞书处理的卡片也同步标记；重复点击回执“已处理”，不再让人二次审批。
+- **回调可诊断**：启动/刷新时用 `lark-cli event consume card.action.trigger --as bot --dry-run` 预检订阅；未订阅时设置页明确提示并给出订阅入口，卡片不再渲染“点了没反应”的按钮。当前环境预检为未订阅，需在飞书开放平台订阅该回调后按钮才生效。
+- **验证**：typecheck 0；**110 个离线测试**（新增 `test-agent-commands`；`test-feishu-approval` 增加回调预检、收起才推、本机处理改卡）；生产构建；`audit:ask`；真实 Electron 探针验证权限选择器、`/` 候选与 IPC 展开；真实 lark-cli 预检验证设置页提示。
+
 ## [1.9.2] - 2026-12-02
 
 补全 1.9.1 的请求头边界：自动更新器走的是 Electron `net.request`（`ClientRequest` + SimpleURLLoader），不在 `net.fetch` 包装范围内。

@@ -41,12 +41,31 @@ export class BridgeServer {
   /** 发现文件路径：测试传临时路径，绝不能覆盖真实岛的 bridge.json（曾致全部 hook 打到死端口） */
   private discoveryFile: string
   private keepalive: NodeJS.Timeout | null = null
+  private port: number | null = null
+  /** hook 接管范围：all=本机全部会话（默认，保持既有行为）；managed=只接管岛内会话 */
+  private scope: 'managed' | 'all' = 'all'
 
   constructor(store: AgentsStore, summarize?: Summarizer, discoveryFile: string = BRIDGE_FILE, prepare?: (event: BridgeEvent) => Promise<void>) {
     this.store = store
     this.summarize = summarize
     this.discoveryFile = discoveryFile
     this.prepare = prepare
+  }
+
+  private discoveryPayload(): string {
+    return JSON.stringify({ port: this.port, token: this.token, scope: this.scope })
+  }
+
+  /** 切换 hook 接管范围；discovery 文件立即可见（forwarder 每次事件都会重读）。 */
+  setScope(scope: 'managed' | 'all'): void {
+    const next = scope === 'all' ? 'all' : 'managed'
+    if (this.scope === next) return
+    this.scope = next
+    if (this.port == null) return
+    try {
+      mkdirSync(BRIDGE_DIR, { recursive: true })
+      writeFileSync(this.discoveryFile, this.discoveryPayload(), { mode: 0o600 })
+    } catch { /* 自愈轮询会补写 */ }
   }
 
   async start(): Promise<{ port: number; token: string }> {
@@ -61,24 +80,23 @@ export class BridgeServer {
           return
         }
         this.server = server
-        const info = { port: addr.port, token: this.token }
-        const payload = JSON.stringify(info)
+        this.port = addr.port
         const write = (): void => {
           try {
             mkdirSync(BRIDGE_DIR, { recursive: true })
-            writeFileSync(this.discoveryFile, payload, { mode: 0o600 })
+            writeFileSync(this.discoveryFile, this.discoveryPayload(), { mode: 0o600 })
           } catch { /* 下轮重试 */ }
         }
         write()
         // 自愈：发现文件可能被其它进程覆盖（如误跑的测试桥），周期性重申，15s 内自动恢复
         this.keepalive = setInterval(() => {
           try {
-            if (readFileSync(this.discoveryFile, 'utf8') === payload) return
+            if (readFileSync(this.discoveryFile, 'utf8') === this.discoveryPayload()) return
           } catch { /* 丢失也重写 */ }
           write()
         }, 15000)
         this.keepalive.unref?.()
-        resolve(info)
+        resolve({ port: addr.port, token: this.token })
       })
     })
   }

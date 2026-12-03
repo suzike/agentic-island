@@ -139,7 +139,8 @@ export function ptyEnsure(id: string, cols: number, rows: number, cwd?: string, 
       cols: size.cols,
       rows: size.rows,
       cwd: cwd && existsSync(cwd) ? cwd : homedir(),
-      env: { ...mergeTerminalEnv(process.env as Record<string, string>, environment), TERM: 'xterm-256color', PYTHONUTF8: '1' },
+      // 岛内终端启动的 Agent 属于岛内会话：审批回岛；终端外自己跑的 Agent 不带这个标记
+      env: { ...mergeTerminalEnv(process.env as Record<string, string>, environment), TERM: 'xterm-256color', PYTHONUTF8: '1', AGENTIC_ISLAND_MANAGED: '1' },
       useConpty: true
     })
   } catch {

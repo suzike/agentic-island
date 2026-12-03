@@ -12,6 +12,21 @@ import { execFile } from 'child_process'
 
 // AIISLAND_BRIDGE_FILE：测试专用的发现文件覆盖（避免测试桥覆盖真实 bridge.json）
 const BRIDGE_FILE = process.env.AIISLAND_BRIDGE_FILE || join(homedir(), '.agentic-island', 'bridge.json')
+// 接管范围：scope=all（默认，全机接管）或 managed（只接管岛内会话）。
+// 岛内拉起的会话额外带 AGENTIC_ISLAND_MANAGED=1；scope 由 bridge.json 下发，外部会话在全机模式下照常转发。
+const scopeAllows = () => {
+  // 测试/诊断桥：测试直接用临时 discovery 文件驱动转发器，不套用生产接管策略
+  if (process.env.AIISLAND_BRIDGE_FILE) return true
+  if (String(process.env.AGENTIC_ISLAND_MANAGED || '') === '1') return true
+  try {
+    const bridge = JSON.parse(readFileSync(BRIDGE_FILE, 'utf8'))
+    return bridge && bridge.scope === 'all'
+  } catch {
+    // 读不到桥文件（岛没开/文件损坏）时直接放行：绝不误伤外部会话
+    return false
+  }
+}
+if (!scopeAllows()) process.exit(0)
 const EVENTS_LOG = join(homedir(), '.agentic-island', 'events.log')
 // 验证命令的起跑时刻：PreToolUse 落盘、PostToolUse 读取并删除，用来给"耗时"一个真实数字
 const TOOL_START_DIR = join(homedir(), '.agentic-island', 'tool-start')

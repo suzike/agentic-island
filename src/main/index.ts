@@ -20,6 +20,7 @@ import {
 } from './hook-installer'
 import { complete as llmComplete, test as llmTest, embed as llmEmbed, listModels as llmListModels } from './llm-proxy'
 import { agentCliStream, agentCliCancel, agentCliCheck, type AgentEngine } from './agent-cli'
+import { listAgentSlash, expandAgentSlash } from './agent-commands'
 import { startFollowup, cancelFollowup, killAllFollowups } from './agent-followup'
 import * as kb from './kb'
 import { playSound } from './sound'
@@ -92,7 +93,7 @@ import { FeishuCli } from './feishu/cli'
 import { FeishuApprovalGateway, type FeishuApprovalSource } from './feishu/gateway'
 import { DEFAULT_FEISHU_CONFIG } from './feishu/config'
 import { homedir } from 'os'
-import type { AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
+import type { AgentPermissionMode, AiPlanHistoryResult, AiPlanPhase, AiPlanPreviewResult, AiPlanRequest, AiPlanResult, FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResult, SuperRunDiagnoseResult, AutoloopRules, DecisionMessage, FollowupRequest, LlmRequestConfig, LoopApprovalMode, PinnedShotPayload, PlanGetResult, PlanListResult, PlanRecordResult, RecordingAnimeModel, RecordingExportProgress, RecordingExportRequest, RecordingProjectSaveInput, RecordingSessionCreateInput, RecordingSource, ScreenshotSnipRegion, ScreenshotTarget, ScrollHudState, SuperActionResult, SuperAgentSettings, SuperAgentSnapshot, SuperBudget, SuperCapabilityMatrix, SuperDecision, SuperNightQuiet, SuperRuleIslandSettings, SuperSystemWarning, SuperTrustEntry, SuperTrustPlan, SuperVerifyConfig, SuperRulesResult, TerminalJumpHint, TerminalShellProfile, TerminalWorkspaceState, PromptLibrary, TrustLevel, UserVerifyPreset } from '../shared/protocol'
 import type { EventFormatMapping } from '../shared/event-format'
 import type { OrchestrationPlan } from '../shared/super-orchestration'
 import { nightQuietActive, nightReportDays, nightReportText } from '../shared/super-night'
@@ -3074,12 +3075,24 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   // 本地 Agent CLI（Claude Code / Codex 无头模式，JSONL 流式）：问答的另一种引擎，继承本机全部配置
   ipcMain.handle('agent-cli-check', (_e, engine: AgentEngine) => agentCliCheck(engine))
   let agentRunSeq = 0
-  ipcMain.handle('agent-cli-stream', async (_e, engine: AgentEngine, prompt: string, cwd?: string, cont?: boolean) => {
+  ipcMain.handle('agent-cli-stream', async (_e, engine: AgentEngine, prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode) => {
+    // IPC 透传值不受类型保护：permission 先过白名单，非法值按默认审批
+    const perm: AgentPermissionMode = permission === 'edits' || permission === 'bypass' ? permission : 'default'
     const runId = 'ar' + ++agentRunSeq
-    const r = await agentCliStream(engine, String(prompt), cwd, !!cont, (ev) => safeSend('agent-cli-event', { runId, ev }))
+    const r = await agentCliStream(engine, String(prompt), cwd, !!cont, (ev) => safeSend('agent-cli-event', { runId, ev }), perm)
     return r.ok ? { ok: true, runId } : { ok: false, error: r.error }
   })
   ipcMain.on('agent-cli-cancel', (_e, engine: AgentEngine) => agentCliCancel(engine))
+  ipcMain.handle('agent-slash-list', async (_e, engine: AgentEngine, cwd?: string) => {
+    if (engine !== 'claude' && engine !== 'codex') return { ok: false, error: '未知引擎' }
+    try { return { ok: true, items: await listAgentSlash(engine, String(cwd || '')) } } catch (e) { return { ok: false, error: String((e as Error)?.message || e) } }
+  })
+  ipcMain.handle('agent-slash-expand', async (_e, engine: AgentEngine, name: string, args: string, cwd?: string) => {
+    if (engine !== 'claude' && engine !== 'codex') return { ok: false, error: '未知引擎' }
+    try { return await expandAgentSlash(engine, String(name || ''), String(args || ''), String(cwd || '')) } catch (e) { return { ok: false, error: String((e as Error)?.message || e) } }
+  })
+  // 岛展开时审批就在眼前：飞书只在收起（人可能不在电脑前）时推送
+  ipcMain.on('island-revealed', (_e, visible: boolean) => { feishuGatewayRef?.setIslandVisible(visible === true) })
   ipcMain.handle('llm-embed', (_e, cfg: LlmRequestConfig, texts: string[]) => llmEmbed(cfg, texts))
 
   // ===== 知识库（本地 RAG）===== 所有异步入口 try/catch，避免主进程抛出让渲染层 invoke 挂起（面板一直转圈=“失败”）
@@ -3849,6 +3862,7 @@ function wireSuperGuardIpc(): void {
 function wireFeishuApprovalIpc(): void {
   const deniedStatus = (): FeishuApprovalStatus => ({
     available: false, version: null, appId: null, userOpenId: null, botReady: false,
+    callbackReady: null, callbackDetail: null, callbackHint: null,
     running: false, consumeRunning: false, lastEventAt: null, lastPollAt: null,
     tracked: 0, trackedRules: 0, handled: 0, errors: [], config: { ...DEFAULT_FEISHU_CONFIG }, warning: '仅主窗口可以读取飞书审批状态'
   })

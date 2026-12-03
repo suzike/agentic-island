@@ -16,6 +16,10 @@ export interface FeishuApprovalCardInput {
   /** 是否展示完整命令/计划（群聊建议关） */
   includeCommand: boolean
   createdAt?: number
+  /** 卡片动作通道是否可用（回调未订阅时 false：不渲染按钮，避免"点了没反应"） */
+  actionsReady?: boolean
+  /** 已处理状态：allow/deny=飞书裁决；local=已在桌面端处理 */
+  resolved?: 'allow' | 'deny' | 'local'
 }
 
 export interface FeishuAgentAction {
@@ -84,7 +88,10 @@ const callbackButton = (label: string, type: string, value: FeishuCardActionValu
 
 /** 单条 Agent 审批 / Plan 审阅卡：允许/拒绝两个动作，动作值带 requestId + 一次性 nonce。 */
 export function buildFeishuAgentApprovalCard(input: FeishuApprovalCardInput): Record<string, unknown> {
-  const title = input.isPlan ? '计划等待你的批准' : 'Agent 需要你的批准'
+  const resolved = input.resolved
+  const title = resolved
+    ? (resolved === 'deny' ? '请求已拒绝' : resolved === 'allow' ? '请求已允许' : '请求已处理')
+    : input.isPlan ? '计划等待你的批准' : 'Agent 需要你的批准'
   const subtitle = `${input.tool}${input.proj ? ` · ${input.proj}` : ''} · 请求 ${input.requestId}`
   const body: string[] = []
   body.push(`**项目**　${safeMd(input.proj || '—')}`)
@@ -103,6 +110,16 @@ export function buildFeishuAgentApprovalCard(input: FeishuApprovalCardInput): Re
   const deny = callbackButton(input.isPlan ? '打回修改' : '拒绝', 'danger', {
     v: 1, kind: 'agent-approval', action: 'deny', requestId: input.requestId, nonce: input.nonce
   })
+  const actionsReady = input.actionsReady !== false
+  const footer = resolved
+    ? [{ tag: 'markdown', content: `<font color='grey'>${resolved === 'deny' ? '⛔ 已在飞书拒绝；本机 Agent 已收到拒绝理由。' : resolved === 'allow' ? '✅ 已在飞书允许；本机 Agent 将继续。' : '✅ 已在桌面端处理；这张卡不需要再操作。'}</font>`, margin: '8px 0 0 0' }]
+    : actionsReady
+      ? [
+          { tag: 'markdown', content: '<font color=\'grey\'>允许后将直接回传给本机 Agent；拒绝理由默认“飞书拒绝（未附理由）”。</font>', margin: '8px 0 0 0' },
+          allow,
+          deny
+        ]
+      : [{ tag: 'markdown', content: '<font color=\'red\'>⚠️ 飞书卡片回调尚未订阅，按钮不可用。请在岛内处理；在飞书开放平台订阅 card.action.trigger 后，这里才会出现按钮。</font>', margin: '8px 0 0 0' }]
   return {
     schema: FEISHU_CARD_SCHEMA,
     config: {
@@ -113,16 +130,14 @@ export function buildFeishuAgentApprovalCard(input: FeishuApprovalCardInput): Re
     header: {
       title: { tag: 'plain_text', content: title },
       subtitle: { tag: 'plain_text', content: subtitle },
-      template: input.isPlan ? 'blue' : 'orange'
+      template: resolved === 'deny' ? 'red' : resolved === 'allow' ? 'green' : resolved === 'local' ? 'grey' : input.isPlan ? 'blue' : 'orange'
     },
     body: {
       direction: 'vertical',
       padding: '12px 12px 18px 12px',
       elements: [
         { tag: 'markdown', content: body.join('\n') },
-        { tag: 'markdown', content: '<font color=\'grey\'>允许后将直接回传给本机 Agent；拒绝理由默认“飞书拒绝（未附理由）”。</font>', margin: '8px 0 0 0' },
-        allow,
-        deny
+        ...footer
       ]
     }
   }
@@ -136,6 +151,8 @@ export function buildFeishuRuleCard(input: {
   paused: boolean
   grade: 'A' | 'B' | 'C' | 'D' | null
   nonce: string
+  /** 回调未订阅时不渲染按钮（避免点了没反应） */
+  actionsReady?: boolean
 }): Record<string, unknown> {
   const title = input.paused ? '规则已暂停，等你处理' : '规则健康度下降'
   const body: string[] = [
@@ -161,7 +178,9 @@ export function buildFeishuRuleCard(input: {
       padding: '12px 12px 18px 12px',
       elements: [
         { tag: 'markdown', content: body.join('\n') },
-        ...(input.paused ? [resume, run] : [pause, run])
+        ...(input.actionsReady === false
+          ? [{ tag: 'markdown', content: '<font color=\'red\'>⚠️ 飞书卡片回调尚未订阅，按钮不可用；请在岛内循环分区处理。</font>' }]
+          : input.paused ? [resume, run] : [pause, run])
       ]
     }
   }

@@ -166,8 +166,11 @@ const api: IslandBridgeApi = {
   kbGetWiki: () => ipcRenderer.invoke('kb-get-wiki'),
   kbSaveWiki: (key: string, md: string) => ipcRenderer.invoke('kb-save-wiki', key, md),
   agentCliCheck: (engine: 'claude' | 'codex') => ipcRenderer.invoke('agent-cli-check', engine),
-  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean) => ipcRenderer.invoke('agent-cli-stream', engine, prompt, cwd, cont),
+  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: import('../shared/protocol').AgentPermissionMode) => ipcRenderer.invoke('agent-cli-stream', engine, prompt, cwd, cont, permission),
   agentCliCancel: (engine: 'claude' | 'codex'): void => ipcRenderer.send('agent-cli-cancel', engine),
+  agentSlashList: (engine: 'claude' | 'codex', cwd?: string) => ipcRenderer.invoke('agent-slash-list', engine, cwd),
+  agentSlashExpand: (engine: 'claude' | 'codex', name: string, args: string, cwd?: string) => ipcRenderer.invoke('agent-slash-expand', engine, name, args, cwd),
+  setIslandRevealed: (visible: boolean): void => ipcRenderer.send('island-revealed', visible),
   onAgentCliEvent: (cb: (p: { runId: string; ev: import('../shared/protocol').AgentCliEvent }) => void): (() => void) => {
     const handler = (_e: unknown, p: { runId: string; ev: import('../shared/protocol').AgentCliEvent }): void => cb(p)
     ipcRenderer.on('agent-cli-event', handler)

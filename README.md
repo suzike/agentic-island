@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.9.2](https://img.shields.io/badge/release-v1.9.2-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.9.2)
+[![Release v1.10.0](https://img.shields.io/badge/release-v1.10.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.10.0)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/event-format-v190.png" alt="Agentic-Island v1.9.2 · 循环编排中的通用事件映射与本机入站口" width="880"/>
+<img src="screenshots/ask-v1100.png" alt="Agentic-Island v1.10.0 · 问答：回答宽度自适应与本机 Agent 权限/技能" width="880"/>
 
 </div>
 
@@ -35,18 +35,17 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.9.2 · 通用事件接入：任意 JSON → 可视化映射 → 循环触发
+## v1.10.0 · 问答自适应 + 本地 Agent 权限/技能 + 飞书审批闭环
 
-循环编排不再只接受手填的 type/subject：任意来源的 JSON 在来源卡里声明路径映射，本机脚本/CI 用来源密钥 POST 到入站口，就会自动归一化并触发规则。想要新接入，不再需要改代码或写上游适配器，在编排工作台里自己配。
+这一版把问答和审批两条日常高频路径补完整：回答正文跟随岛宽，不再在宽屏/全屏下缩在左边；问答里的本机 Claude Code / Codex 可以直接切权限档位、用 `/` 调命令与技能；飞书审批只在人可能不在电脑前时推送，本机处理完会同步改卡，不再让人重复审批。
 
-- **事件格式化**：粘贴任意 JSON，声明 type 路径或固定 type、subject 路径、事件 id 路径（支持 `a.b[0].c`）；一键格式化填入，或按当前填写直接预演会命中哪些规则。保存前会用样例先跑一遍事件契约，错误映射不会落盘。
-- **入站映射**：每个来源保存一条映射到岛侧 `userData/super/source-formats.json`，**不写上游 rules.json**（官方 check 拒绝未知字段）；规则保存成功后才对账改名/删除，放弃草稿或保存被拒都不会留下半套配置；来源卡折叠时也显示“入站映射已配置”；未保存的路径编辑在折叠/切分区后保留，规则保存后自动刷新密钥状态。
-- **本机入站口**：`POST /ingest/<来源编号>` + `Authorization: Bearer <来源密钥>`，只监听 127.0.0.1，默认随机端口；面板直接显示实际地址、curl 片段与发现文件路径。映射后转发 `/v1/events`；无映射时也接受自带 `type` / `subject` / `id` 的报文。
-- **去重与排错**：事件 id 透传上游去重，Webhook 重试不会重复启动 Agent；回执显示派发/暂停条数与“重复事件，已去重”。错误密钥、超限、坏报文、转发失败都会进入“本次运行最近入站”，但绝不记录密钥或原始载荷。
-- **安全与前提**：仅回环监听、来源密钥常量时间比较、错误预检、损坏映射文件先备份、发现文件不抢存活实例；面板用“来源已保存/中台可用 · API 密钥 · 入站口”三项检查明确告诉你还差什么；改名/删除不会自动迁移或吊销已有密钥，会显式提示重新生成。
-- **范围**：本机入站服务脚本/CI，云端 Webhook 仍需上游适配器或本机中继；一次 POST 一个事件，映射只支持简单路径，不替代上游的签名验证与批量能力。
-- **稳定性补丁（1.9.2）**：某些本机缓存/Cookie/旧配置会把 U+2018 等非 Latin1 字符带进出站请求头，Electron 会抛未捕获异常并弹模态框，阻塞主进程。现在在 `global fetch` / `net.fetch` / `net.request` 的请求头入口处理：非敏感头（如 `link`）丢弃，敏感头/控制字符显式失败，ASCII 原样；不再让整岛卡死。
-- **验证**：109 个离线测试（新增 `test-header-safety`）；`audit:event-format` 隔离 Electron 真实 HTTP 全链（样例校验 / 401 / 映射转发 / 就绪检查 / 折叠态重挂载 / 保存后迁移）；类型检查、生产构建、对比度硬失败 0；回归循环平台与飞书审批全部真实隔离审计。
+- **回答宽度自适应**：助手正文跟随气泡内容区，全屏/宽面板下铺满可用宽度，右侧不再留大片空白；窄岛保持原有换行。
+- **本地 Agent 权限档位**：默认审批 / 自动编辑 / 完全允许三档，映射到 Claude 与 Codex 的原生权限参数。默认档不加任何 flag，继续按 CLI 自身规则走岛内/飞书审批；自动编辑与完全允许不再打扰审批。
+- **斜杠命令与技能**：输入 `/` 在输入框上方列出用户级与项目级的自定义命令、技能；选中后由岛内展开——自定义命令读取正文并替换 `$ARGUMENTS/$1…`，技能提示模型调用 `Skill` 工具（`claude -p` 原生不执行斜杠命令）。
+- **飞书推送时机**：飞书开关打开 + 你主动展开/钉住岛时不推 + 审批超过 10 秒仍未处理才推；岛内审批始终可用，飞书只是人不在电脑前或在飞书里的第二入口。
+- **卡片状态闭环**：本机批准/拒绝或请求结束后，已发的飞书卡片改为“已处理”并去掉按钮；飞书处理后的卡片也会标记；重复点击只回执，不再要求二次审批。
+- **回调自检**：未订阅 `card.action.trigger` 时设置页直接说明并给出订阅入口，卡片不再渲染无效按钮；订阅完成后按钮才会生效。
+- **验证**：110 个离线测试（新增 `test-agent-commands`，扩展飞书审批）；typecheck / 生产构建 / `audit:ask` / 真实 Electron 探针 / 真实 lark-cli 预检全部通过。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -80,7 +79,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v181.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1100.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>模型切换 · 本机 Agent 权限/技能 · 会话分支 · 气泡追问 · 独立 RAG</sub></td>
 <td width="50%" align="center"><img src="screenshots/shortcuts-v181.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
@@ -203,7 +202,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.9.2.exe
+Agentic-Island-Setup-1.10.0.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。
@@ -302,7 +301,7 @@ npm run demo:plan       # 向运行中的应用注入计划审阅演示
 npm run probe           # hooks 接入诊断与事件跟踪
 ```
 
-`npm test` 当前顺序执行 109 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；通用事件接入覆盖任意 JSON 路径映射、本机入站鉴权/事件 id 去重/失败日志/规则保存后对账；请求头安全边界覆盖非 Latin1 降级与 Headers 幂等包装；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决与 CLI 参数隔离。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
+`npm test` 当前顺序执行 110 个离线脚本，自动排除 `test-real-claude.ts`。循环编排的专项覆盖包括验证门、冻结恢复、来源密钥、四语言发射片段、预设、向导中断续写及 Profile 审查；循环 v2 另覆盖 Plan IR/编译/版本库、多规则 Bundle、Run Trace/验收包、反馈建议、Provider manifest、路由体检与端到端集成；通用事件接入覆盖任意 JSON 路径映射、本机入站鉴权/事件 id 去重/失败日志/规则保存后对账；请求头安全边界覆盖非 Latin1 降级与 Headers 幂等包装；本机 Agent 覆盖斜杠命令/技能发现与展开、权限档位到 Claude/Codex 参数的映射；飞书远程审批覆盖卡片构造、白名单、nonce、去重、本地裁决、回调预检、收起才推与本机处理改卡。覆盖 Agent 生命周期、审批协议、验收台与会话基线、Codex 跟随与回收、语音输入误判、外部让位、日历、待办、快捷、终端工作区/项目扫描、Markdown、便签、资讯、复盘、供应商模型配置迁移、回答与分析方法目录、DeepSeek/Kimi/Anthropic 请求协议、录屏合成/会话/工程/FFmpeg 导出、局域网分享、MJPEG 推流、OBS 认证、目标跟踪、截图高清与滚动拼接、主题、向量、知识链接、RSS、知识库、附件外置、定时自动化、番茄钟、SRS、工程计算、验证命令判定、工作台迁移，以及循环分区的归一化/SSE 流/假中台端到端。`npm run audit:ask` 与 `npm run audit:terminal` 分别启动隔离 Electron 验证问答交互和真实 ConPTY 交互。
 
 `.github/workflows/release.yml` 提供可重复的 Windows Release 门禁：在 GitHub Windows runner 上重新安装依赖、执行类型检查和全部离线测试、生成 NSIS 安装包与 SHA-256，并上传到指定草稿 Release 后发布。
 
