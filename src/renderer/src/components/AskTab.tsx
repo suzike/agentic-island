@@ -51,6 +51,8 @@ interface AskTabProps {
   projectCwd?: string
   /** 跨模块上下文：项目 / git 变更 / 未完成待办 / 资讯 → 引用到输入区；返回错误文案或 null */
   onQuoteWorkContext?: (kind: 'project' | 'git' | 'todos' | 'news') => Promise<string | null>
+  /** 终端现场：最近活动终端的末 30 行输出；返回错误文案或 null */
+  onQuoteTerminal?: () => string | null
   suggestions: { id: string; label: string; source: string; go: () => void }[]
   conv: ChatProps
   sessions: { id: number; title: string; busy?: boolean }[]
@@ -155,6 +157,12 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
   const quoteCtx = async (kind: 'project' | 'git' | 'todos' | 'news'): Promise<void> => {
     if (!p.onQuoteWorkContext) return
     const error = await p.onQuoteWorkContext(kind)
+    if (error) { setCtxHint(error); return }
+    setCtxHint('')
+    setShowTools(false)
+  }
+  const quoteTerminal = (): void => {
+    const error = p.onQuoteTerminal?.()
     if (error) { setCtxHint(error); return }
     setCtxHint('')
     setShowTools(false)
@@ -351,6 +359,7 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
           <ToolItem icon={GitBranch} title="引用 Git 变更" detail={p.projectCwd || p.agentCwd ? '当前项目的 git status' : '先选择项目或填写工作目录'} disabled={!p.projectCwd && !p.agentCwd} onClick={() => void quoteCtx('git')} />
           <ToolItem icon={ListChecks} title="引用未完成待办" detail="把待办清单带进本轮提问" onClick={() => void quoteCtx('todos')} />
           <ToolItem icon={Newspaper} title="引用资讯" detail="把最近的资讯标题带进提问" onClick={() => void quoteCtx('news')} />
+          <ToolItem icon={Terminal} title="引用终端现场" detail="最近活动终端的末 30 行输出" onClick={quoteTerminal} />
           {ctxHint && <div style={{ gridColumn: '1 / -1', color: sem.warn, fontSize: 9, lineHeight: 1.45, padding: '2px 4px' }}>{ctxHint}</div>}
         </motion.div>
       )}

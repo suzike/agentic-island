@@ -104,9 +104,13 @@ export function exportThreadMarkdown(title: string, msgs: ChatMessage[], archive
 /** 将分析结果固定附着到目标回答；同类分析只保留最新一次，不生成主会话消息。 */
 export function upsertAnswerAnalysis(msgs: ChatMessage[], msgIndex: number, analysis: AnswerAnalysis): ChatMessage[] {
   if (msgs[msgIndex]?.role !== 'agent') return msgs
-  return msgs.map((message, index) => index === msgIndex
-    ? { ...message, analyses: [...(message.analyses || []).filter((item) => item.action !== analysis.action), analysis] }
-    : message)
+  return msgs.map((message, index) => {
+    if (index !== msgIndex) return message
+    const existing = (message.analyses || []).find((item) => item.action === analysis.action)
+    // 已有完成结果时移入 previous；同一轮的流式帧沿用 previous，避免把半截结果当"上一版"
+    const previous = existing && !existing.streaming ? { blocks: existing.blocks, at: existing.createdAt } : existing?.previous
+    return { ...message, analyses: [...(message.analyses || []).filter((item) => item.action !== analysis.action), { ...analysis, previous }] }
+  })
 }
 
 /** 是否存在尚未完成的主回答或气泡追问；同一分支一次只允许一个生成任务。 */
@@ -119,9 +123,14 @@ export function sanitizeChatMessages(msgs: ChatMessage[]): ChatMessage[] {
   return msgs
     .filter((message) => !message.typing && !message.live)
     .map((message) => {
-      if (!message.followups) return message
-      const followups = sanitizeChatMessages(message.followups)
-      return { ...message, followups: followups.length ? followups : undefined }
+      const analyses = message.analyses?.filter((item) => !item.streaming)
+      if (!message.followups && (!analyses || analyses.length === message.analyses?.length)) return message
+      const followups = message.followups ? sanitizeChatMessages(message.followups) : []
+      return {
+        ...message,
+        followups: followups.length ? followups : undefined,
+        analyses: analyses && analyses.length ? analyses : undefined
+      }
     })
 }
 

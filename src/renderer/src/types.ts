@@ -212,6 +212,10 @@ export interface AnswerAnalysis {
   label: string
   blocks: Block[]
   createdAt: number
+  /** 正在流式生成：UI 显示生成中/停止；持久化时剔除 */
+  streaming?: boolean
+  /** 同一方法上一次已完成的结果（用于对比） */
+  previous?: { blocks: Block[]; at: number }
 }
 
 export interface ChatVariant {
@@ -540,6 +544,8 @@ export interface ChatProps {
   onAdoptVariant?: (msgIndex: number, variantId: string) => void
   /** 基于某条回答继续推进，不修改原回答。 */
   onAdvance?: (msgIndex: number, action: string) => void | Promise<void>
+  /** 停止一条正在流式生成的回答分析（按 analysis id） */
+  onCancelAnalysis?: (analysisId: string) => void
   /** 分析方法目录（出厂 + 提示词库 kind='analysis' 自定义）；缺省回退出厂目录 */
   analysisMethods?: import('./logic/methodologies').AnalysisMethodDefinition[]
   /** 把一条气泡分析沉淀为便签 */

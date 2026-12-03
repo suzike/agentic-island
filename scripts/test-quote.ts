@@ -73,6 +73,12 @@ ok(withAnalysis.length === thread.length && withAnalysis[4].analyses?.[0].blocks
 ok(replacedAnalysis[4].analyses?.length === 1 && replacedAnalysis[4].analyses?.[0].id === 'critique:2', '同类回答分析只保留最新结果')
 ok(!historyFromThread(replacedAnalysis).some((item) => item.content.includes('独立分析')), '回答分析不进入后续模型上下文')
 
+// 重新生成/流式：首帧把上一版移入 previous，后续帧与收尾沿用，避免把半截结果当"上一版"；持久化丢弃未完成分析。
+const streamingAnalysis = upsertAnswerAnalysis(replacedAnalysis, 4, { id: 'critique:3', action: 'critique', label: '检查漏洞', blocks: [{ t: 'p', text: '生成中的半截结果' }], createdAt: 3, streaming: true })
+const settledAnalysis = upsertAnswerAnalysis(streamingAnalysis, 4, { id: 'critique:3', action: 'critique', label: '检查漏洞', blocks: [{ t: 'p', text: '重新生成后的最终结果' }], createdAt: 3 })
+ok(settledAnalysis[4].analyses?.[0].previous?.blocks[0].text === '更新后的独立分析', '重新生成分析时保留上一版供对比')
+ok(!sanitizeChatMessages(streamingAnalysis)[0].analyses?.length, '持久化清理会移除流式中的分析')
+
 // 气泡内追问是回答自身的子线程，不应被主会话历史或知识库正文平铺进去。
 const withFollowup = thread.map((message, index) => index === 4 ? { ...message, followups: [{ role: 'user' as const, text: '只追问这条回答', ts: 6 }, { role: 'agent' as const, blocks: [{ t: 'p' as const, text: '气泡内支线回答' }], ts: 7 }] } : message)
 ok(withFollowup[4].followups?.length === 2, '气泡内追问保持在原回答的 followups 子线程')

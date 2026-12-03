@@ -50,7 +50,7 @@ import { isPromptCandidate, tidyPromptText, detectSecrets } from './logic/prompt
 import { NewsTab } from './components/NewsTab'
 import { ReviewTab } from './components/ReviewTab'
 import { ReposTab } from './components/ReposTab'
-import { TerminalTab, enqueueTerminalCommands, openTerminalRunView, terminalAmbientSnapshot, terminalSendLogSnapshot } from './components/TerminalTab'
+import { TerminalTab, enqueueTerminalCommands, openTerminalRunView, terminalAmbientSnapshot, terminalLastContextSnapshot, terminalSendLogSnapshot } from './components/TerminalTab'
 import { terminalGitPulseDue } from './logic/terminal'
 import { SuperTab } from './components/SuperTab'
 import { DecisionQueueBar } from './components/DecisionQueueBar'
@@ -244,6 +244,14 @@ export function App(): React.JSX.Element {
   const answerMethodDefs = useMemo(() => answerMethodsFromLibrary(promptLib), [promptLib])
   // 分析中心数据源 = 出厂目录 + 提示词库 kind='analysis' 自定义方法
   const analysisMethodDefs = useMemo(() => analysisMethodsFromLibrary(promptLib), [promptLib])
+  const analysisRunsRef = useRef(new Map<string, { engine: 'llm' | 'claude' | 'codex'; runId: string }>())
+  const cancelAnalysis = useCallback((analysisId: string): void => {
+    const run = analysisRunsRef.current.get(analysisId)
+    if (!run) return
+    if (run.engine === 'llm') island.llmCancel(run.runId)
+    else island.agentCliCancel(run.engine, run.runId)
+    analysisRunsRef.current.delete(analysisId)
+  }, [])
   useEffect(() => {
     if (!promptLib) return
     const t = setTimeout(() => island.promptsSave(promptLib), 700)
@@ -1916,7 +1924,7 @@ export function App(): React.JSX.Element {
    * 启动一次本地 Agent 流式问答：patch 把"活"消息写进目标位置（主线程/追问子线程），done 以最终 blocks 收尾。
    * 事件节流 80ms 刷一次 UI（token 级事件频率高，逐条 setState 会拖垮渲染）。
    */
-  const runAgentStream = useCallback(async (eng: 'claude' | 'codex', prompt: string, cont: boolean, images: { name?: string; dataUrl: string }[], patch: (m: ChatMessage) => void, done: (blocks: Block[], usage?: ChatMessage['usage']) => void, permissionOverride?: AgentPermissionMode): Promise<void> => {
+  const runAgentStream = useCallback(async (eng: 'claude' | 'codex', prompt: string, cont: boolean, images: { name?: string; dataUrl: string }[], patch: (m: ChatMessage) => void, done: (blocks: Block[], usage?: ChatMessage['usage']) => void, permissionOverride?: AgentPermissionMode, onStart?: (runId: string) => void): Promise<void> => {
     let r: Awaited<ReturnType<typeof island.agentCliStream>>
     try {
       r = await island.agentCliStream(eng, prompt, agentCwdRef.current, cont, permissionOverride || agentPermissionRef.current, images, agentModelRef.current)
@@ -1926,6 +1934,7 @@ export function App(): React.JSX.Element {
     }
     if (!r.ok || !r.runId) { done([{ t: 'note', text: `本地 ${eng === 'claude' ? 'Claude Code' : 'Codex'} 启动失败：${r.error || '未知错误'}` }]); return }
     const runId = r.runId
+    onStart?.(runId)
     const live: AgentLive = { engine: eng, runId, think: '', steps: [], text: '' }
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     const flush = (): void => { flushTimer = undefined; patch({ role: 'agent', live: { ...live, steps: live.steps.map((s) => ({ ...s })) } }) }
@@ -1992,9 +2001,11 @@ export function App(): React.JSX.Element {
     deep: boolean,
     history: { role: 'user' | 'assistant'; content: string }[],
     patch: (m: ChatMessage) => void,
-    done: (blocks: Block[]) => void
+    done: (blocks: Block[]) => void,
+    onStart?: (runId: string) => void
   ): Promise<void> => {
     const runId = `ls${++llmRunSeq.current}`
+    onStart?.(runId)
     const live: AgentLive = { engine: 'llm', runId, think: '', steps: [], text: '', status: cfg.model }
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     const flush = (): void => { flushTimer = undefined; patch({ role: 'agent', live: { ...live, steps: [] } }) }
@@ -2155,6 +2166,14 @@ export function App(): React.JSX.Element {
     addQuote('ask', { text })
     return null
   }, [activeProject, todos, feedItems, addQuote])
+
+  /** 把终端最近的输出尾窗作为引用放进问答输入区（TerminalTab 卸载后仍可用模块级快照）。 */
+  const quoteTerminalContext = useCallback((): string | null => {
+    const snapshot = terminalLastContextSnapshot()
+    if (!snapshot) return '还没有终端输出：先在终端分区跑一条命令'
+    addQuote('ask', { text: `【终端现场${snapshot.cwd ? ` · ${snapshot.cwd}` : ''}】\n${snapshot.tail}` })
+    return null
+  }, [addQuote])
 
   /** 气泡分析沉淀为便签（不经过知识库，直接进灵感便签）。 */
   const saveAnalysisNote = useCallback((text: string): void => {
@@ -2471,11 +2490,21 @@ export function App(): React.JSX.Element {
     ].filter(Boolean).join('\n\n')
     // 统一输出契约只用于分析类方法；suggest 要求纯 JSON，不追加。
     const prompt = `${analysisMethod.prompt}\n\n${action === 'suggest' ? '' : `${ANALYSIS_OUTPUT_RULE}\n\n`}${context}`
-    const attachAnalysis = (blocks: Block[]): void => {
-      const createdAt = Date.now()
+    const createdAt = Date.now()
+    const analysisId = `${action}:${createdAt}`
+    const attachAnalysis = (blocks: Block[], streaming = false): void => {
       patchAskBranchMessages(branchId, (messages) => upsertAnswerAnalysis(messages, msgIndex, {
-        id: `${action}:${createdAt}`, action, label: analysisMethod.label, blocks, createdAt
+        id: analysisId, action, label: analysisMethod.label, blocks, createdAt, streaming
       }))
+    }
+    // 流式中的活消息 → 分析卡 blocks（思考折叠 + 正文；保持同一张卡逐步长出来）
+    const liveBlocks = (message: ChatMessage): Block[] => {
+      const live = message.live
+      if (!live) return []
+      const blocks: Block[] = []
+      if (live.think.trim()) blocks.push({ t: 'think', text: live.think })
+      if (live.text.trim()) blocks.push({ t: 'p', text: live.text })
+      return blocks
     }
     // 失败也留下痕迹：面板点击后立即关闭且原实现只有 4.2s toast，用户会以为"什么都没发生"
     const fail = (message: string): void => {
@@ -2487,16 +2516,20 @@ export function App(): React.JSX.Element {
       const eng = askEngineRef.current as 'claude' | 'codex'
       const label = eng === 'claude' ? 'Claude Code' : 'Codex'
       showToast(`正在用本机 ${label} 执行${analysisMethod.label}…`)
-      await runAgentStream(eng, prompt, false, [], () => {}, (blocks) => {
-        const text = blocks.filter((b) => b.t === 'p' || b.t === 'code' || b.t === 'ul').map((b) => b.text || (b.items || []).join('\n')).join('\n').trim()
-        if (!text) { fail(`本机 ${label} 未返回内容`); return }
-        if (action === 'suggest') {
+      if (action === 'suggest') {
+        await runAgentStream(eng, prompt, false, [], () => {}, (blocks) => {
+          const text = blocks.filter((b) => b.t === 'p' || b.t === 'code' || b.t === 'ul').map((b) => b.text || (b.items || []).join('\n')).join('\n').trim()
+          if (!text) { fail(`本机 ${label} 未返回内容`); return }
           const list = text.split(/\r?\n/).map((line) => line.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4)
           patchAskBranchMessages(branchId, (messages) => messages.map((message, index) => index === msgIndex ? { ...message, suggestions: list } : message))
-          return
-        }
-        attachAnalysis([{ t: 'p', text }])
-      }, 'default')
+        }, 'default')
+        return
+      }
+      attachAnalysis([], true)
+      await runAgentStream(eng, prompt, false, [], (message) => attachAnalysis(liveBlocks(message), true), (blocks) => {
+        attachAnalysis(blocks, false)
+        analysisRunsRef.current.delete(analysisId)
+      }, 'default', (runId) => analysisRunsRef.current.set(analysisId, { engine: eng, runId }))
       return
     }
     if (action === 'suggest') {
@@ -2526,12 +2559,13 @@ export function App(): React.JSX.Element {
     const L = llmRef.current
     if (!llmUsable(L, L.provider)) { showToast('请先配置可用的问答模型（本地端点无需 Key，选好模型即可）'); return }
     const system = '你是回答分析助手。只处理用户指定的目标回答，输出简体中文 Markdown；不要假装这是一次新的用户提问。' + (branchInstruction.trim() ? `\n\n本会话规则：\n${branchInstruction.trim()}` : '')
-    const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, prompt, analysisDeep, history)
-    if (!res.ok || !res.text) { fail(res.error || '模型未返回内容'); return }
-    let blocks = parseBlocks(res.text, { allowFence: true }) || looseBlocks(res.text)
-    if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
-    attachAnalysis(blocks)
-  }, [analysisMethodDefs, patchAskBranchMessages, runKbReply, showToast])
+    const cfg = { baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }
+    attachAnalysis([], true)
+    await runCloudStream(cfg, system, prompt, analysisDeep, history, (message) => attachAnalysis(liveBlocks(message), true), (blocks) => {
+      attachAnalysis(blocks, false)
+      analysisRunsRef.current.delete(analysisId)
+    }, (runId) => analysisRunsRef.current.set(analysisId, { engine: 'llm', runId }))
+  }, [analysisMethodDefs, patchAskBranchMessages, runAgentStream, runCloudStream, runKbReply, showToast])
 
   const councilModels = useMemo(() => {
     const currentConfig = { provider: llm.provider, model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }
@@ -2627,6 +2661,7 @@ export function App(): React.JSX.Element {
     onAnswerMethodChange: key === 'ask' ? (answerMethodId) => patchComposer(key, { answerMethodId }) : undefined,
     answerMethods: key === 'ask' ? answerMethodDefs : undefined,
     analysisMethods: key === 'ask' ? analysisMethodDefs : undefined,
+    onCancelAnalysis: key === 'ask' ? cancelAnalysis : undefined,
     onSaveAnalysisNote: key === 'ask' ? saveAnalysisNote : undefined,
     onAttach: (type, payload) => onAttach(key, type, payload),
     onRemoveAtt: (i) => onRemoveAtt(key, i),
@@ -2675,7 +2710,7 @@ export function App(): React.JSX.Element {
     onContinue: key === 'ask' ? (index) => continueAsk(index, deep) : undefined,
     onUseSuggestion: key === 'ask' ? (value) => patchComposer(key, { text: value }) : undefined,
     busy: key === 'ask' ? conversationBusy(threads[key] || []) : undefined
-  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, analysisMethodDefs, agentSlash, askEngine, regenerateAsk, editResendAsk, deleteAskTurn, continueAsk, saveAnalysisNote, quickPrompts])
+  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, analysisMethodDefs, agentSlash, askEngine, regenerateAsk, editResendAsk, deleteAskTurn, continueAsk, saveAnalysisNote, cancelAnalysis, quickPrompts])
 
   // ===== LLM 设置 =====
   const setLlmField = (f: 'model' | 'baseUrl' | 'apiKey', v: string): void => setLlm((s) => ({
@@ -3680,7 +3715,7 @@ export function App(): React.JSX.Element {
                 agentModel={agentModel} onSetAgentModel={setAgentModel}
                 followProject={agentFollowProject} onSetFollowProject={setAgentFollowProject}
                 projectName={activeProject?.name} projectCwd={activeProject?.repoPath}
-                onQuoteWorkContext={quoteWorkContext}
+                onQuoteWorkContext={quoteWorkContext} onQuoteTerminal={quoteTerminalContext}
                 suggestions={ambientSuggestions.map((item) => ({
                   id: item.id,
                   label: item.text,
