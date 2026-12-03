@@ -16,6 +16,7 @@ import { Ico } from '../ui/icons'
 import type { LucideIcon } from '../ui/icons'
 import { buildGroupTree, extractVars, fillTemplate, langgptSections, tokenEstimate, relTime, searchPrompts, sortPromptsDefault, lineDiff } from '../logic/promptWorkbench'
 import { tidyPromptText, parsePromptPack, parsePromptsCsv, buildPromptsCsv, planPromptsCsvImport } from '../logic/promptTidy'
+import { ANALYSIS_METHOD_GROUPS, type AnalysisMethodGroup } from '../logic/methodologies'
 import { PROMPT_TIDY_SYSTEM, parseAiTidy, PROMPT_POLISH_SYSTEM, polishInstruction, parseAiPolish, POLISH_PRESETS, PROMPT_AUDIT_SYSTEM, PROMPT_DRAFT_SYSTEM, parseAiDraft, PROMPT_SEARCH_SYSTEM, searchIndexLines, parseAiSearch, PROMPT_META_SYSTEM, parseAiMeta, parseAiAudit, type AiAuditIssue, type AiTidyResult, type AiPolishResult, type AiDraftResult } from '../logic/promptAi'
 import { Markdown } from './Markdown'
 import { island } from '../bridge'
@@ -372,6 +373,8 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const [armedRollback, setArmedRollback] = useState<string | null>(null)
   const [varsOpen, setVarsOpen] = useState(false)
   const [colorOpen, setColorOpen] = useState(false)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
+  const [analysisDraft, setAnalysisDraft] = useState<{ group: AnalysisMethodGroup; framework: string; outcome: string; keywords: string }>({ group: 'execution', framework: '自定义方法', outcome: '按方法正文输出', keywords: '' })
   const [varsDraft, setVarsDraft] = useState<Record<string, { defaultValue?: string; required?: boolean; desc?: string }>>({})
   const [aiBusy, setAiBusy] = useState<string | null>(null)
   const [aiTidy, setAiTidy] = useState<{ before: string; after: AiTidyResult; targetId: string } | null>(null)
@@ -548,8 +551,9 @@ ${index}`)
     { kind: 'item', icon: Ico.term, label: '复制并前往终端', onClick: () => p.onOpenTerminal(fillTemplate(sel.body, lastValues[sel.id] || {})) },
     { kind: 'item', icon: Ico.link, label: '复制循环规则引用', hint: '@prompt:<id>，规则下发时自动替换为正文', onClick: () => { void island.clipWriteText(`@prompt:${sel.id}`); recordUse(sel) } },
     sel.kind === 'analysis'
-      ? { kind: 'item' as const, icon: Ico.brain, label: '取消分析方法', hint: '从问答气泡分析中心移除', onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'snippet' } : x) })) }
-      : { kind: 'item' as const, icon: Ico.brain, label: '标为分析方法', hint: '加入气泡分析中心；分组用标签 analysis-group:risk 等', onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'analysis' } : x) })) },
+      ? { kind: 'item' as const, icon: Ico.brain, label: '分析方法设置…', hint: '分组 / 框架 / 结果形态 / 推荐关键词', active: analysisOpen, onClick: () => { if (analysisOpen) setAnalysisOpen(false); else openAnalysisSettings(sel) } }
+      : { kind: 'item' as const, icon: Ico.brain, label: '标为分析方法', hint: '加入气泡分析中心，并可设置分组与框架', onClick: () => { update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'analysis' } : x) })); openAnalysisSettings({ ...sel, kind: 'analysis' }) } },
+    ...(sel.kind === 'analysis' ? [{ kind: 'item' as const, icon: Ico.close, label: '取消分析方法', hint: '从问答气泡分析中心移除', onClick: () => { update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'snippet' } : x) })); setAnalysisOpen(false) } }] : []),
     { kind: 'sep' },
     { kind: 'item', icon: Ico.magic, label: '一键排版（本地）', onClick: () => tidyAndSave(sel) },
     { kind: 'item', icon: Ico.ai, label: aiBusy === 'tidy' ? 'AI 结构化中…' : 'AI 结构化（对比确认）', disabled: !!aiBusy, onClick: () => { if (!aiBusy) void runAiTidy(sel) } },
@@ -564,6 +568,30 @@ ${index}`)
     { kind: 'item', icon: Ico.star, label: sel.starred ? '取消收藏' : '收藏', active: !!sel.starred, onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === sel.id ? { ...x, starred: !x.starred } : x)) })) },
     { kind: 'item', icon: Ico.lock, label: sel.locked ? '解锁' : '锁定', active: !!sel.locked, onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === sel.id ? { ...x, locked: !x.locked } : x)) })) },
   ] : []
+
+  // 自定义分析方法的元数据（分组/框架/结果）用可视化表单写标签，不再要求用户手写 analysis-group:risk
+  const openAnalysisSettings = (item: Prompt): void => {
+    const tags = item.tags || []
+    const groupTag = tags.find((tag) => tag.startsWith('analysis-group:'))
+    const groupId = groupTag ? groupTag.slice('analysis-group:'.length) : ''
+    setAnalysisDraft({
+      group: (ANALYSIS_METHOD_GROUPS.some((group) => group.id === groupId) ? groupId : 'execution') as AnalysisMethodGroup,
+      framework: tags.find((tag) => tag.startsWith('framework:'))?.slice('framework:'.length) || '自定义方法',
+      outcome: tags.find((tag) => tag.startsWith('outcome:'))?.slice('outcome:'.length) || '按方法正文输出',
+      keywords: tags.filter((tag) => !tag.startsWith('analysis-group:') && !tag.startsWith('framework:') && !tag.startsWith('outcome:')).join(', ')
+    })
+    setAnalysisOpen(true)
+  }
+  const saveAnalysisSettings = (item: Prompt): void => {
+    const tags = [
+      `analysis-group:${analysisDraft.group}`,
+      `framework:${analysisDraft.framework.trim() || '自定义方法'}`,
+      `outcome:${analysisDraft.outcome.trim() || '按方法正文输出'}`,
+      ...analysisDraft.keywords.split(/[,，、\s]+/).map((word) => word.trim()).filter(Boolean)
+    ]
+    update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === item.id ? { ...x, tags, updatedAt: Date.now() } : x)) }))
+    setAnalysisOpen(false)
+  }
 
   const groupTreeEl = (
     <GroupTree
@@ -777,6 +805,36 @@ ${index}`)
                       style={{ width: 18, height: 18, borderRadius: R.pill, background: c.css, border: sel.color === c.key ? `1.5px solid ${ink(1)}` : `0.5px solid ${hairline(0.14)}`, cursor: 'pointer', flexShrink: 0 }} />
                   ))}
                   <button style={miniBtn} onClick={() => { setColor(sel, undefined); setColorOpen(false) }}>无色</button>
+                </div>
+              )}
+              {analysisOpen && sel.kind === 'analysis' && (
+                <div style={{ flex: 'none', padding: SP.sm + 2, marginBottom: SP.xs, background: fill(1), borderRadius: R.md, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ ...text.overline(), flex: 1 }}>分析方法设置</span>
+                    <IconButton icon={Ico.close} size={20} onClick={() => setAnalysisOpen(false)} title="收起" />
+                  </div>
+                  <span style={{ ...text.faint(), fontSize: 10.5, lineHeight: 1.5 }}>这些设置决定它出现在分析面板的哪一组、按什么关键词推荐，以及结果形态说明。</span>
+                  <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                    {ANALYSIS_METHOD_GROUPS.map((group) => (
+                      <Chip key={group.id} active={analysisDraft.group === group.id} title={group.description} onClick={() => setAnalysisDraft((draft) => ({ ...draft, group: group.id }))}>{group.label}</Chip>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ ...text.faint(), width: 54, flexShrink: 0 }}>框架</span>
+                    <Input value={analysisDraft.framework} onChange={(value) => setAnalysisDraft((draft) => ({ ...draft, framework: value.slice(0, 40) }))} placeholder="如：5 Whys" style={{ flex: 1, minWidth: 140 }} />
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ ...text.faint(), width: 54, flexShrink: 0 }}>结果</span>
+                    <Input value={analysisDraft.outcome} onChange={(value) => setAnalysisDraft((draft) => ({ ...draft, outcome: value.slice(0, 60) }))} placeholder="如：根因链与验证动作" style={{ flex: 1, minWidth: 140 }} />
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ ...text.faint(), width: 54, flexShrink: 0 }}>关键词</span>
+                    <Input value={analysisDraft.keywords} onChange={(value) => setAnalysisDraft((draft) => ({ ...draft, keywords: value.slice(0, 160) }))} placeholder="逗号分隔；命中越多越容易被推荐" style={{ flex: 1, minWidth: 140 }} />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                    <Button variant="ghost" sm onClick={() => setAnalysisOpen(false)}>取消</Button>
+                    <Button sm onClick={() => saveAnalysisSettings(sel)}>保存设置</Button>
+                  </div>
                 </div>
               )}
               {fillOpen && hasVars(sel) && (

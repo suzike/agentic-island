@@ -23,7 +23,8 @@ const seed = {
     { role: 'user', text: '我们应该如何降低一个新产品上线的失败风险？', ts: 1 },
     { role: 'agent', modelLabel: 'DeepSeek · deepseek-flash', blocks: [{ t: 'p', text: wire }],
       variants: [{ id: 'v', label: '候选', blocks: [{ t: 'p', text: '{"h":"候选要点"}' }] }],
-      analyses: [{ id: 'a', label: '检查漏洞', action: 'critique', blocks: [{ t: 'p', text: '{"note":"检查首次启动。"}' }], createdAt: 2 }],
+      analyses: [{ id: 'a', label: '检查漏洞', action: 'critique', blocks: [{ t: 'p', text: '{"note":"检查首次启动。"}' }], createdAt: 2,
+        previous: { blocks: [{ t: 'p', text: '上一版分析结论' }], at: 1 } }],
       followups: [{ role: 'agent', blocks: [{ t: 'p', text: sampleMarkdown }] }], ts: 2 },
   ],
 }
@@ -44,10 +45,13 @@ if (process.argv.includes('--smoke')) {
     const { looseBlocks } = await server.ssrLoadModule('/src/renderer/src/logic/chat.ts')
     const render = (messages) => renderToStaticMarkup(createElement(AskTab, {
       engine: 'llm', mode: 'fast', modelLabel: 'DeepSeek', models: [], sessions: [], prompts: [], clips: [],
-      conv: { composer: { text: '', attachments: [] }, messages, enableQuote: true },
+      conv: { composer: { text: '', attachments: [] }, messages, enableQuote: true, onCancelAnalysis: () => {} },
     }))
-    const html = render(seed.askThread)
-    const fresh = render([seed.askThread[0], { ...seed.askThread[1], blocks: looseBlocks(wire) }])
+    const streamingAnalysis = { id: 'b', label: '故障树', action: 'fta', blocks: [{ t: 'p', text: '正在逐层拆解中…' }], createdAt: 3, streaming: true,
+      previous: { blocks: [{ t: 'p', text: '上一版故障树结论' }], at: 2 } }
+    const smokeThread = [...seed.askThread, { role: 'agent', blocks: [{ t: 'p', text: '第二条回答' }], analyses: [streamingAnalysis], ts: 3 }]
+    const html = render(smokeThread)
+    const fresh = render(smokeThread.map((message, index) => index === 1 ? { ...message, blocks: looseBlocks(wire) } : message))
     assert.equal(html, fresh, '同样的模型原文经新解析与旧 p 水合应得到相同气泡')
     assert.match(html, /<h2>.*?定位.*?<\/h2>/s)
     assert.match(html, /<strong[^>]*>发布门禁<\/strong>/)
@@ -57,12 +61,17 @@ if (process.argv.includes('--smoke')) {
     assert.match(html, /<aside[^>]*aria-label="提示"[^>]*>.*?有具体问题直接描述即可。/s)
     assert.match(html, /<h2>.*?候选要点.*?<\/h2>/s)
     assert.match(html, /<aside[^>]*>[^]*?检查首次启动。/)
-    assert.match(html, /<pre[^>]*><code>\{&quot;h&quot;:&quot;仅为示例&quot;\}<\/code><\/pre>/)
+    // 高亮器会把 JSON 拆成 hljs span；先剥展示标签再按原始文本断言，避免把"只复制原文"的语义测丢
+    assert.match(html.replace(/<span[^>]*>|<\/span>/g, ''), /<pre[^>]*><code[^>]*>\{&quot;h&quot;:&quot;仅为示例&quot;\}<\/code><\/pre>/)
     assert.match(html, /<ol[^>]*>/)
     assert.match(html, /\| 不是表格 \|/)
     assert.match(html, /!\[未完成/)
     assert.doesNotMatch(html, /<img\b|&quot;h&quot;:&quot;定位/)
     assert.equal((html.match(/aria-label="复制代码"/g) || []).length, 2)
+    assert.match(html, /生成中/, '流式分析卡应显示生成中状态')
+    assert.match(html, /停止/, '流式分析卡应提供停止入口')
+    assert.match(html, /对比上一版/, '有历史版本时应提供对比入口')
+    assert.match(html, /正在逐层拆解中/, '流式部分结果应实时渲染')
     console.log('AskTab SSR 通过：新旧主回答相同；候选、分析、追问、列表、提示和两处代码块均已渲染，无远程图片元素。')
   } finally { delete globalThis.window; await server.close() }
   process.exit(0)
@@ -276,6 +285,14 @@ try {
   assert.match(analysisText, /风险压力/, '分析中心应包含风险类方法')
   assert.match(analysisText, /决策取舍/, '分析中心应包含决策类方法')
   assert.match(analysisText, /不改变后续上下文/, '应明确气泡分析不污染主会话')
+  assert.equal(await clickButton('对比上一版'), true, '完成的分析应可展开上一版对比')
+  await sleep(120)
+  const compareText = await bodyText()
+  assert.match(compareText, /上一版 ·/, '对比视图应标注上一版与时间')
+  assert.match(compareText, /上一版分析结论/, '对比视图应渲染上一版正文')
+  assert.equal(await clickButton('收起对比'), true, '对比视图应可收起')
+  await sleep(100)
+  assert.doesNotMatch(await bodyText(), /上一版分析结论/, '收起后不应继续占用回答空间')
   if (process.env.AIISLAND_AUDIT_SCREENSHOT) {
     const shot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false })
     await writeFile(process.env.AIISLAND_AUDIT_SCREENSHOT, Buffer.from(shot.data, 'base64'))

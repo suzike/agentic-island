@@ -227,6 +227,19 @@ export function terminalAmbientSnapshot(): { sessions: number; running: number; 
   return { sessions: sessions.size, running: runningCommands.size, suspended: suspendedSessions.size, lost: lostSessions.size }
 }
 
+// 终端现场快照（问答工具面板「引用终端现场」）：模块级保留最近活动终端与输出尾窗，
+// 切到问答分区、TerminalTab 卸载后仍可取到；没有输出/从未开终端时返回 null。
+let lastTerminalActiveId = ''
+export function terminalLastContextSnapshot(): { cwd: string; tail: string } | null {
+  const id = lastTerminalActiveId
+  if (!id) return null
+  const raw = outputTails.get(id) || ''
+  const tail = raw.split('\n').filter((line) => line.trim()).slice(-30).join('\n')
+  if (!tail) return null
+  const meta = (workspaceCache.sessions || []).find((session) => session.id === id)
+  return { cwd: observedCwds.get(id) || meta?.cwd || '', tail }
+}
+
 // ===== Stage2 迷你条 HUD：命令完成轻事件（spec §3.2/§3.9）=====
 // 事件驱动（resultObserver 的完成沿，termAmbient running→idle 同源），零新增轮询。
 // 终端分区未挂载时监听器自然收不到事件——HUD 优雅降级，不补轮询。
@@ -1274,6 +1287,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
 }): React.JSX.Element {
   const [tabs, setTabs] = useState<TermTab[]>(persisted.tabs)
   const [active, setActive] = useState(persisted.active)
+  useEffect(() => { if (active) lastTerminalActiveId = active }, [active])
   const [workspaceReady, setWorkspaceReady] = useState(workspaceHandled)
   const [recovery, setRecovery] = useState<TerminalWorkspaceState | null>(null)
   const [selectedRecoverySessions, setSelectedRecoverySessions] = useState<string[]>([])
