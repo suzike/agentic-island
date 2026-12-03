@@ -43,7 +43,8 @@ export function startFollowup(req: FollowupRequest, emit: (ev: FollowupEvent) =>
 
   let child: ChildProcess
   try {
-    child = spawn('cmd.exe', ['/d', '/s', '/c', cmdline], { cwd, windowsHide: true })
+    // 岛内发起的续跑：带接管标记，审批回到岛（外部会话不受影响）
+    child = spawn('cmd.exe', ['/d', '/s', '/c', cmdline], { cwd, windowsHide: true, env: { ...process.env, AGENTIC_ISLAND_MANAGED: '1' } })
   } catch (e) {
     return { ok: false, error: `无法启动 ${engine}：${e instanceof Error ? e.message : String(e)}` }
   }

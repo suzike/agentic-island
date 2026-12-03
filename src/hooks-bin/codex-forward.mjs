@@ -12,6 +12,18 @@ import { request } from 'http'
 
 // AIISLAND_BRIDGE_FILE：测试专用的发现文件覆盖（避免测试桥覆盖真实 bridge.json）
 const BRIDGE_FILE = process.env.AIISLAND_BRIDGE_FILE || join(homedir(), '.agentic-island', 'bridge.json')
+// 接管范围：scope=all（默认，全机接管）或 managed（只接管岛内会话）；与 cc-forward.mjs 同一策略。
+const scopeAllows = () => {
+  if (process.env.AIISLAND_BRIDGE_FILE) return true
+  if (String(process.env.AGENTIC_ISLAND_MANAGED || '') === '1') return true
+  try {
+    const bridge = JSON.parse(readFileSync(BRIDGE_FILE, 'utf8'))
+    return bridge && bridge.scope === 'all'
+  } catch {
+    return false
+  }
+}
+if (!scopeAllows()) process.exit(0)
 // 诊断日志：与 cc-forward 同一份 events.log（此前 codex hook 是否触发无从查证，就是因为这里不落日志）
 const EVENTS_LOG = join(homedir(), '.agentic-island', 'events.log')
 const trace = (msg) => {

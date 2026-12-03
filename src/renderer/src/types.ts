@@ -1,6 +1,6 @@
 // 渲染层内部数据模型（聊天/附件/富文本块）。移植自原型的 threads/composers/blocks 结构。
 
-import type { AgentState, Backend, ChangeSummary, CommandRun } from '../../shared/protocol'
+import type { AgentSlashItem, AgentState, Backend, ChangeSummary, CommandRun } from '../../shared/protocol'
 import type { AnswerMethodDefinition } from './logic/methodologies'
 
 /** 岛内 Agent 视图模型：真实快照 + demo 演示态统一表示 */
@@ -537,6 +537,8 @@ export interface ChatProps {
   /** 气泡「更多」→「存为提示词」：走问答沉淀同语义（tidyPromptText + 密钥警示 + source:'ask'）。未提供则入口不渲染。 */
   onSaveAsPrompt?: (text: string) => void
   onUseSuggestion?: (text: string) => void
+  /** 本地 Agent 可用的斜杠命令/技能；输入 `/` 时在输入框上方弹出候选 */
+  slashItems?: AgentSlashItem[]
   /** 当前分支存在尚未完成的主回答或气泡追问；用于阻止问题与回答错配。 */
   busy?: boolean
 }

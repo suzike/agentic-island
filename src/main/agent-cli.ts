@@ -13,7 +13,7 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { promises as fs } from 'fs'
 import { homedir } from 'os'
-import type { AgentCliEvent } from '../shared/protocol'
+import type { AgentCliEvent, AgentPermissionMode } from '../shared/protocol'
 
 export type AgentEngine = 'claude' | 'codex'
 
@@ -78,16 +78,28 @@ const CODEX_LABEL: Record<string, string> = {
   web_search: '🌐 搜索', todo_list: '📋 计划', patch_apply: '✏️ 补丁'
 }
 
+/** 组装无头 CLI 命令行（纯函数，供离线测试核对权限档位映射）。 */
+export function agentCliCommandLine(engine: AgentEngine, cont: boolean, permission: AgentPermissionMode = 'default'): string {
+  if (engine === 'claude') {
+    const perm = permission === 'edits' ? ' --permission-mode acceptEdits' : permission === 'bypass' ? ' --permission-mode bypassPermissions' : ''
+    return `claude -p --output-format stream-json --verbose --include-partial-messages${cont ? ' -c' : ''}${perm}`
+  }
+  // codex-cli 0.173：没有 --full-auto；自动审批对应 --approve-for-me（workspace-write 沙箱）
+  const perm = permission === 'edits' ? ' --approve-for-me' : permission === 'bypass' ? ' --dangerously-bypass-approvals-and-sandbox' : ''
+  return `codex exec --json --skip-git-repo-check${perm} -`
+}
+
 /**
  * 流式无头问答：spawn 后立即返回；事件经 send 回调持续推送，进程结束保证发一条 result 或 error 收尾。
- * cwd=工作目录（本地配置按目录生效，空=用户主目录）；cont=续聊（仅 claude -c）。
+ * cwd=工作目录（本地配置按目录生效，空=用户主目录）；cont=续聊（仅 claude）。
  */
 export async function agentCliStream(
   engine: AgentEngine,
   prompt: string,
   cwd: string | undefined,
   cont: boolean,
-  send: (ev: AgentCliEvent) => void
+  send: (ev: AgentCliEvent) => void,
+  permission: AgentPermissionMode = 'default'
 ): Promise<{ ok: boolean; error?: string }> {
   const q = (prompt || '').trim()
   if (!q) return { ok: false, error: '空提问' }
@@ -101,11 +113,10 @@ export async function agentCliStream(
   if (previous?.pid != null) stopReasons.set(previous.pid, '已被新的同引擎请求停止')
   killTree(previous)
 
-  const cmdline = engine === 'claude'
-    ? `claude -p --output-format stream-json --verbose --include-partial-messages${cont ? ' -c' : ''}`
-    : `codex exec --json --skip-git-repo-check -`
+  const cmdline = agentCliCommandLine(engine, cont, permission)
 
-  const p = spawn('cmd.exe', ['/d', '/s', '/c', cmdline], { cwd: dir, windowsHide: true })
+  // AGENTIC_ISLAND_MANAGED=1：hook 转发器只接管岛内发起的会话；外部终端/桌面端直接放行
+  const p = spawn('cmd.exe', ['/d', '/s', '/c', cmdline], { cwd: dir, windowsHide: true, env: { ...process.env, AGENTIC_ISLAND_MANAGED: '1' } })
   running[engine] = p
 
   let ended = false

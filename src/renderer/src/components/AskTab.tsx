@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ChatProps, ClipItem, QuickPrompt } from '../types'
+import type { AgentPermissionMode } from '../../../shared/protocol'
 import { CLIP_ACTIONS, tagHue } from '../logic/clip'
 import { island } from '../bridge'
 import { IslandChat } from './IslandChat'
@@ -36,6 +37,9 @@ interface AskTabProps {
   onSetEngine: (e: 'llm' | 'claude' | 'codex') => void
   agentCwd: string
   onSetAgentCwd: (d: string) => void
+  /** 本地 Agent 权限档位：默认审批 / 自动接受编辑 / 完全允许 */
+  agentPermission: AgentPermissionMode
+  onSetAgentPermission: (m: AgentPermissionMode) => void
   suggestions: { id: string; label: string; source: string; go: () => void }[]
   conv: ChatProps
   sessions: { id: number; title: string; busy?: boolean }[]
@@ -210,17 +214,38 @@ export function AskTab(p: AskTabProps): React.JSX.Element {
 
       {/* 本地 Agent 引擎配置：可用性 + 工作目录（本地技能/MCP/CLAUDE.md 按目录生效） */}
       {p.engine !== 'llm' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '7px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.6, 0.25)}` }}>
-          <span style={{ flex: 'none', display: 'inline-flex', color: accentText() }}>{p.engine === 'claude' ? <Terminal size={13} strokeWidth={1.75} /> : <Hexagon size={13} strokeWidth={1.75} />}</span>
-          <span style={{ flex: 'none', color: engineStat.startsWith('✗') ? sem.danger : sem.calm, fontSize: 9.5, fontWeight: 600 }}>{engineStat || '…'}</span>
-          <input
-            value={p.agentCwd}
-            onChange={(e) => p.onSetAgentCwd(e.target.value)}
-            placeholder="工作目录（空=用户主目录），如 E:\proj\my-repo"
-            title="本地配置（CLAUDE.md/技能/MCP）按目录生效；也决定 Agent 能读写哪个项目"
-            style={{ flex: 1, minWidth: 0, ...surface.inset(), outline: 'none', color: ink(1), fontSize: 10, padding: '4px 8px', fontFamily: 'ui-monospace,monospace' }}
-          />
-          <span style={{ flex: 'none', ...text.faint(), fontSize: 8.5 }}>岛内上下文 ✓</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '7px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.6, 0.25)}` }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <span style={{ flex: 'none', display: 'inline-flex', color: accentText() }}>{p.engine === 'claude' ? <Terminal size={13} strokeWidth={1.75} /> : <Hexagon size={13} strokeWidth={1.75} />}</span>
+            <span style={{ flex: 'none', color: engineStat.startsWith('✗') ? sem.danger : sem.calm, fontSize: 9.5, fontWeight: 600 }}>{engineStat || '…'}</span>
+            <input
+              value={p.agentCwd}
+              onChange={(e) => p.onSetAgentCwd(e.target.value)}
+              placeholder="工作目录（空=用户主目录），如 E:\proj\my-repo"
+              title="本地配置（CLAUDE.md/技能/MCP）按目录生效；也决定 Agent 能读写哪个项目"
+              style={{ flex: 1, minWidth: 0, ...surface.inset(), outline: 'none', color: ink(1), fontSize: 10, padding: '4px 8px', fontFamily: 'ui-monospace,monospace' }}
+            />
+            <span style={{ flex: 'none', ...text.faint(), fontSize: 8.5 }}>岛内上下文 ✓</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ ...text.overline(), color: ink(3) }}>审批权限</span>
+            <Segmented
+              options={[
+                { key: 'default', label: '默认审批' },
+                { key: 'edits', label: '自动编辑' },
+                { key: 'bypass', label: '完全允许' }
+              ]}
+              value={p.agentPermission}
+              onChange={(k) => p.onSetAgentPermission(k as AgentPermissionMode)}
+            />
+            <span style={{ ...text.faint(), fontSize: 8.5, color: p.agentPermission === 'bypass' ? sem.danger : undefined }}>
+              {p.agentPermission === 'bypass'
+                ? '完全允许：工具不再询问，慎重'
+                : p.agentPermission === 'edits'
+                  ? '自动接受文件修改；命令等仍按需审批'
+                  : '由岛内/飞书审批，和 CLI 默认规则一致'}
+            </span>
+          </div>
         </div>
       )}
 

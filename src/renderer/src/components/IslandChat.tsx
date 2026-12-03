@@ -9,6 +9,7 @@ import { ArrowUp, ArrowUpRight, Bookmark, Brain, Camera, Check, ChevronDown, Cop
 import type { AnswerAnalysis, AnswerAnalysisAction, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
 import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
 import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
+import { slashFilterQuery } from '../../../shared/agent-slash'
 import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
 import { readAttachment, downscaleDataUrl, selectLocalFiles } from '../logic/files'
 import { island } from '../bridge'
@@ -346,6 +347,13 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [councilBusy, setCouncilBusy] = useState(false)
   const [rename, setRename] = useState('')
   const [notice, setNotice] = useState('')
+  // 本地 Agent 斜杠命令：输入以 `/` 开头（还没有空格参数）时在输入框上方列候选
+  const [slashIdx, setSlashIdx] = useState(0)
+  const slashQuery = slashFilterQuery(composer.text)
+  const slashMatches = slashQuery === null
+    ? []
+    : (p.slashItems || []).filter((item) => item.name.toLowerCase().includes(slashQuery.toLowerCase())).slice(0, 8)
+  useEffect(() => { setSlashIdx(0) }, [slashQuery])
   const [knowledgeBusy, setKnowledgeBusy] = useState(false)
   const [councilMode, setCouncilMode] = useState<'parallel' | 'consensus' | 'debate'>('consensus')
   const [councilIds, setCouncilIds] = useState<string[]>([])
@@ -958,6 +966,27 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
           </div>
         )}
 
+        {/* 斜杠命令候选：只在本机 Agent 引擎 + 输入仍停在 `/关键字` 时出现 */}
+        {slashMatches.length > 0 && (
+          <div className="ai-scroll" style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 5, ...surface.inset(), borderRadius: R.md, maxHeight: 190, overflowY: 'auto' }}>
+            <div style={{ ...text.overline(), padding: '1px 4px' }}>命令与技能 · /{slashQuery}</div>
+            {slashMatches.map((item, i) => (
+              <button
+                key={item.id}
+                type="button"
+                onMouseDown={(e) => { e.preventDefault(); p.onText('/' + item.name + ' '); taRef.current?.focus() }}
+                className="hv"
+                style={{ display: 'flex', alignItems: 'baseline', gap: 6, padding: '4px 6px', border: 'none', borderRadius: R.sm, background: i === slashIdx ? semBg(accent(), 0.14) : 'transparent', color: ink(1), fontFamily: 'var(--font)', textAlign: 'left', cursor: 'pointer' }}
+              >
+                <span style={{ flex: 'none', fontFamily: 'ui-monospace,monospace', fontSize: 10.5, color: accentText() }}>/{item.name}</span>
+                <span style={{ ...text.faint(), fontSize: 9, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {item.kind === 'skill' ? '技能' : '命令'} · {item.description}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
           {/* 多行输入：Enter 发送 / Shift+Enter 换行，自动增高（可直接粘贴多行代码） */}
           <textarea
@@ -965,6 +994,18 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
             value={composer.text}
             onChange={(e) => p.onText(e.target.value)}
             onKeyDown={(e) => {
+              if (slashMatches.length) {
+                if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, slashMatches.length - 1)); return }
+                if (e.key === 'ArrowUp') { e.preventDefault(); setSlashIdx((i) => Math.max(i - 1, 0)); return }
+                if (e.key === 'Tab') { e.preventDefault(); p.onText('/' + slashMatches[slashIdx].name + ' '); return }
+                // 还没打全名字时 Enter 先选中候选，避免把半截 `/re` 当普通问题发出去
+                const exact = slashMatches.some((item) => item.name.toLowerCase() === (slashQuery || '').toLowerCase())
+                if (e.key === 'Enter' && !e.shiftKey && !exact) {
+                  e.preventDefault()
+                  p.onText('/' + slashMatches[slashIdx].name + ' ')
+                  return
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 if (canSend) p.onSend()

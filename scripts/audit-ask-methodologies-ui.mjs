@@ -186,6 +186,8 @@ try {
       pre.scrollLeft = 32
       const result = { title: h.textContent, visible, heading: parseFloat(getComputedStyle(h).fontSize), font: parseFloat(getComputedStyle(p).fontSize),
         line: parseFloat(getComputedStyle(p).lineHeight), width: body.clientWidth, scroll: body.scrollWidth, viewport: innerWidth,
+        // 正文必须跟着气泡内容区走（回归：76ch 固定上限会让宽面板右侧留大片空白）
+        cardContent: (() => { const card = body.parentElement, cs = getComputedStyle(card); return card.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) })(),
         codeWidth: pre.clientWidth, codeScroll: pre.scrollWidth, offset: pre.scrollLeft, ink: getComputedStyle(p).color,
         strong: body.querySelector('li strong')?.textContent, inline: body.querySelector('p code')?.textContent, note: body.querySelector('aside')?.textContent,
         examples: [...document.querySelectorAll('${mainBody} pre code')].map(el => el.textContent),
@@ -198,6 +200,7 @@ try {
     assert.deepEqual(metrics.examples, [fixtureCode, jsonExample], '结构化代码与 Markdown 围栏均保持字面值')
     assert.ok(metrics.heading > metrics.font && metrics.font >= 13 && metrics.line >= 1.6 * metrics.font, '标题应有层次，正文有行距')
     assert.ok(metrics.width <= metrics.viewport && metrics.scroll <= metrics.width + 1, '不应撑宽气泡')
+    assert.ok(Math.abs(metrics.width - metrics.cardContent) <= 1.5, `正文应填满气泡内容区：正文 ${metrics.width}px / 气泡 ${metrics.cardContent}px`)
     assert.ok(metrics.codeScroll > metrics.codeWidth && metrics.offset > 0, '长代码必须能独立横向滚动')
     console.log(`${theme}: 标题 ${metrics.heading}px / 正文 ${metrics.font}px / 行距 ${metrics.line}px；气泡 ${metrics.width}px；代码 ${metrics.codeWidth}/${metrics.codeScroll}px`)
     if (process.env.AIISLAND_AUDIT_SCREENSHOT) {

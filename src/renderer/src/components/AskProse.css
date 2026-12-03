@@ -1,7 +1,9 @@
 /* 只排助手正文。标题、列表和代码既可来自协议块，也可来自 Markdown。 */
 .ask-prose {
   min-inline-size: 0;
-  max-inline-size: min(100%, 76ch);
+  /* 正文跟随气泡宽度：岛窄时自然换行，全屏/宽面板时不留右侧空白。
+     不设固定 ch 上限——76ch 会让气泡 92% 宽而正文只有 ~533px。 */
+  max-inline-size: 100%;
   line-height: 1.72;
   overflow-wrap: anywhere;
   user-select: text;

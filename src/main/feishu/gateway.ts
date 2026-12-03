@@ -42,6 +42,10 @@ export interface FeishuCliPort {
   refresh?(): void
   sendCard(cfg: FeishuApprovalConfig, card: Record<string, unknown>, opts?: { dryRun?: boolean; idempotencyKey?: string }): Promise<{ ok: boolean; messageId: string | null; raw: string; error?: string }>
   sendText(cfg: FeishuApprovalConfig, text: string, opts?: { dryRun?: boolean; idempotencyKey?: string }): Promise<{ ok: boolean; messageId: string | null; raw: string; error?: string }>
+  /** 更新已发卡片（去掉按钮 / 标记已处理） */
+  patchCard?(cfg: FeishuApprovalConfig, messageId: string, card: Record<string, unknown>): Promise<{ ok: boolean; error?: string }>
+  /** 预检卡片动作回调是否已订阅（--dry-run，不起长连接） */
+  consumePrecheck?(): Promise<{ ok: boolean; detail?: string; hint?: string } | null>
   consumeActions(onEvent: (event: unknown) => void, onDiag?: (line: string) => void): ChildHandle | null
 }
 
@@ -51,10 +55,13 @@ interface SentCard {
   at: number
   agentId: string
   tool: string
+  proj?: string
   isPlan: boolean
   /** 配置代次：收件人/白名单/展示开关变化后旧卡立即失效 */
   gen: number
   handledAt?: number
+  /** 已把卡片改成"已处理"状态（防重复 patch） */
+  resolvedAt?: number
 }
 
 interface PendingCard { nonce: string; at: number; gen: number }
@@ -99,6 +106,8 @@ const EMPTY_STATE: GatewayState = { version: 1, generation: 1, sent: {}, pending
 const MAX_SEEN = 1000
 const SEEN_TTL = 7 * 24 * 3_600_000
 const SENT_TTL = 24 * 3_600_000
+/** 新审批先给桌面端 10s 处理窗口：人在电脑前通常直接批了，不必再推飞书。 */
+const PUSH_GRACE_MS = 10_000
 
 const writeAtomic = async (path: string, text: string): Promise<void> => {
   await mkdir(dirname(path), { recursive: true })
@@ -131,6 +140,12 @@ export class FeishuApprovalGateway {
   private errors: string[] = []
   private version: string | null = null
   private whoami: FeishuWhoami | null = null
+  /** 卡片动作回调是否可用；null=未探测。未订阅时卡片不渲染按钮，避免"点了没反应" */
+  private callbackReady: boolean | null = null
+  private callbackDetail: string | null = null
+  private callbackHint: string | null = null
+  /** 岛是否展开（默认按展开处理：启动瞬间不急于推卡） */
+  private islandVisible = true
   private running = false
   private pollTimer: NodeJS.Timeout | null = null
   private restartTimer: NodeJS.Timeout | null = null
@@ -185,12 +200,18 @@ export class FeishuApprovalGateway {
           ? 'lark-cli bot 身份未就绪（卡片动作需要 bot）'
           : feishuConfigWarning(this.config)
           ?? (errors.length ? errors[0] : null)
+    const callbackWarning = this.config.enabled && this.callbackReady === false
+      ? '飞书卡片回调未订阅：按钮点了没反应；请在开放平台订阅 card.action.trigger（订阅前卡片不显示按钮）'
+      : null
     return {
       available: this.cli.available,
       version: this.version,
       appId: this.whoami?.appId ?? null,
       userOpenId: this.whoami?.userOpenId ?? null,
       botReady: this.whoami?.botReady === true,
+      callbackReady: this.callbackReady,
+      callbackDetail: this.callbackDetail,
+      callbackHint: this.callbackHint,
       running: this.running,
       consumeRunning: !!this.consumeChild,
       lastEventAt: this.lastEventAt,
@@ -200,7 +221,7 @@ export class FeishuApprovalGateway {
       handled: this.handled,
       errors: this.errors.slice(-5),
       config: this.config,
-      warning
+      warning: callbackWarning || warning
     }
   }
 
@@ -235,12 +256,25 @@ export class FeishuApprovalGateway {
           }
         : who || auth
       if (!this.whoami) this.addError('读取飞书身份失败（whoami）')
+      // 卡片按钮能不能用，取决于开放平台是否订阅了 card.action.trigger——用 lark-cli 预检，
+      // 未订阅的卡片不再渲染按钮（否则用户点了毫无反应，比没有按钮更糟）。
+      if (this.cli.consumePrecheck && this.whoami?.botReady) {
+        const pre = await this.cli.consumePrecheck().catch(() => null)
+        if (pre) {
+          this.callbackReady = pre.ok
+          this.callbackDetail = pre.ok ? null : (pre.detail || null)
+          this.callbackHint = pre.ok ? null : (pre.hint || null)
+        }
+      }
     } catch (e) { this.addError(String((e as Error)?.message || e)) }
     this.lastProbeAt = this.now()
     // 用户可能在应用启动后才安装/登录 lark-cli：探测成功后自愈，不用重启应用
     if (this.config.enabled && !this.running && this.whoami?.botReady && feishuConfigErrors(this.config).length === 0) this.start()
     this.pushStatus()
   }
+
+  /** 岛面板展开状态：展开时审批眼前可见，不推飞书；收起/离开时才推。 */
+  setIslandVisible(visible: boolean): void { this.islandVisible = visible }
 
   async setConfig(raw: FeishuApprovalConfig): Promise<FeishuApprovalConfig> {
     this.config = { ...normalizeFeishuConfig(raw), updatedAt: this.now() }
@@ -316,10 +350,15 @@ export class FeishuApprovalGateway {
     for (const [id, p] of Object.entries(this.state.pending)) {
       if (!this.active.has(id) && now - p.at > SENT_TTL) delete this.state.pending[id]
     }
-    const todo = list
+    // 岛展开时审批就在眼前：先不发卡（收起后下一轮 sync 会补发），本地处理也不会产生飞书待办。
+    const todo = this.islandVisible ? [] : list
       .filter((a) => {
         const s = this.state.sent[a.requestId]
-        return (!s || s.gen !== gen) && (this.nextAttempt.get(a.requestId) ?? 0) <= now
+        if (s && s.gen === gen) return false
+        if ((this.nextAttempt.get(a.requestId) ?? 0) > now) return false
+        // 新审批给桌面端一个处理窗口：刚出现就推到飞书会打扰正在电脑前的人。
+        if (a.createdAt && now - a.createdAt < PUSH_GRACE_MS) return false
+        return true
       })
       .slice(0, 5)
     for (const a of todo) {
@@ -337,7 +376,8 @@ export class FeishuApprovalGateway {
         command: a.command,
         // includeCommand=false 时连 detail 也不传：cc-forward 的 detail 常是命令/URL/搜索词原文
         detail: cfg.includeCommand ? a.detail : undefined,
-        isPlan: a.isPlan, includeCommand: cfg.includeCommand, createdAt: a.createdAt
+        isPlan: a.isPlan, includeCommand: cfg.includeCommand, createdAt: a.createdAt,
+        actionsReady: this.callbackReady !== false
       })
       const r = await this.cli.sendCard(cfg, card, { idempotencyKey: `island-approval-${a.requestId}-${gen}` })
       if (!this.running || this.state.generation !== gen) return
@@ -346,13 +386,21 @@ export class FeishuApprovalGateway {
         this.nextAttempt.set(a.requestId, now + 30_000)
         continue
       }
-      this.state.sent[a.requestId] = { nonce: pending.nonce, messageId: r.messageId, at: now, agentId: a.agentId, tool: a.tool, isPlan: a.isPlan, gen }
+      this.state.sent[a.requestId] = { nonce: pending.nonce, messageId: r.messageId, at: now, agentId: a.agentId, tool: a.tool, proj: a.proj, isPlan: a.isPlan, gen }
       delete this.state.pending[a.requestId]
       this.nextAttempt.delete(a.requestId)
       await this.persistState()
     }
-    // 规则异常/暂停卡（可选）：一张规则一张活跃卡，动作走既有 ruleAction
-    if (cfg.enableRuleCards && this.readRuleAlerts) {
+    // 本机已处理/会话已结束：把仍在跟踪的卡片改成"已处理"，避免飞书继续要求审批。
+    const stale = Object.entries(this.state.sent).filter(([id, s]) =>
+      !s.handledAt && !s.resolvedAt && s.gen === gen && !this.active.has(id) && !!s.messageId
+    ).slice(0, 5)
+    for (const [id, sent] of stale) {
+      if (!this.running || this.state.generation !== gen) return
+      await this.resolveCard(id, sent, 'local')
+    }
+    // 规则异常/暂停卡（可选）：一张规则一张活跃卡，动作走既有 ruleAction；同样只在岛收起时推
+    if (cfg.enableRuleCards && this.readRuleAlerts && !this.islandVisible) {
       let alerts: FeishuRuleAlert[] = []
       try { alerts = this.readRuleAlerts() } catch (e) { this.addError(`读取规则告警失败：${String((e as Error)?.message || e)}`) }
       for (const [key, card] of Object.entries(this.state.rules)) {
@@ -365,7 +413,7 @@ export class FeishuApprovalGateway {
         if (existing && existing.gen === gen && !existing.handledAt) continue
         if ((this.nextRuleAttempt.get(key) ?? 0) > now) continue
         const nonce = randomBytes(8).toString('hex')
-        const card = buildFeishuRuleCard({ provider: a.provider, rule: a.rule, reason: a.reason, paused: a.paused, grade: a.grade, nonce })
+        const card = buildFeishuRuleCard({ provider: a.provider, rule: a.rule, reason: a.reason, paused: a.paused, grade: a.grade, nonce, actionsReady: this.callbackReady !== false })
         const r = await this.cli.sendCard(cfg, card, { idempotencyKey: `island-rule-${a.provider}-${a.rule}-${gen}` })
         if (!this.running || this.state.generation !== gen) return
         if (!r.ok) {
@@ -459,6 +507,7 @@ export class FeishuApprovalGateway {
     if (!decided) {
       await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '本地已处理或超时' })
       await this.receipt('这条审批已在桌面端处理或已超时，飞书动作未重复生效。')
+      await this.resolveCard(action.requestId, sent, 'local')
       this.pushStatus()
       return false
     }
@@ -468,6 +517,7 @@ export class FeishuApprovalGateway {
     await this.persistState()
     await this.audit({ eventId, ok: true, requestId: action.requestId, action: action.action, operator })
     await this.receipt(action.action === 'allow' ? '已在飞书放行，本机 Agent 将继续。' : '已在飞书拒绝，本机 Agent 会收到拒绝理由。')
+    await this.resolveCard(action.requestId, sent, action.action)
     this.pushStatus()
     return true
   }
@@ -515,6 +565,25 @@ export class FeishuApprovalGateway {
     await this.receipt(action.action === 'pause' ? '已在飞书暂停该规则。' : action.action === 'resume' ? '已在飞书恢复该规则。' : '已在飞书触发一次运行。')
     this.pushStatus()
     return true
+  }
+
+  /** 把已结束的卡片改成"已处理"（去掉按钮），避免本地批完飞书还在等。 */
+  private async resolveCard(requestId: string, sent: SentCard, resolved: 'allow' | 'deny' | 'local'): Promise<void> {
+    if (!sent.messageId || sent.resolvedAt) return
+    if (!this.cli.patchCard) { sent.resolvedAt = this.now(); return }
+    const card = buildFeishuAgentApprovalCard({
+      requestId, nonce: sent.nonce, tool: sent.tool, proj: sent.proj || '',
+      isPlan: sent.isPlan, includeCommand: false, resolved
+    })
+    let r: { ok: boolean; error?: string }
+    try { r = await this.cli.patchCard(this.config, sent.messageId, card) } catch (e) {
+      r = { ok: false, error: String((e as Error)?.message || e) }
+    }
+    sent.resolvedAt = this.now()
+    // 本机处理掉的请求同样标记 handled：飞书迟到点击只回执，不再执行本地裁决
+    if (!sent.handledAt) sent.handledAt = sent.resolvedAt
+    if (!r.ok) this.addError(`更新飞书卡片失败：${r.error || '未知错误'}`)
+    await this.persistState()
   }
 
   private async receipt(text: string): Promise<void> {

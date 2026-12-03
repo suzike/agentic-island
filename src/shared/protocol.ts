@@ -572,6 +572,21 @@ export interface AgentCliEvent {
   detail?: string
 }
 
+/** 本地 Agent 权限档位：default=走岛内/飞书审批；edits=自动接受编辑；bypass=完全允许 */
+export type AgentPermissionMode = 'default' | 'edits' | 'bypass'
+
+/** 本地 Agent 可用的斜杠命令/技能（岛内 `/` 选择器） */
+export interface AgentSlashItem {
+  /** 唯一键（kind:name），用于列表 key */
+  id: string
+  name: string
+  kind: 'command' | 'skill'
+  description: string
+  source: 'user' | 'project'
+  /** 定义文件绝对路径（技能为 SKILL.md） */
+  path: string
+}
+
 /** 知识库检索命中片段 */
 export interface KbHit {
   title: string
@@ -1747,6 +1762,8 @@ export interface FeishuApprovalConfig {
   includeCommand: boolean
   /** 规则暂停/健康度 D 时也推一张可远程恢复/暂停/运行的操作卡 */
   enableRuleCards?: boolean
+  /** 岛面板展开（人就在电脑前）时也推飞书卡；默认 false（收起/离开时才推） */
+  pushWhenOpen?: boolean
   /** 最近一次保存时间（主进程写入） */
   updatedAt?: number
 }
@@ -1759,6 +1776,11 @@ export interface FeishuApprovalStatus {
   appId: string | null
   userOpenId: string | null
   botReady: boolean
+  /** card.action.trigger 是否已在开放平台订阅；null=尚未探测 */
+  callbackReady: boolean | null
+  /** 订阅缺口的人话说明与 lark-cli 给的订阅入口（可能含 URL） */
+  callbackDetail: string | null
+  callbackHint: string | null
   /** 审批通道是否在轮询/消费事件 */
   running: boolean
   consumeRunning: boolean
@@ -1908,9 +1930,15 @@ export interface IslandBridgeApi {
   /** 本地 Agent CLI 可用性探测（claude / codex 是否已装并可调） */
   agentCliCheck: (engine: 'claude' | 'codex') => Promise<{ ok: boolean; version?: string }>
   /** 本地 Agent 流式问答：调本机 claude -p / codex exec（JSONL 流），事件经 onAgentCliEvent 持续推送；cont=续聊（仅 claude） */
-  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean) => Promise<{ ok: boolean; runId?: string; error?: string }>
+  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode) => Promise<{ ok: boolean; runId?: string; error?: string }>
   /** 停止当前引擎进行中的请求 */
   agentCliCancel: (engine: 'claude' | 'codex') => void
+  /** 本地 Agent 可用斜杠命令/技能（扫描 ~/.claude 与项目 .claude）；无该引擎时返回空列表 */
+  agentSlashList: (engine: 'claude' | 'codex', cwd?: string) => Promise<{ ok: boolean; items?: AgentSlashItem[]; error?: string }>
+  /** 把 `/name args` 展开成真正发给 CLI 的提示词（自定义命令读正文；技能生成 Skill 调用指令） */
+  agentSlashExpand: (engine: 'claude' | 'codex', name: string, args: string, cwd?: string) => Promise<{ ok: boolean; prompt?: string; error?: string }>
+  /** 岛面板是否展开：展开时审批就在眼前，飞书不再推送（收起才推） */
+  setIslandRevealed: (visible: boolean) => void
   /** 订阅本地 Agent 流式事件（runId 区分批次；每次运行保证以 result 或 error 收尾） */
   onAgentCliEvent: (cb: (p: { runId: string; ev: AgentCliEvent }) => void) => () => void
   /** 快捷指令：跑一段 PowerShell（60s 超时，UTF-8 输出） */

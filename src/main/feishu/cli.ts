@@ -212,6 +212,36 @@ export class FeishuCli {
     return { ok: true, messageId, raw: r.stdout.slice(0, 4000) }
   }
 
+  /** 更新已发送的交互卡片（去掉按钮/改状态）；用于"本机已处理，飞书不用再批"。 */
+  async patchCard(cfg: FeishuApprovalConfig, messageId: string, card: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+    if (!messageId) return { ok: false, error: '缺少 messageId' }
+    const data = JSON.stringify({ content: JSON.stringify(card) })
+    const r = await this.run(['im', 'messages', 'patch', '--as', cfg.identity, '--message-id', messageId, '--data', data])
+    if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout || `lark-cli 退出码 ${r.code}`).trim().slice(0, 600) }
+    const envErr = envelopeError(r.stdout)
+    return envErr ? { ok: false, error: envErr } : { ok: true }
+  }
+
+  /** 预检卡片动作通道：读取开放平台是否已订阅 card.action.trigger（不建立长连接）。 */
+  async consumePrecheck(): Promise<{ ok: boolean; detail?: string; hint?: string } | null> {
+    const r = await this.run(['event', 'consume', 'card.action.trigger', '--as', 'bot', '--dry-run'])
+    if (r.code !== 0) return null
+    try {
+      const o = JSON.parse(r.stdout) as Record<string, unknown>
+      const data = (o.data || {}) as Record<string, unknown>
+      const decision = (data.decision || {}) as Record<string, unknown>
+      if (!decision.status || decision.status === 'ok') return { ok: true }
+      const pre = Array.isArray(decision.preconditions) ? decision.preconditions as Record<string, unknown>[] : []
+      const blocked = pre.filter((p) => p.status && p.status !== 'ok')
+      const consoleBlocked = blocked.find((p) => p.name === 'console_event_published') || blocked[0]
+      return {
+        ok: false,
+        detail: String(consoleBlocked?.detail || decision.status || '卡片回调未就绪').slice(0, 400),
+        hint: typeof consoleBlocked?.hint === 'string' ? consoleBlocked.hint : undefined
+      }
+    } catch { return null }
+  }
+
   /** 订阅卡片动作；返回句柄用于 stop。stderr 仅作为诊断，不当作审批结果。
    *  审计实例可设 AIISLAND_FEISHU_NO_CONSUME=1：只验证配置/发送预览，不抢真实 bot 的长连接。 */
   consumeActions(onEvent: (event: unknown) => void, onDiag?: (line: string) => void): ChildHandle | null {

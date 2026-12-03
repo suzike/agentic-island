@@ -8,6 +8,7 @@ import { accentText, fill, FS, ink, R, sem, semBg, surface, text } from '../ui/t
 
 const emptyStatus = (): FeishuApprovalStatus => ({
   available: false, version: null, appId: null, userOpenId: null, botReady: false,
+  callbackReady: null, callbackDetail: null, callbackHint: null,
   running: false, consumeRunning: false, lastEventAt: null, lastPollAt: null,
   tracked: 0, trackedRules: 0, handled: 0, errors: [], config: { enabled: false, identity: 'bot', recipientKind: 'user', recipientId: '', answerers: [], pollSec: 4, includeCommand: true, enableRuleCards: false }, warning: null
 })
@@ -91,6 +92,8 @@ export function FeishuRemoteApproval(): React.JSX.Element {
       </div>
       <span style={{ ...text.faint(), fontSize: 9, lineHeight: 1.55 }}>
         Agent 工具审批与 Plan 审阅会推成飞书卡片；卡片动作经操作人白名单校验后回到岛内同一裁决。认证由本机 <span style={text.mono(8.5)}>lark-cli</span> 持有，这里不保存任何 token。飞书开发者后台需启用 <span style={text.mono(8.5)}>card.action.trigger</span> 事件与 <span style={text.mono(8.5)}>im:message:readonly</span> 权限；同一个 bot 应用只能有一个卡片动作消费者，不要和 agent-autoloop 的飞书通道复用同一个 bot。
+        <br />
+        推送时机：岛内审批始终可用；你主动展开或钉住岛时不推飞书，收起且审批超过 10 秒仍未处理才推。桌面端处理完会自动把飞书卡片改成“已处理”。
       </span>
 
       {busy === 'load' && !d ? <span style={text.faint()}>读取配置…</span> : d && (
@@ -147,6 +150,21 @@ export function FeishuRemoteApproval(): React.JSX.Element {
             {hint && <span style={{ fontSize: 9, color: hint.includes('失败') || hint.includes('错误') ? sem.warn : accentText(0.9), lineHeight: 1.5 }}>{hint}</span>}
           </div>
           {testDetail && <pre style={{ margin: 0, maxHeight: 120, overflow: 'auto', ...text.mono(8), color: ink(3), background: fill(1), borderRadius: R.sm, padding: '6px 8px', whiteSpace: 'pre-wrap' }}>{testDetail}</pre>}
+
+          {status.callbackReady === false && (() => {
+            const url = (status.callbackHint || '').match(/https?:\/\/\S+/)?.[0]?.replace(/[),.;]+$/, '') || ''
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '7px 9px', borderRadius: R.md, background: semBg(sem.warn, 0.12), border: `0.5px solid ${semBg(sem.warn, 0.35)}` }}>
+                <span style={{ fontSize: 9, fontWeight: 700, color: sem.warn }}>飞书卡片回调未订阅：按钮点了没反应</span>
+                <span style={{ fontSize: 8.5, color: ink(2), lineHeight: 1.5 }}>
+                  这张卡目前只能看、不能点；审批请在岛内完成。去开放平台给当前应用订阅 <b>card.action.trigger（卡片回传交互）</b> 后，按钮才会生效。
+                  {status.appId && <span style={{ color: ink(3) }}> 当前 appId：{status.appId}；若控制台提示“应用不存在”，请确认浏览器登录的是同一个飞书账号与租户。</span>}
+                </span>
+                {status.callbackDetail && <span style={{ fontSize: 8, color: ink(3), lineHeight: 1.45 }}>{status.callbackDetail}</span>}
+                {url && <span className="hv" onClick={() => void island.openExternal(url)} style={{ alignSelf: 'flex-start', color: accentText(), fontSize: 9, fontWeight: 650, cursor: 'pointer' }}>打开订阅入口 →</span>}
+              </div>
+            )
+          })()}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: `0.5px solid ${semBg(ink(4), 0.12)}`, paddingTop: 7 }}>
             <span style={{ ...text.overline(), color: ink(3) }}>通道状态</span>
