@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.11.0](https://img.shields.io/badge/release-v1.11.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.11.0)
+[![Release v1.12.0](https://img.shields.io/badge/release-v1.12.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.12.0)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1110.png" alt="Agentic-Island v1.11.0 · 问答：回答完整性、空间约束与本机 Agent 权限/技能" width="880"/>
+<img src="screenshots/ask-v1120.png" alt="Agentic-Island v1.12.0 · 问答：回答完整性、空间约束与本机 Agent 权限/技能" width="880"/>
 
 </div>
 
@@ -35,27 +35,17 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.11.0 · 回答完整性 + 问答体验 + 本地 Agent 权限/技能 + 飞书审批闭环
+## v1.12.0 · 回答分析中心：32 种方法论 + 实验 / 安全 / 创新
 
-这一版把问答的阅读、轮次操作和本机 Agent 可用性补齐；所有新增入口都在浮层/菜单/气泡内，**不占用回答主界面高度**。
+回答分析中心从 23 种扩到 **32 种**，补上实验归因、系统安全与创新生成；同时修掉分析提示词缺原始问题、推荐同质化、分析不可沉淀等结构性问题。
 
-- **空间约束（1.11.0）**：本机 Agent 权限档位收进引擎行的 Chip + 浮层，斜杠候选改为绝对浮层——出现时都不再顶高输入区、挤压回答区。
-- **阅读与停止（1.11.0）**：只有本来就在底部附近才跟随滚动，向上读长回答不会被拽回；停止本机 Agent 时保留已生成正文；同引擎多会话可并行，停止按 runId 精确取消。
-- **云端流式（1.11.0）**：云端主回答/追问改走 SSE 增量渲染，思考与正文逐段出现，停止按钮即时生效并保留已生成正文；端点不支持 SSE 时自动退回非流式。
-- **轮次操作（1.11.0）**：回答「更多」可重新回答/继续生成/删除这一轮；用户问题「更多」可编辑并重发/删除这一轮（二次确认），编辑在气泡内完成。
-- **本机 Agent（1.11.0）**：图片附件落临时文件交给 Claude 读取；「跟随项目」随工作台项目自动更新工作目录；记忆与规则面板显示本轮携带消息数与 token 估算。
-- **阅读增强（1.11.0）**：长回答超过 4000 字自动折叠（渐变 + 展开全文）；「更多」可开专注阅读浮层（Esc 关闭）；离底时出现「回到底部」浮钮。
-- **输入增强（1.11.0）**：拖拽图片/文件到输入区；空输入按 ↑ 调上一条问题；云端 `/` 也能筛提问模板；主输入框草稿防抖保存并在重启后恢复（发送后清空）。
-- **渲染精修（1.11.0）**：代码块语法高亮（js/ts/json/py/bash/md/html/css/yaml/sql/cpp/matlab/ps1）；`$...$` 行内与 `$$...$$` 块公式（KaTeX）；表格 hover、空态光晕、输入区聚焦描边。
-- **轮次与工具（1.11.0）**：失败回答可重试；本机 Agent 显示 token/成本并可选模型；会话管理可搜索消息；工具面板可引用当前项目 / Git 变更 / 未完成待办 / 最近资讯。
-- **回答完整性（1.10.1）**：识别模型的 `finish_reason=length/max_tokens`；问答主路径自动带上下文续写 1–2 轮（从截断处接着写、不重复）；仍不完整时气泡末尾明确提示。本地 Agent 的 `stop_reason=max_tokens` 同样会提示“可能不完整”。
-- **回答宽度自适应**：助手正文跟随气泡内容区，全屏/宽面板下铺满可用宽度，右侧不再留大片空白；窄岛保持原有换行。
-- **本地 Agent 权限档位**：默认审批 / 自动编辑 / 完全允许三档，映射到 Claude 与 Codex 的原生权限参数。默认档不加任何 flag，继续按 CLI 自身规则走岛内/飞书审批；自动编辑与完全允许不再打扰审批。
-- **斜杠命令与技能**：输入 `/` 在输入框上方列出用户级与项目级的自定义命令、技能；选中后由岛内展开——自定义命令读取正文并替换 `$ARGUMENTS/$1…`，技能提示模型调用 `Skill` 工具（`claude -p` 原生不执行斜杠命令）。
-- **飞书推送时机**：飞书开关打开 + 你主动展开/钉住岛时不推 + 审批超过 10 秒仍未处理才推；岛内审批始终可用，飞书只是人不在电脑前或在飞书里的第二入口。
-- **卡片状态闭环**：本机批准/拒绝或请求结束后，已发的飞书卡片改为“已处理”并去掉按钮；飞书处理后的卡片也会标记；重复点击只回执，不再要求二次审批。
-- **回调自检**：未订阅 `card.action.trigger` 时设置页直接说明并给出订阅入口，卡片不再渲染无效按钮；订阅完成后按钮才会生效。
-- **验证**：110 个离线测试（新增 `test-agent-commands`，扩展飞书审批）；typecheck / 生产构建 / `audit:ask` / 真实 Electron 探针 / 真实 lark-cli 预检全部通过。
+- **新增 9 个方法（1.12.0）**：消融实验、实验设计 DOE、贝叶斯更新、故障树 FTA、STPA 系统安全、帕累托前沿、SCAMPER、类比迁移、形态分析。
+- **分组与深度（1.12.0）**：新增「创新探索」「澄清追问」；红队、预演失败、验收计划、FTA、STPA、消融、DOE 强制深度模式。
+- **提示词质量（1.12.0）**：每次分析注入原始问题 + 会话规则 + 统一输出契约（先结论、依据/影响/动作、置信度、600 字内）；推荐同组最多 2 个，避免四个风险方法堆在一起。
+- **可沉淀（1.12.0）**：分析卡支持复制、存便签、继续追问（把分析正文带进追问上下文）。
+- **自定义方法（1.12.0）**：提示词库条目可标记为分析方法，自动并入中心；分组/框架/产出用 `analysis-group:`、`framework:`、`outcome:` 标签声明。
+- **验证（1.12.0）**：110 个离线测试（分析方法断言扩到 32 种 + 自定义方法解析 + 推荐多样性）；typecheck / 构建 / `audit:ask` / 对比度硬失败 0；隔离 Electron 探针验证新分组/方法、提示词含原始问题与输出契约、分析卡操作。
+- 1.11.0 的问答精修（空间约束、流式停止、阅读/输入增强、本机 Agent 权限/图片/模型、跨模块引用、飞书推送闭环）仍在当前版本中，详见 CHANGELOG。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -89,7 +79,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1110.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>回答完整性 · 本机 Agent 权限/技能 · 轮次操作 · 会话分支 · 独立 RAG</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1120.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>回答完整性 · 本机 Agent 权限/技能 · 轮次操作 · 会话分支 · 独立 RAG</sub></td>
 <td width="50%" align="center"><img src="screenshots/shortcuts-v181.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
@@ -212,7 +202,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.11.0.exe
+Agentic-Island-Setup-1.12.0.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

@@ -6,11 +6,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
-import type { AnswerAnalysis, AnswerAnalysisAction, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
+import type { AnswerAnalysis, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
 import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
 import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
 import { slashFilterQuery } from '../../../shared/agent-slash'
-import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
+import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodDefinition, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
 import { readAttachment, downscaleDataUrl, selectLocalFiles } from '../logic/files'
 import { island } from '../bridge'
 import { Button, Chip, IconButton } from '../ui/components'
@@ -29,6 +29,7 @@ const methodGroupIcon = (group: AnswerMethodGroup | AnalysisMethodGroup): typeof
   if (group === 'library') return Library
   if (group === 'evidence') return Database
   if (group === 'risk') return ShieldCheck
+  if (group === 'dialogue') return Quote
   return Wrench
 }
 
@@ -211,12 +212,21 @@ function AnswerVariants({ variants, onAdopt }: { variants: NonNullable<ChatMessa
   )
 }
 
-function AnswerAnalyses({ items }: { items: AnswerAnalysis[] }): React.JSX.Element {
+function AnswerAnalyses({ items, methods, msgIndex, onFollowUp, onSaveNote }: {
+  items: AnswerAnalysis[]
+  methods: AnalysisMethodDefinition[]
+  msgIndex: number
+  onFollowUp?: (msgIndex: number, text: string) => void
+  onSaveNote?: (text: string) => void
+}): React.JSX.Element {
   const [active, setActive] = useState(items[items.length - 1]?.id || '')
+  const [copied, setCopied] = useState(false)
   useEffect(() => { setActive(items[items.length - 1]?.id || '') }, [items.length, items[items.length - 1]?.id])
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer) }, [copied])
   const current = items.find((item) => item.id === active) || items[items.length - 1]
   if (!current) return <></>
-  const method = current.action === 'council' ? undefined : analysisMethodById(current.action)
+  const method = current.action === 'council' ? undefined : analysisMethodById(current.action, methods)
+  const text = blocksToText(current.blocks || [])
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: 8, background: fill(1), border: `0.5px solid ${hairline(0.06)}`, borderRadius: R.md }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -224,7 +234,9 @@ function AnswerAnalyses({ items }: { items: AnswerAnalysis[] }): React.JSX.Eleme
         <span style={{ color: ink(2), fontSize: FS.tiny, fontWeight: 700 }}>气泡分析</span>
         {items.map((item) => <Chip key={item.id} active={item.id === current.id} onClick={() => setActive(item.id)}>{item.label}</Chip>)}
         <span style={{ flex: 1 }} />
-        <span style={{ ...text.faint(), fontSize: 9 }}>不改变主回答和会话上下文</span>
+        <Chip icon={Copy} onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true)).catch(() => setCopied(false)) }} title="复制当前分析">{copied ? '已复制' : '复制'}</Chip>
+        {onSaveNote && <Chip icon={Bookmark} onClick={() => onSaveNote(`# 回答分析 · ${current.label}\n\n${text}`)} title="把这条分析存为便签">存便签</Chip>}
+        {onFollowUp && <Chip icon={CornerDownRight} onClick={() => onFollowUp(msgIndex, `【分析：${current.label}】\n${text.slice(0, 2000)}\n\n请基于这条分析继续深入，给出下一步最值得验证或行动的 1–2 件事。`)} title="带着这条分析继续追问">继续追问</Chip>}
       </div>
       {method && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: ink(3), fontSize: 9.5 }}>
@@ -347,7 +359,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [editIdx, setEditIdx] = useState<number | null>(null)
   const [editText, setEditText] = useState('')
   const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null)
-  const [analysisBusy, setAnalysisBusy] = useState<{ msgIndex: number; action: Exclude<AnswerAnalysisAction, 'council'>; label: string } | null>(null)
+  const [analysisBusy, setAnalysisBusy] = useState<{ msgIndex: number; action: string; label: string } | null>(null)
   const [answerMethodOpen, setAnswerMethodOpen] = useState(false)
   const [answerMethodGroup, setAnswerMethodGroup] = useState<AnswerMethodGroup | 'recommended'>('recommended')
   const [analysisGroup, setAnalysisGroup] = useState<AnalysisMethodGroup | 'recommended'>('recommended')
@@ -467,7 +479,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
     setFuText('')
   }
 
-  const runAnswerAnalysis = (msgIndex: number, action: Exclude<AnswerAnalysisAction, 'council'>, label: string): void => {
+  const runAnswerAnalysis = (msgIndex: number, action: string, label: string): void => {
     if (!p.onAdvance || analysisBusy || p.busy) return
     setAdvanceIdx(null)
     setAnalysisBusy({ msgIndex, action, label })
@@ -857,7 +869,15 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                   })()}
                   <ContextStatus mode={m.contextMode} />
                   {(m.variants?.length || 0) > 0 && <AnswerVariants variants={m.variants!} onAdopt={p.onAdoptVariant ? (id) => p.onAdoptVariant?.(mi, id) : undefined} />}
-                  {(m.analyses?.length || 0) > 0 && <AnswerAnalyses items={m.analyses!} />}
+                  {(m.analyses?.length || 0) > 0 && (
+                    <AnswerAnalyses
+                      items={m.analyses!}
+                      methods={p.analysisMethods || ANALYSIS_METHODS}
+                      msgIndex={mi}
+                      onFollowUp={p.onFollowUp}
+                      onSaveNote={p.onSaveAnalysisNote}
+                    />
+                  )}
                   {analysisBusy?.msgIndex === mi && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '7px 9px', borderRadius: R.md, background: semBg(accent(), 0.1), color: ink(2), fontSize: FS.tiny }}>
                       <span style={{ width: 7, height: 7, borderRadius: 999, background: accent(), animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
@@ -949,8 +969,9 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                   {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
                   {advanceIdx === mi && p.onAdvance && (() => {
                     const question = [...p.messages.slice(0, mi)].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text || ''
-                    const recommended = recommendAnalysisMethods(question, blocksToText(m.blocks || []))
-                    const methods = analysisGroup === 'recommended' ? recommended : ANALYSIS_METHODS.filter((method) => method.group === analysisGroup)
+                    const catalog = p.analysisMethods || ANALYSIS_METHODS
+                    const recommended = recommendAnalysisMethods(question, blocksToText(m.blocks || []), 4, catalog)
+                    const methods = analysisGroup === 'recommended' ? recommended : catalog.filter((method) => method.group === analysisGroup)
                     return (
                       <motion.div variants={fadeScaleIn} initial="initial" animate="animate" style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: 8, ...surface.inset() }}>
                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>

@@ -202,11 +202,13 @@ export type AnswerAnalysisAction =
   | 'evidence-audit' | 'red-team' | 'steelman' | 'premortem' | 'fmea' | 'second-order'
   | 'sensitivity' | 'causal-map' | 'five-whys' | 'constraints' | 'opportunity-cost'
   | 'stakeholder-map' | 'counterfactual' | 'scenario-stress' | 'decision-matrix' | 'verification-plan'
+  | 'ablation' | 'doe' | 'bayesian' | 'fta' | 'stpa' | 'pareto' | 'scamper' | 'analogy'
   | 'council'
 
 export interface AnswerAnalysis {
   id: string
-  action: AnswerAnalysisAction
+  /** 出厂方法 id 或提示词库自定义分析方法 id */
+  action: string
   label: string
   blocks: Block[]
   createdAt: number
@@ -537,7 +539,11 @@ export interface ChatProps {
   onCouncil?: (mode: 'parallel' | 'consensus' | 'debate', modelIds: string[]) => void | Promise<void>
   onAdoptVariant?: (msgIndex: number, variantId: string) => void
   /** 基于某条回答继续推进，不修改原回答。 */
-  onAdvance?: (msgIndex: number, action: Exclude<AnswerAnalysisAction, 'council'>) => void | Promise<void>
+  onAdvance?: (msgIndex: number, action: string) => void | Promise<void>
+  /** 分析方法目录（出厂 + 提示词库 kind='analysis' 自定义）；缺省回退出厂目录 */
+  analysisMethods?: import('./logic/methodologies').AnalysisMethodDefinition[]
+  /** 把一条气泡分析沉淀为便签 */
+  onSaveAnalysisNote?: (text: string) => void
   /** 气泡「更多」→「存为提示词」：走问答沉淀同语义（tidyPromptText + 密钥警示 + source:'ask'）。未提供则入口不渲染。 */
   onSaveAsPrompt?: (text: string) => void
   /** 重新生成最后一条回答（不新增用户消息） */

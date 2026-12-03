@@ -29,7 +29,7 @@ import { playSound, DEFAULT_SOUND_MAP, type SoundMap } from './logic/sounds'
 import { PROVIDERS, loadProviderSettings, migrateEmbeddingSettings, migrateProviderSettings, patchProviderDraft, providerConfigEquals, providerIsKeyless, providerModelChoices, saveProviderSettings, switchProviderSettings } from './logic/providers'
 import { automationDue, automationDayKey, disappearedAgents, meetingTriggerDue, normalizeAutomationRules, withFiredKey } from './logic/automation'
 import { blocksToText, branchMergePrompt, buildAgentContextPrompt, buildQuotedPrompt, compactChatMessages, conversationBusy, conversationTitle, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, systemFor, upsertAnswerAnalysis } from './logic/chat'
-import { ADVANCE_PROMPTS, analysisMethodById, answerMethodById, answerMethodInstruction, answerMethodsFromLibrary, ensureMethodSeeds, methodSeedsFromCatalog } from './logic/methodologies'
+import { ANALYSIS_OUTPUT_RULE, DEEP_ANALYSIS_ACTIONS, analysisMethodById, analysisMethodsFromLibrary, answerMethodById, answerMethodInstruction, answerMethodsFromLibrary, ensureMethodSeeds, methodSeedsFromCatalog } from './logic/methodologies'
 import { applyThemeAny, makeCustomTheme, normalizeThemeTokens, THEMES, type ThemeDef } from './logic/themes'
 import { ThemeDesigner, type Tokens } from './components/ThemeDesigner'
 import { CalcSheet } from './components/CalcSheet'
@@ -242,6 +242,8 @@ export function App(): React.JSX.Element {
   useEffect(() => { void island.promptsLoad().then((lib) => { if (!lib) return; const seeded = applySeedIfEmpty(lib, methodSeedsFromCatalog()) || ensureMethodSeeds(lib); setPromptLib(seeded || lib); if (seeded) island.promptsSave(seeded) }) }, [])
   // 问答方法选择器数据源 = 提示词库 kind='method' 条目（§F.5.4）；库为空/无方法条目时 answerMethodsFromLibrary 回退出厂目录
   const answerMethodDefs = useMemo(() => answerMethodsFromLibrary(promptLib), [promptLib])
+  // 分析中心数据源 = 出厂目录 + 提示词库 kind='analysis' 自定义方法
+  const analysisMethodDefs = useMemo(() => analysisMethodsFromLibrary(promptLib), [promptLib])
   useEffect(() => {
     if (!promptLib) return
     const t = setTimeout(() => island.promptsSave(promptLib), 700)
@@ -2154,6 +2156,17 @@ export function App(): React.JSX.Element {
     return null
   }, [activeProject, todos, feedItems, addQuote])
 
+  /** 气泡分析沉淀为便签（不经过知识库，直接进灵感便签）。 */
+  const saveAnalysisNote = useCallback((text: string): void => {
+    if (!text.trim()) return
+    const now2 = Date.now()
+    setNotes((list) => [{
+      id: now2, emoji: '🔬', title: `回答分析 · ${new Date(now2).toLocaleString('zh-CN')}`,
+      md: text, color: 'emerald', tags: ['回答分析'], createdAt: now2, updatedAt: now2
+    }, ...list].slice(0, 400))
+    showToast('分析已存为便签')
+  }, [showToast])
+
   // ===== 轮次级操作：重新回答 / 编辑重发 / 删除这一轮（都不新增常驻 UI） =====
   const regenerateAsk = useCallback((msgIndex: number, deep: boolean): void => {
     const list = threadsRef.current['ask'] || []
@@ -2442,13 +2455,22 @@ export function App(): React.JSX.Element {
     }
   }, [refreshKb])
 
-  const advanceAsk = useCallback(async (msgIndex: number, action: keyof typeof ADVANCE_PROMPTS, deep: boolean): Promise<void> => {
+  const advanceAsk = useCallback(async (msgIndex: number, action: string, deep: boolean): Promise<void> => {
     const msgs = threadsRef.current.ask || []
     if (!msgs[msgIndex] || msgs[msgIndex].role !== 'agent') return
     const branchId = activeAskBranchRef.current.id
-    const analysisMethod = analysisMethodById(action)
-    const target = conversationToMarkdown([msgs[msgIndex]]).slice(0, 18000)
-    const prompt = `${ADVANCE_PROMPTS[action]}\n\n【本次要处理的目标回答】\n${target}`
+    const analysisMethod = analysisMethodById(action, analysisMethodDefs)
+    const analysisDeep = deep || DEEP_ANALYSIS_ACTIONS.has(action)
+    const question = [...msgs.slice(0, msgIndex)].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text?.trim() || ''
+    const branchInstruction = activeAskBranchRef.current.instruction?.trim() || ''
+    const targetAnswer = conversationToMarkdown([msgs[msgIndex]]).slice(0, 18000)
+    const context = [
+      question ? `【用户问题】\n${question}` : '',
+      branchInstruction ? `【会话规则】\n${branchInstruction}` : '',
+      `【目标回答】\n${targetAnswer}`
+    ].filter(Boolean).join('\n\n')
+    // 统一输出契约只用于分析类方法；suggest 要求纯 JSON，不追加。
+    const prompt = `${analysisMethod.prompt}\n\n${action === 'suggest' ? '' : `${ANALYSIS_OUTPUT_RULE}\n\n`}${context}`
     const attachAnalysis = (blocks: Block[]): void => {
       const createdAt = Date.now()
       patchAskBranchMessages(branchId, (messages) => upsertAnswerAnalysis(messages, msgIndex, {
@@ -2493,11 +2515,10 @@ export function App(): React.JSX.Element {
       return
     }
     const history = historyFromThread(msgs.slice(0, msgIndex + 1), 16, activeAskBranchRef.current.memory || '')
-    const branchInstruction = activeAskBranchRef.current.instruction || ''
     if (action === 'ground') {
       try {
         await new Promise<void>((resolve, reject) => {
-          void runKbReply(prompt, deep, history, branchInstruction, (blocks) => { attachAnalysis(blocks || []); resolve() }).catch(reject)
+          void runKbReply(prompt, analysisDeep, history, branchInstruction, (blocks) => { attachAnalysis(blocks || []); resolve() }).catch(reject)
         })
       } catch (error) { fail(String(error)) }
       return
@@ -2505,12 +2526,12 @@ export function App(): React.JSX.Element {
     const L = llmRef.current
     if (!llmUsable(L, L.provider)) { showToast('请先配置可用的问答模型（本地端点无需 Key，选好模型即可）'); return }
     const system = '你是回答分析助手。只处理用户指定的目标回答，输出简体中文 Markdown；不要假装这是一次新的用户提问。' + (branchInstruction.trim() ? `\n\n本会话规则：\n${branchInstruction.trim()}` : '')
-    const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, prompt, deep, history)
+    const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, prompt, analysisDeep, history)
     if (!res.ok || !res.text) { fail(res.error || '模型未返回内容'); return }
     let blocks = parseBlocks(res.text, { allowFence: true }) || looseBlocks(res.text)
     if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
     attachAnalysis(blocks)
-  }, [patchAskBranchMessages, runKbReply, showToast])
+  }, [analysisMethodDefs, patchAskBranchMessages, runKbReply, showToast])
 
   const councilModels = useMemo(() => {
     const currentConfig = { provider: llm.provider, model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }
@@ -2605,6 +2626,8 @@ export function App(): React.JSX.Element {
     answerMethodId: key === 'ask' ? getComposer(key).answerMethodId : undefined,
     onAnswerMethodChange: key === 'ask' ? (answerMethodId) => patchComposer(key, { answerMethodId }) : undefined,
     answerMethods: key === 'ask' ? answerMethodDefs : undefined,
+    analysisMethods: key === 'ask' ? analysisMethodDefs : undefined,
+    onSaveAnalysisNote: key === 'ask' ? saveAnalysisNote : undefined,
     onAttach: (type, payload) => onAttach(key, type, payload),
     onRemoveAtt: (i) => onRemoveAtt(key, i),
     // 引用追问仅问答区开启（框选 AI 回复 → 备注 → 贴入输入区）
@@ -2652,7 +2675,7 @@ export function App(): React.JSX.Element {
     onContinue: key === 'ask' ? (index) => continueAsk(index, deep) : undefined,
     onUseSuggestion: key === 'ask' ? (value) => patchComposer(key, { text: value }) : undefined,
     busy: key === 'ask' ? conversationBusy(threads[key] || []) : undefined
-  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, agentSlash, askEngine, regenerateAsk, editResendAsk, deleteAskTurn, continueAsk, quickPrompts])
+  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, analysisMethodDefs, agentSlash, askEngine, regenerateAsk, editResendAsk, deleteAskTurn, continueAsk, saveAnalysisNote, quickPrompts])
 
   // ===== LLM 设置 =====
   const setLlmField = (f: 'model' | 'baseUrl' | 'apiKey', v: string): void => setLlm((s) => ({

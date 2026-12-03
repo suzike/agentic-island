@@ -547,6 +547,9 @@ ${index}`)
     { kind: 'item', icon: Ico.send, label: '去问答试跑', onClick: () => p.onSendAsk(fillTemplate(sel.body, lastValues[sel.id] || {})) },
     { kind: 'item', icon: Ico.term, label: '复制并前往终端', onClick: () => p.onOpenTerminal(fillTemplate(sel.body, lastValues[sel.id] || {})) },
     { kind: 'item', icon: Ico.link, label: '复制循环规则引用', hint: '@prompt:<id>，规则下发时自动替换为正文', onClick: () => { void island.clipWriteText(`@prompt:${sel.id}`); recordUse(sel) } },
+    sel.kind === 'analysis'
+      ? { kind: 'item' as const, icon: Ico.brain, label: '取消分析方法', hint: '从问答气泡分析中心移除', onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'snippet' } : x) })) }
+      : { kind: 'item' as const, icon: Ico.brain, label: '标为分析方法', hint: '加入气泡分析中心；分组用标签 analysis-group:risk 等', onClick: () => update((l) => ({ ...l, prompts: l.prompts.map((x) => x.id === sel.id ? { ...x, kind: 'analysis' } : x) })) },
     { kind: 'sep' },
     { kind: 'item', icon: Ico.magic, label: '一键排版（本地）', onClick: () => tidyAndSave(sel) },
     { kind: 'item', icon: Ico.ai, label: aiBusy === 'tidy' ? 'AI 结构化中…' : 'AI 结构化（对比确认）', disabled: !!aiBusy, onClick: () => { if (!aiBusy) void runAiTidy(sel) } },
@@ -669,7 +672,7 @@ ${index}`)
                     {sel.trashed && <Badge color="amber">回收站</Badge>}
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flexWrap: 'wrap' }}>
-                    {sel.kind !== 'snippet' && <span style={heroPill}>{sel.kind === 'method' ? '方法' : sel.kind === 'command' ? '命令' : '自动化'}</span>}
+                    {sel.kind !== 'snippet' && <span style={heroPill}>{sel.kind === 'method' ? '方法' : sel.kind === 'analysis' ? '分析' : sel.kind === 'command' ? '命令' : '自动化'}</span>}
                     {sel.tags.slice(0, 3).map((t) => <span key={t} style={heroPill}>#{t}</span>)}
                     {selVars.length > 0 && <Badge color="purple">{'{{}}'} {selVars.length}</Badge>}
                     <span style={{ ...text.dim(), fontSize: FS.tiny, fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
@@ -1214,7 +1217,7 @@ function PromptRow(props: { p: Prompt; active: boolean; onClick(): void; selectM
       }}>{sub}</span>
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 15, overflow: 'hidden' }}>
         {props.p.kind !== 'snippet' && (
-          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : props.p.kind === 'command' ? '命令' : '自动化'}</span>
+          <span style={{ ...tagPill, flexShrink: 0 }}>{props.p.kind === 'method' ? '方法' : props.p.kind === 'analysis' ? '分析' : props.p.kind === 'command' ? '命令' : '自动化'}</span>
         )}
         {props.p.tags.slice(0, 2).map((t) => <span key={t} style={tagPill}>#{t}</span>)}
         <span style={{ flex: 1 }} />
