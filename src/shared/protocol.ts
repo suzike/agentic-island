@@ -572,6 +572,15 @@ export interface AgentCliEvent {
   detail?: string
   /** result：模型因输出上限被截断（Claude stop_reason=max_tokens） */
   truncated?: boolean
+  /** result：本轮用量（本地 Agent 的 CLI 回传；缺省不显示） */
+  usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number }
+}
+
+/** 云端流式回答事件（OpenAI SSE / Anthropic SSE 归一化）。 */
+export interface LlmStreamEvent {
+  kind: 'delta' | 'reasoning' | 'done' | 'error'
+  text?: string
+  truncated?: boolean
 }
 
 /** 本地 Agent 权限档位：default=走岛内/飞书审批；edits=自动接受编辑；bypass=完全允许 */
@@ -1902,6 +1911,20 @@ export interface IslandBridgeApi {
     /** 命中输出上限时自动续写（问答主路径开启；结构化 JSON 调用方保持关闭） */
     continueOnLength?: boolean
   ) => Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string; truncated?: boolean }>
+  /** 云端流式回答：事件经 onLlmStreamEvent 推送；runId 由渲染层生成，用于精确取消 */
+  llmStream: (
+    cfg: LlmRequestConfig,
+    system: string,
+    user: string | Array<Record<string, unknown>>,
+    deep: boolean,
+    history: { role: 'user' | 'assistant'; content: string }[],
+    runId: string,
+    continueOnLength?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>
+  /** 取消云端流式回答（按 runId） */
+  llmCancel: (runId: string) => void
+  /** 订阅云端流式事件（delta=正文增量，reasoning=思考增量，done/error 收尾） */
+  onLlmStreamEvent: (cb: (p: { runId: string; ev: LlmStreamEvent }) => void) => () => void
   /** 在系统默认浏览器打开链接（仅 http/https） */
   openExternal: (url: string) => void
   llmTest: (cfg: LlmRequestConfig) => Promise<{ ok: boolean; msg: string }>
@@ -1934,9 +1957,9 @@ export interface IslandBridgeApi {
   /** 本地 Agent CLI 可用性探测（claude / codex 是否已装并可调） */
   agentCliCheck: (engine: 'claude' | 'codex') => Promise<{ ok: boolean; version?: string }>
   /** 本地 Agent 流式问答：调本机 claude -p / codex exec（JSONL 流），事件经 onAgentCliEvent 持续推送；cont=续聊（仅 claude） */
-  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode) => Promise<{ ok: boolean; runId?: string; error?: string }>
-  /** 停止当前引擎进行中的请求 */
-  agentCliCancel: (engine: 'claude' | 'codex') => void
+  agentCliStream: (engine: 'claude' | 'codex', prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode, images?: { name?: string; dataUrl: string }[], model?: string) => Promise<{ ok: boolean; runId?: string; error?: string }>
+  /** 停止进行中的本机 Agent：runId 精确停止；缺省停止该引擎当前所有运行 */
+  agentCliCancel: (engine: 'claude' | 'codex', runId?: string) => void
   /** 本地 Agent 可用斜杠命令/技能（扫描 ~/.claude 与项目 .claude）；无该引擎时返回空列表 */
   agentSlashList: (engine: 'claude' | 'codex', cwd?: string) => Promise<{ ok: boolean; items?: AgentSlashItem[]; error?: string }>
   /** 把 `/name args` 展开成真正发给 CLI 的提示词（自定义命令读正文；技能生成 Skill 调用指令） */

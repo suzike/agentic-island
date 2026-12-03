@@ -1,7 +1,7 @@
 // 真实 Q&A 后端代理：把请求转发到用户在设置里配置的 OpenAI 兼容端点（Chat Completions）。
 // 密钥仅存于本机（safeStorage 加密），此处直接使用。替代原型里的本地假回复。
 
-import type { LlmRequestConfig } from '../shared/protocol'
+import type { LlmRequestConfig, LlmStreamEvent } from '../shared/protocol'
 import { netFetch } from './http-client'
 import { buildAnthropicRequestBody, buildChatRequestBody, isAnthropicRequest, isBudgetExhausted, isLengthFinish, joinContinuation, normalizeLlmBaseUrl, normalizeLlmConfig, outputBudgetOf, retryBudget, sanitizeLlmErrorDetail, withOutputBudget } from './llm-request'
 
@@ -41,7 +41,8 @@ export async function complete(
   deep = false,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
   /** 命中输出上限时自动续写（问答主路径开启；结构化 JSON 调用方保持关闭） */
-  continueOnLength = false
+  continueOnLength = false,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string; truncated?: boolean }> {
   cfg = normalizeLlmConfig(cfg)
   if (!cfg.baseUrl || !/^https?:\/\//.test(cfg.baseUrl)) return { ok: false, error: 'Base URL 无效' }
@@ -58,7 +59,8 @@ export async function complete(
         method: 'POST',
         timeoutMs: deep ? 120000 : 60000,
         headers: anthropic ? anthropicHeaders(cfg.apiKey) : { 'content-type': 'application/json', ...bearer(cfg.apiKey) },
-        body: JSON.stringify(requestBody)
+        body: JSON.stringify(requestBody),
+        signal
       })
       if (!res.ok) {
         const body = await res.text().catch(() => '')
@@ -130,8 +132,189 @@ export async function complete(
     }
     return { ok: true, text: outcome.text, reasoning: outcome.reasoning, truncated: isLengthFinish(outcome.finishReason) }
   } catch (e) {
+    if (signal?.aborted) return { ok: false, error: '已停止' }
     return { ok: false, error: sanitizeLlmErrorDetail(String(e), cfg.apiKey) }
   }
+}
+
+/** 读取 SSE 流：OpenAI Chat Completions 与 Anthropic Messages 两种事件格式归一化。 */
+interface StreamOutcome {
+  ok: boolean
+  text: string
+  reasoning: string
+  finishReason?: string
+  error?: string
+  aborted?: boolean
+  anyDelta?: boolean
+  httpError?: boolean
+}
+
+async function streamOnce(
+  cfg: LlmRequestConfig,
+  system: string,
+  user: string | Array<Record<string, unknown>>,
+  deep: boolean,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  onEvent: (ev: LlmStreamEvent) => void,
+  signal?: AbortSignal
+): Promise<StreamOutcome> {
+  const anthropic = isAnthropicRequest(cfg)
+  const body = anthropic
+    ? buildAnthropicRequestBody(cfg, system, user, deep, history)
+    : buildChatRequestBody(cfg, system, user, deep, history)
+  body.stream = true
+  let res: Response
+  try {
+    res = await netFetch(anthropic ? cfg.baseUrl + '/messages' : chatUrl(cfg.baseUrl), {
+      method: 'POST',
+      timeoutMs: deep ? 180000 : 90000,
+      headers: anthropic ? anthropicHeaders(cfg.apiKey) : { 'content-type': 'application/json', ...bearer(cfg.apiKey) },
+      body: JSON.stringify(body),
+      signal
+    })
+  } catch (e) {
+    return { ok: false, text: '', reasoning: '', error: signal?.aborted ? '已停止' : sanitizeLlmErrorDetail(String(e), cfg.apiKey), aborted: signal?.aborted }
+  }
+  if (!res.ok) {
+    const raw = await res.text().catch(() => '')
+    return { ok: false, text: '', reasoning: '', error: requestError(res.status, raw, cfg.model, cfg.baseUrl, cfg.apiKey), httpError: true }
+  }
+  const reader = res.body?.getReader?.()
+  if (!reader) return { ok: false, text: '', reasoning: '', error: '端点没有返回可读的流式响应' }
+  // 有些运行时 abort fetch 不会立刻让 reader.read() 结束：显式 cancel，保证停止按钮即时生效
+  const onAbort = (): void => { void reader.cancel().catch(() => {}) }
+  if (signal) {
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  const decoder = new TextDecoder()
+  let buf = ''
+  let text = ''
+  let reasoning = ''
+  let finish = ''
+  let anyDelta = false
+  let eventName = ''
+  const feed = (line: string): void => {
+    if (!line) return
+    if (line.startsWith('event:')) { eventName = line.slice(6).trim(); return }
+    if (!line.startsWith('data:')) return
+    const data = line.slice(5).trim()
+    if (!data || data === '[DONE]') return
+    let j: Record<string, unknown>
+    try { j = JSON.parse(data) as Record<string, unknown> } catch { return }
+    if (anthropic) {
+      const type = String(j.type || eventName)
+      if (type === 'content_block_delta') {
+        const delta = (j.delta || {}) as Record<string, unknown>
+        if (delta.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+          text += delta.text; anyDelta = true; onEvent({ kind: 'delta', text: delta.text })
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+          reasoning += delta.thinking; anyDelta = true; onEvent({ kind: 'reasoning', text: delta.thinking })
+        }
+      } else if (type === 'message_delta') {
+        const delta = (j.delta || {}) as Record<string, unknown>
+        if (typeof delta.stop_reason === 'string') finish = delta.stop_reason === 'max_tokens' ? 'length' : delta.stop_reason
+      }
+      return
+    }
+    const choice = ((j.choices as Array<Record<string, unknown>> | undefined) || [])[0]
+    const delta = (choice?.delta || {}) as Record<string, unknown>
+    if (typeof delta.content === 'string' && delta.content) { text += delta.content; anyDelta = true; onEvent({ kind: 'delta', text: delta.content }) }
+    const think = delta.reasoning_content ?? delta.reasoning
+    if (typeof think === 'string' && think) { reasoning += think; anyDelta = true; onEvent({ kind: 'reasoning', text: think }) }
+    if (typeof choice?.finish_reason === 'string') finish = choice.finish_reason
+  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        feed(buf.slice(0, idx).replace(/\r$/, ''))
+        buf = buf.slice(idx + 1)
+        idx = buf.indexOf('\n')
+      }
+    }
+    feed(buf.replace(/\r$/, ''))
+  } catch (e) {
+    if (signal?.aborted) return { ok: false, text, reasoning, error: '已停止', aborted: true, anyDelta }
+    return { ok: false, text, reasoning, error: sanitizeLlmErrorDetail(String(e), cfg.apiKey), anyDelta }
+  }
+  if (signal) signal.removeEventListener('abort', onAbort)
+  if (signal?.aborted) return { ok: false, text, reasoning, error: '已停止', aborted: true, anyDelta }
+  // 非流式端点：没有 data 事件但整段是 JSON —— 按普通响应解析
+  if (!anyDelta && !text && !reasoning && buf.trim().startsWith('{')) {
+    try {
+      const j = JSON.parse(buf.trim()) as Record<string, unknown>
+      if (anthropic) {
+        const content = (j.content as Array<Record<string, unknown>> | undefined) || []
+        text = content.filter((c) => c.type === 'text' && typeof c.text === 'string').map((c) => String(c.text)).join('\n\n')
+        reasoning = content.filter((c) => c.type === 'thinking' && typeof c.thinking === 'string').map((c) => String(c.thinking)).join('\n\n')
+        if (typeof j.stop_reason === 'string') finish = j.stop_reason === 'max_tokens' ? 'length' : j.stop_reason
+      } else {
+        const choice = ((j.choices as Array<Record<string, unknown>> | undefined) || [])[0]
+        const msg = (choice?.message || {}) as Record<string, unknown>
+        if (typeof msg.content === 'string') text = msg.content
+        const think = msg.reasoning_content ?? msg.reasoning
+        if (typeof think === 'string') reasoning = think
+        if (typeof choice?.finish_reason === 'string') finish = choice.finish_reason
+      }
+      if (text || reasoning) {
+        if (reasoning) onEvent({ kind: 'reasoning', text: reasoning })
+        if (text) onEvent({ kind: 'delta', text: text })
+        anyDelta = true
+      }
+    } catch { /* 保持原错误 */ }
+  }
+  if (!text.trim() && !reasoning.trim()) {
+    return { ok: false, text, reasoning, error: isLengthFinish(finish) ? '模型只输出了思考过程、未给出正文（输出预算被推理占满）' : '端点没有返回可用内容', anyDelta }
+  }
+  return { ok: true, text, reasoning, finishReason: finish, anyDelta }
+}
+
+/** 云端流式回答：首轮流式；命中上限时自动续写 1–2 轮；端点不支持流式时退回非流式。 */
+export async function stream(
+  cfg: LlmRequestConfig,
+  system: string,
+  user: string | Array<Record<string, unknown>>,
+  deep: boolean,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  onEvent: (ev: LlmStreamEvent) => void,
+  signal?: AbortSignal,
+  continueOnLength = false
+): Promise<{ ok: boolean; text?: string; reasoning?: string; error?: string; truncated?: boolean; aborted?: boolean }> {
+  cfg = normalizeLlmConfig(cfg)
+  if (!cfg.baseUrl || !/^https?:\/\//.test(cfg.baseUrl)) return { ok: false, error: 'Base URL 无效' }
+  if (!cfg.model) return { ok: false, error: '未选择型号' }
+  const out = await streamOnce(cfg, system, user, deep, history, onEvent, signal)
+  // 端点不支持 SSE / 直接回了 JSON：退回非流式，保证功能可用
+  if (!out.ok && !out.aborted && !out.anyDelta && !out.httpError) {
+    const fallback = await complete(cfg, system, user, deep, history, continueOnLength, signal)
+    if (fallback.ok) {
+      if (fallback.reasoning) onEvent({ kind: 'reasoning', text: fallback.reasoning })
+      if (fallback.text) onEvent({ kind: 'delta', text: fallback.text })
+      return { ok: true, text: fallback.text, reasoning: fallback.reasoning, truncated: fallback.truncated }
+    }
+    return { ok: false, error: fallback.error || out.error }
+  }
+  if (!out.ok) return { ok: false, text: out.text, reasoning: out.reasoning, error: out.error, aborted: out.aborted }
+  let text = out.text
+  let reasoning = out.reasoning
+  let finish = out.finishReason
+  if (continueOnLength && typeof user === 'string' && isLengthFinish(finish)) {
+    for (let round = 0; round < 2 && isLengthFinish(finish); round += 1) {
+      if (signal?.aborted) return { ok: false, text, reasoning, error: '已停止', aborted: true }
+      const instruction = '请从截断处继续输出剩余内容：不要重复已经输出的部分，不要重新开头，直接接着写。'
+      const contHistory = [...history, { role: 'user' as const, content: user }, { role: 'assistant' as const, content: text }]
+      const next = await streamOnce(cfg, system, instruction, deep, contHistory, onEvent, signal)
+      if (!next.ok) break
+      text = joinContinuation(text, next.text)
+      reasoning = joinContinuation(reasoning, next.reasoning)
+      finish = next.finishReason
+    }
+  }
+  return { ok: true, text, reasoning: reasoning || undefined, truncated: isLengthFinish(finish) }
 }
 
 /** 读取当前端点与账号实际可用的模型目录（OpenAI 兼容 GET /models）。 */

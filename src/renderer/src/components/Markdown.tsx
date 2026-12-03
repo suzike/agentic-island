@@ -4,10 +4,35 @@
 
 import { createContext, memo, useContext, useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { Check, Code2, Copy } from 'lucide-react'
+import hljs from 'highlight.js/lib/core'
+import katex from 'katex'
+import 'katex/dist/katex.min.css'
+import javascript from 'highlight.js/lib/languages/javascript'
+import typescript from 'highlight.js/lib/languages/typescript'
+import json from 'highlight.js/lib/languages/json'
+import python from 'highlight.js/lib/languages/python'
+import bash from 'highlight.js/lib/languages/bash'
+import markdown from 'highlight.js/lib/languages/markdown'
+import xml from 'highlight.js/lib/languages/xml'
+import css from 'highlight.js/lib/languages/css'
+import yaml from 'highlight.js/lib/languages/yaml'
+import sql from 'highlight.js/lib/languages/sql'
+import cpp from 'highlight.js/lib/languages/cpp'
+import matlab from 'highlight.js/lib/languages/matlab'
+import powershell from 'highlight.js/lib/languages/powershell'
 import { island } from '../bridge'
 import { safeUrl } from '../logic/mdHtml'
 import { accent, accentText, fill, hairline, ink, R, semBg, surface, text as typeStyle } from '../ui/tokens'
 import './AskProse.css'
+
+for (const [name, lang] of Object.entries({ javascript, typescript, json, python, bash, markdown, xml, css, yaml, sql, cpp, matlab, powershell })) {
+  hljs.registerLanguage(name, lang)
+}
+const HL_ALIAS: Record<string, string> = {
+  js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript', py: 'python',
+  sh: 'bash', shell: 'bash', zsh: 'bash', md: 'markdown', html: 'xml', htm: 'xml',
+  yml: 'yaml', ps1: 'powershell', 'c++': 'cpp', h: 'cpp', m: 'matlab'
+}
 
 // 双向链接跳转回调（便签用）：Markdown 提供，Inline 消费；不提供时 [[..]] 按普通文字渲染
 const WikiCtx = createContext<((title: string) => void) | null>(null)
@@ -38,10 +63,18 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
   const onWiki = useContext(WikiCtx)
   const lt = useContext(LightCtx)
   const answer = useContext(AnswerCtx)
-  const parts = text.split(/(`[^`\n]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+)/g).filter(Boolean)
+  const parts = text.split(/(`[^`\n]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+|\$[^$\n]+\$)/g).filter(Boolean)
   return (
     <>
       {parts.map((p, i) => {
+        if (p.startsWith('$') && p.endsWith('$') && p.length > 2) {
+          const expr = p.slice(1, -1)
+          // 货币 "$5 and $10" 不进 KaTeX：只把含公式符号/命令的片段当数学
+          if (!/[\\^_{}=<>]|\b(?:frac|sqrt|sum|int|lim|alpha|beta|gamma|theta|lambda|mu|sigma|omega|pi)\b/.test(expr)) return <span key={i}>{p}</span>
+          try {
+            return <span key={i} dangerouslySetInnerHTML={{ __html: katex.renderToString(expr, { displayMode: false, throwOnError: false, maxExpand: 1000 }) }} />
+          } catch { return <span key={i}>{p}</span> }
+        }
         if (p.startsWith('~~') && p.endsWith('~~'))
           return <s key={i} style={{ opacity: 0.65 }}>{p.slice(2, -2)}</s>
         if (p.startsWith('*') && p.endsWith('*') && !p.startsWith('**'))
@@ -94,10 +127,18 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
     style={answer ? undefined : { position: 'absolute', top: 5, right: 6, display: 'grid', placeItems: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: lt ? 'rgba(0,0,0,.06)' : fill(3), color: lt ? '#2f3b47' : ink(2), cursor: 'pointer' }}>
     <Icon size={12} aria-hidden />{answer && <span aria-live="polite">{status || '复制'}</span>}
   </button>
+  const lang = (language || '').trim().split(/\s/)[0].toLowerCase()
+  const hlLang = HL_ALIAS[lang] || lang
+  let highlighted: string | null = null
+  if (answer && hlLang && hljs.getLanguage(hlLang)) {
+    try { highlighted = hljs.highlight(code, { language: hlLang, ignoreIllegals: true }).value } catch { highlighted = null }
+  }
   return (
     <div className={answer ? 'ask-code' : 'code-block'} style={answer ? undefined : { position: 'relative', margin: '4px 0' }}>
-      {answer && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{language || '代码'}</span>{button}</div>}
-      <pre className="ai-scroll" tabIndex={answer ? 0 : undefined} aria-label={answer ? '代码内容' : undefined} style={answer ? undefined : { ...typeStyle.mono(11.5), margin: 0, lineHeight: 1.6, color: lt ? '#2f3b47' : ink(2), background: lt ? 'rgba(0,0,0,.05)' : surface.inset().background, padding: '8px 30px 8px 10px', borderRadius: R.sm, overflowX: 'auto' }}><code>{code}</code></pre>
+      {answer && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{lang || '代码'}</span>{button}</div>}
+      <pre className="ai-scroll" tabIndex={answer ? 0 : undefined} aria-label={answer ? '代码内容' : undefined} style={answer ? undefined : { ...typeStyle.mono(11.5), margin: 0, lineHeight: 1.6, color: lt ? '#2f3b47' : ink(2), background: lt ? 'rgba(0,0,0,.05)' : surface.inset().background, padding: '8px 30px 8px 10px', borderRadius: R.sm, overflowX: 'auto' }}>
+        {highlighted ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} /> : <code>{code}</code>}
+      </pre>
       {!answer && button}
     </div>
   )
@@ -244,9 +285,26 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
     // 空行
     if (!line.trim()) { i++; continue }
 
+    // 块公式：$$...$$（可跨行）
+    if (line.trim().startsWith('$$')) {
+      const start = line.trim().slice(2)
+      let expr = start.includes('$$') ? start.split('$$')[0] : start
+      i++
+      if (!start.includes('$$')) {
+        while (i < lines.length && !lines[i].includes('$$')) { expr += '\n' + lines[i]; i++ }
+        if (i < lines.length) { expr += '\n' + lines[i].split('$$')[0]; i++ }
+      }
+      try {
+        out.push(<div key={key++} className="ask-math-block" dangerouslySetInnerHTML={{ __html: katex.renderToString(expr.trim(), { displayMode: true, throwOnError: false, maxExpand: 1000 }) }} />)
+      } catch {
+        out.push(<p key={key++}>{line}</p>)
+      }
+      continue
+    }
+
     // 首行必须消费：单独的 | A | 或残缺 ![ 并非表格/图片，仍是普通段落。
     const buf = [lines[i++].trim()]
-    while (i < lines.length && lines[i].trim() && !/^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$)/.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !/^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$|\s*\$\$)/.test(lines[i])) {
       buf.push(lines[i++].trim())
     }
     out.push(<p key={key++} style={answer ? undefined : { lineHeight: lh, margin: reader ? '9px 0' : '2px 0', fontSize: bodyFz, color: cPara }}>

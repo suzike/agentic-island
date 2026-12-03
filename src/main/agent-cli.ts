@@ -12,12 +12,16 @@
 
 import { spawn, type ChildProcess } from 'child_process'
 import { promises as fs } from 'fs'
-import { homedir } from 'os'
+import { homedir, tmpdir } from 'os'
+import { join } from 'path'
 import type { AgentCliEvent, AgentPermissionMode } from '../shared/protocol'
 
 export type AgentEngine = 'claude' | 'codex'
 
-const running: Partial<Record<AgentEngine, ChildProcess>> = {}
+/** 同引擎可以并行多个会话（不同分支/历史会话），因此按 runId 管理，而不是按引擎单槽。 */
+interface RunningRun { engine: AgentEngine; child: ChildProcess }
+const running = new Map<string, RunningRun>()
+let runSeq = 0
 const stopReasons = new Map<number, string>()
 const TIMEOUT_MS = 15 * 60_000 // 带工具的 Agent 回合可能很长，给足 15 分钟
 
@@ -44,11 +48,14 @@ export function agentCliCheck(engine: AgentEngine): Promise<{ ok: boolean; versi
   })
 }
 
-/** 主动停止当前引擎的进行中请求（渲染层"⏹ 停止"按钮） */
-export function agentCliCancel(engine: AgentEngine): void {
-  const process = running[engine]
-  if (process?.pid != null) stopReasons.set(process.pid, '已由用户停止')
-  killTree(process)
+/** 主动停止进行中的请求：有 runId 精确停；没有则停该引擎当前所有运行。 */
+export function agentCliCancel(engine: AgentEngine, runId?: string): void {
+  for (const [id, run] of [...running]) {
+    if (runId ? id !== runId : run.engine !== engine) continue
+    if (run.child.pid != null) stopReasons.set(run.child.pid, '已由用户停止')
+    killTree(run.child)
+    running.delete(id)
+  }
 }
 
 // 工具名 → 展示标签：MCP 工具/技能特殊标注，满足"工具、技能及 MCP 操作步骤"可视化
@@ -78,15 +85,29 @@ const CODEX_LABEL: Record<string, string> = {
   web_search: '🌐 搜索', todo_list: '📋 计划', patch_apply: '✏️ 补丁'
 }
 
+/** CLI result 里的用量：Claude 有 total_cost_usd；Codex 通常只有 tokens。 */
+export function usageOf(j: Record<string, unknown>): AgentCliEvent['usage'] | undefined {
+  const u = (j.usage && typeof j.usage === 'object' ? j.usage : {}) as Record<string, unknown>
+  const input = Number(u.input_tokens ?? u.inputTokens)
+  const output = Number(u.output_tokens ?? u.outputTokens)
+  const cost = Number(j.total_cost_usd ?? j.cost_usd ?? NaN)
+  const usage: NonNullable<AgentCliEvent['usage']> = {}
+  if (Number.isFinite(input) && input > 0) usage.inputTokens = input
+  if (Number.isFinite(output) && output > 0) usage.outputTokens = output
+  if (Number.isFinite(cost) && cost > 0) usage.costUsd = cost
+  return usage.inputTokens || usage.outputTokens || usage.costUsd ? usage : undefined
+}
+
 /** 组装无头 CLI 命令行（纯函数，供离线测试核对权限档位映射）。 */
-export function agentCliCommandLine(engine: AgentEngine, cont: boolean, permission: AgentPermissionMode = 'default'): string {
+export function agentCliCommandLine(engine: AgentEngine, cont: boolean, permission: AgentPermissionMode = 'default', model = ''): string {
+  const modelFlag = model ? (engine === 'claude' ? ` --model ${model}` : ` -m ${model}`) : ''
   if (engine === 'claude') {
     const perm = permission === 'edits' ? ' --permission-mode acceptEdits' : permission === 'bypass' ? ' --permission-mode bypassPermissions' : ''
-    return `claude -p --output-format stream-json --verbose --include-partial-messages${cont ? ' -c' : ''}${perm}`
+    return `claude -p --output-format stream-json --verbose --include-partial-messages${cont ? ' -c' : ''}${perm}${modelFlag}`
   }
   // codex-cli 0.173：没有 --full-auto；自动审批对应 --approve-for-me（workspace-write 沙箱）
   const perm = permission === 'edits' ? ' --approve-for-me' : permission === 'bypass' ? ' --dangerously-bypass-approvals-and-sandbox' : ''
-  return `codex exec --json --skip-git-repo-check${perm} -`
+  return `codex exec --json --skip-git-repo-check${perm}${modelFlag} -`
 }
 
 /**
@@ -99,7 +120,10 @@ export async function agentCliStream(
   cwd: string | undefined,
   cont: boolean,
   send: (ev: AgentCliEvent) => void,
-  permission: AgentPermissionMode = 'default'
+  permission: AgentPermissionMode = 'default',
+  runId?: string,
+  images?: { name?: string; dataUrl: string }[],
+  model?: string
 ): Promise<{ ok: boolean; error?: string }> {
   const q = (prompt || '').trim()
   if (!q) return { ok: false, error: '空提问' }
@@ -108,16 +132,31 @@ export async function agentCliStream(
     try { if ((await fs.stat(cwd.trim())).isDirectory()) dir = cwd.trim(); else return { ok: false, error: `工作目录不是文件夹：${cwd}` } }
     catch { return { ok: false, error: `工作目录不存在：${cwd}` } }
   }
-  // 同引擎并发保护：新提问杀掉上一个仍在跑的
-  const previous = running[engine]
-  if (previous?.pid != null) stopReasons.set(previous.pid, '已被新的同引擎请求停止')
-  killTree(previous)
+  // 图片附件：落到临时目录，把路径写进提示词——Claude 可用 Read 读图；写失败时退回纯文本。
+  let promptText = q
+  if (images?.length) {
+    try {
+      const attachDir = join(tmpdir(), 'agentic-island-attach', `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`)
+      await fs.mkdir(attachDir, { recursive: true })
+      const paths: string[] = []
+      for (let i = 0; i < images.length; i += 1) {
+        const m = /^data:image\/([a-z0-9.+-]+);base64,(.+)$/i.exec(images[i].dataUrl || '')
+        if (!m) continue
+        const ext = m[1].toLowerCase().replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'png'
+        const file = join(attachDir, `image-${i + 1}.${ext}`)
+        await fs.writeFile(file, Buffer.from(m[2], 'base64'))
+        paths.push(file)
+      }
+      if (paths.length) promptText = `${q}\n\n【用户附带的图片已保存到以下本地文件；请先用 Read 工具查看图片内容再回答】\n${paths.map((p) => `- ${p}`).join('\n')}`
+    } catch { /* 落盘失败不阻断问答 */ }
+  }
+  const key = runId || `${engine}-${Date.now()}-${++runSeq}`
 
-  const cmdline = agentCliCommandLine(engine, cont, permission)
+  const cmdline = agentCliCommandLine(engine, cont, permission, model)
 
   // AGENTIC_ISLAND_MANAGED=1：hook 转发器只接管岛内发起的会话；外部终端/桌面端直接放行
   const p = spawn('cmd.exe', ['/d', '/s', '/c', cmdline], { cwd: dir, windowsHide: true, env: { ...process.env, AGENTIC_ISLAND_MANAGED: '1' } })
-  running[engine] = p
+  running.set(key, { engine, child: p })
 
   let ended = false
   let sawResult = false
@@ -129,7 +168,7 @@ export async function agentCliStream(
     const stopReason = p.pid == null ? undefined : stopReasons.get(p.pid)
     if (p.pid != null) stopReasons.delete(p.pid)
     ended = true
-    if (running[engine]?.pid === p.pid) delete running[engine]
+    if (running.get(key)?.child === p) running.delete(key)
     send(stopReason ? { kind: 'error', text: stopReason } : ev)
   }
   const timer = setTimeout(() => { killTree(p); finish({ kind: 'error', text: '执行超时（15 分钟），已终止。' }) }, TIMEOUT_MS)
@@ -165,7 +204,7 @@ export async function agentCliStream(
       const jj = j as { subtype?: string; result?: string; errors?: unknown; stop_reason?: string }
       // 无头模式同样可能被模型输出上限截断：把 stop_reason 透出去，让气泡明确提示"可能不完整"
       const truncated = /max_tokens|length/i.test(String(jj.stop_reason || ''))
-      if (jj.subtype === 'success' || typeof jj.result === 'string') finish({ kind: 'result', text: (jj.result ?? accText) || '（无输出）', truncated })
+      if (jj.subtype === 'success' || typeof jj.result === 'string') finish({ kind: 'result', text: (jj.result ?? accText) || '（无输出）', truncated, usage: usageOf(j) })
       else finish({ kind: 'error', text: `执行未成功（${jj.subtype || '未知'}）` })
     }
   }
@@ -190,7 +229,7 @@ export async function agentCliStream(
       }
       return
     }
-    if (type === 'turn.completed') { sawResult = true; clearTimeout(timer); finish({ kind: 'result', text: accText || '（无输出）' }); return }
+    if (type === 'turn.completed') { sawResult = true; clearTimeout(timer); finish({ kind: 'result', text: accText || '（无输出）', usage: usageOf(j) }); return }
     if (type === 'turn.failed' || type === 'error') {
       sawResult = true
       clearTimeout(timer)
@@ -222,6 +261,6 @@ export async function agentCliStream(
     if (!sawResult && accText) finish({ kind: 'result', text: accText })
     else if (!sawResult) finish({ kind: 'error', text: errBuf.trim().slice(-500) || `${engine} 退出码 ${code}（未装或未登录？终端里先跑一次 ${engine}）` })
   })
-  try { p.stdin?.write(q, 'utf8'); p.stdin?.end() } catch { /* */ }
+  try { p.stdin?.write(promptText, 'utf8'); p.stdin?.end() } catch { /* */ }
   return { ok: true }
 }

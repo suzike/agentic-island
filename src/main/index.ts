@@ -18,7 +18,7 @@ import {
   installCodexNotify,
   uninstallCodexNotify
 } from './hook-installer'
-import { complete as llmComplete, test as llmTest, embed as llmEmbed, listModels as llmListModels } from './llm-proxy'
+import { complete as llmComplete, stream as llmStream, test as llmTest, embed as llmEmbed, listModels as llmListModels } from './llm-proxy'
 import { agentCliStream, agentCliCancel, agentCliCheck, type AgentEngine } from './agent-cli'
 import { listAgentSlash, expandAgentSlash } from './agent-commands'
 import { startFollowup, cancelFollowup, killAllFollowups } from './agent-followup'
@@ -2380,6 +2380,34 @@ function wireIpc(): void {
   ipcMain.handle('llm-complete', (_e, cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep?: boolean, history?: { role: 'user' | 'assistant'; content: string }[], continueOnLength?: boolean) =>
     llmComplete(cfg, system, user, deep, history || [], continueOnLength === true))
 
+  // 云端流式回答：runId 由渲染层生成（取消要用），事件走 llm-stream-event；HTTP 请求在主进程内可 abort。
+  const llmRunCtrls = new Map<string, AbortController>()
+  ipcMain.handle('llm-stream', async (_e, cfg: LlmRequestConfig, system: string, user: string | Array<Record<string, unknown>>, deep: boolean, history: { role: 'user' | 'assistant'; content: string }[], runId: string, continueOnLength?: boolean) => {
+    const id = String(runId || '').slice(0, 80)
+    if (!id) return { ok: false, error: '缺少 runId' }
+    if (llmRunCtrls.has(id)) return { ok: false, error: '重复的 runId' }
+    const ctrl = new AbortController()
+    llmRunCtrls.set(id, ctrl)
+    void (async () => {
+      try {
+        const r = await llmStream(cfg, system, user, !!deep, history || [], (ev) => safeSend('llm-stream-event', { runId: id, ev }), ctrl.signal, continueOnLength === true)
+        if (ctrl.signal.aborted) safeSend('llm-stream-event', { runId: id, ev: { kind: 'error', text: '已停止' } })
+        else if (!r.ok) safeSend('llm-stream-event', { runId: id, ev: { kind: 'error', text: r.error || '请求失败' } })
+        else safeSend('llm-stream-event', { runId: id, ev: { kind: 'done', truncated: r.truncated } })
+      } catch (e) {
+        safeSend('llm-stream-event', { runId: id, ev: { kind: 'error', text: String((e as Error)?.message || e) } })
+      } finally {
+        llmRunCtrls.delete(id)
+      }
+    })()
+    return { ok: true }
+  })
+  ipcMain.on('llm-cancel', (_e, runId: string) => {
+    const id = String(runId || '')
+    const ctrl = llmRunCtrls.get(id)
+    if (ctrl) { ctrl.abort(); llmRunCtrls.delete(id) }
+  })
+
   ipcMain.on('open-external', (_e, url: string) => {
     const external = safeExternalUrl(url)
     if (external) void openExternalTarget(external)
@@ -3075,14 +3103,17 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
   // 本地 Agent CLI（Claude Code / Codex 无头模式，JSONL 流式）：问答的另一种引擎，继承本机全部配置
   ipcMain.handle('agent-cli-check', (_e, engine: AgentEngine) => agentCliCheck(engine))
   let agentRunSeq = 0
-  ipcMain.handle('agent-cli-stream', async (_e, engine: AgentEngine, prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode) => {
+  ipcMain.handle('agent-cli-stream', async (_e, engine: AgentEngine, prompt: string, cwd?: string, cont?: boolean, permission?: AgentPermissionMode, images?: { name?: string; dataUrl: string }[], model?: string) => {
     // IPC 透传值不受类型保护：permission 先过白名单，非法值按默认审批
     const perm: AgentPermissionMode = permission === 'edits' || permission === 'bypass' ? permission : 'default'
     const runId = 'ar' + ++agentRunSeq
-    const r = await agentCliStream(engine, String(prompt), cwd, !!cont, (ev) => safeSend('agent-cli-event', { runId, ev }), perm)
+    const safeImages = Array.isArray(images) ? images.filter((img) => img && typeof img.dataUrl === 'string' && /^data:image\//i.test(img.dataUrl)).slice(0, 4) : []
+    // model 会被拼进 cmd 命令行：只放行常见型号字符，空串=CLI 默认
+    const safeModel = typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/.test(model.trim()) ? model.trim() : ''
+    const r = await agentCliStream(engine, String(prompt), cwd, !!cont, (ev) => safeSend('agent-cli-event', { runId, ev }), perm, runId, safeImages, safeModel)
     return r.ok ? { ok: true, runId } : { ok: false, error: r.error }
   })
-  ipcMain.on('agent-cli-cancel', (_e, engine: AgentEngine) => agentCliCancel(engine))
+  ipcMain.on('agent-cli-cancel', (_e, engine: AgentEngine, runId?: string) => agentCliCancel(engine, typeof runId === 'string' ? runId : undefined))
   ipcMain.handle('agent-slash-list', async (_e, engine: AgentEngine, cwd?: string) => {
     if (engine !== 'claude' && engine !== 'codex') return { ok: false, error: '未知引擎' }
     try { return { ok: true, items: await listAgentSlash(engine, String(cwd || '')) } } catch (e) { return { ok: false, error: String((e as Error)?.message || e) } }

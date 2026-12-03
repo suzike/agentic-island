@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import type { AgentCliEvent, AgentPermissionMode, AgentSlashItem, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
+import type { AgentCliEvent, AgentPermissionMode, AgentSlashItem, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, LlmStreamEvent, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
 import type { VerificationRules } from '../../shared/verification'
 import { loopApprovalSilent } from '../../shared/super-loop-approval'
 import { parseSlashInput } from '../../shared/agent-slash'
@@ -328,6 +328,11 @@ export function App(): React.JSX.Element {
   // 本地 Agent 权限档位：default=走岛内/飞书审批；edits=自动接受编辑；bypass=完全允许
   const [agentPermission, setAgentPermission] = useState<AgentPermissionMode>('default')
   const agentPermissionRef = useRef<AgentPermissionMode>('default'); agentPermissionRef.current = agentPermission
+  /** 本机 Agent 型号（空=CLI 配置默认） */
+  const [agentModel, setAgentModel] = useState('')
+  const agentModelRef = useRef(''); agentModelRef.current = agentModel
+  /** 跟随工作台当前项目：切换项目时自动把本机 Agent 的工作目录带过去 */
+  const [agentFollowProject, setAgentFollowProject] = useState(false)
   // 本地 Agent 可用的斜杠命令/技能（跟随引擎与工作目录）
   const [agentSlash, setAgentSlash] = useState<AgentSlashItem[]>([])
   useEffect(() => {
@@ -515,6 +520,8 @@ export function App(): React.JSX.Element {
         if (s.askEngine === 'llm' || s.askEngine === 'claude' || s.askEngine === 'codex') setAskEngine(s.askEngine)
         if (typeof s.agentCwd === 'string') setAgentCwd(s.agentCwd)
         if (s.agentPermission === 'default' || s.agentPermission === 'edits' || s.agentPermission === 'bypass') setAgentPermission(s.agentPermission)
+        if (s.agentFollowProject === true) setAgentFollowProject(true)
+        if (typeof s.agentModel === 'string') setAgentModel(s.agentModel)
         if (s.srsState && typeof s.srsState === 'object') setSrsState(s.srsState as Record<number, SrsCard>)
         if (Array.isArray(s.radar)) setRadar(s.radar as RadarItem[])
         setEmbedConfig(migrateEmbeddingSettings(s.embeddingConfig, s.embedModel, hydratedLlm))
@@ -574,6 +581,9 @@ export function App(): React.JSX.Element {
 
   const agents: AgentVM[] = useMemo(() => snap.agents.map((a) => ({ ...a })), [snap])
   const activeProject = useMemo(() => workbenchProjects.find((p) => p.id === activeProjectId), [workbenchProjects, activeProjectId])
+  useEffect(() => {
+    if (agentFollowProject && activeProject?.repoPath) setAgentCwd(activeProject.repoPath)
+  }, [agentFollowProject, activeProject?.id, activeProject?.repoPath])
   // 验收规则可配置的项目名：工作台项目 + 留档记录里出现过的仓库
   const knownProjects = useMemo(
     () => [...new Set([...workbenchProjects.map((p) => p.name), ...acceptance.map((r) => r.proj)])].filter(Boolean).sort(),
@@ -1060,6 +1070,8 @@ export function App(): React.JSX.Element {
       askEngine,
       agentCwd,
       agentPermission,
+      agentFollowProject,
+      agentModel,
       srsState,
       radar,
       embedModel,
@@ -1106,7 +1118,7 @@ export function App(): React.JSX.Element {
         providerCatalogVersion: llm.providerCatalogVersion
       }
     })
-  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, agentPermission, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
+  }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, agentPermission, agentFollowProject, agentModel, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
 
   // 字体与缩放应用（--font 变量 + 主进程 zoomFactor）
   useEffect(() => {
@@ -1844,6 +1856,26 @@ export function App(): React.JSX.Element {
   const patchComposer = useCallback((key: string, patch: Partial<Composer>): void => {
     setComposers((c) => ({ ...c, [key]: { ...(c[key] || emptyComposer()), ...patch } }))
   }, [])
+  // 问答草稿恢复：只在本机 localStorage 存主输入框文本，发送后自动清空（不碰附件/引用）。
+  const draftRestored = useRef(false)
+  useEffect(() => {
+    if (draftRestored.current) return
+    draftRestored.current = true
+    try {
+      const saved = localStorage.getItem('aiisland.ask.draft')
+      if (saved && !(composers['ask']?.text || '')) patchComposer('ask', { text: saved })
+    } catch { /* 隐私模式/存储不可用时忽略 */ }
+  }, [patchComposer]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const text = composers['ask']?.text || ''
+        if (text) localStorage.setItem('aiisland.ask.draft', text)
+        else localStorage.removeItem('aiisland.ask.draft')
+      } catch { /* 存储不可用时忽略 */ }
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [composers['ask']?.text])
   const onAttach = useCallback((key: string, type: 'screenshot' | 'file', payload?: { name?: string; thumb?: string; content?: string; dataUrl?: string }): void => {
     setComposers((c) => {
       const cur = c[key] || emptyComposer()
@@ -1861,6 +1893,10 @@ export function App(): React.JSX.Element {
   // ===== 本地 Agent 流式管线：runId → sink 分发；每次运行以 result/error 收尾 =====
   const agentSinks = useRef(new Map<string, (ev: AgentCliEvent) => void>())
   useEffect(() => island.onAgentCliEvent(({ runId, ev }) => agentSinks.current.get(runId)?.(ev)), [])
+  // ===== 云端流式管线：runId → sink；done/error 收尾 =====
+  const llmSinks = useRef(new Map<string, (ev: LlmStreamEvent) => void>())
+  const llmRunSeq = useRef(0)
+  useEffect(() => island.onLlmStreamEvent(({ runId, ev }) => llmSinks.current.get(runId)?.(ev)), [])
   /** `/name args` → 真正发给 CLI 的提示词（claude -p 不执行斜杠命令，必须由岛展开）。 */
   const expandSlashText = useCallback(async (eng: 'claude' | 'codex', raw: string, fallback: string): Promise<string> => {
     const slash = parseSlashInput(raw)
@@ -1878,17 +1914,17 @@ export function App(): React.JSX.Element {
    * 启动一次本地 Agent 流式问答：patch 把"活"消息写进目标位置（主线程/追问子线程），done 以最终 blocks 收尾。
    * 事件节流 80ms 刷一次 UI（token 级事件频率高，逐条 setState 会拖垮渲染）。
    */
-  const runAgentStream = useCallback(async (eng: 'claude' | 'codex', prompt: string, cont: boolean, imagesIgnored: boolean, patch: (m: ChatMessage) => void, done: (blocks: Block[]) => void): Promise<void> => {
+  const runAgentStream = useCallback(async (eng: 'claude' | 'codex', prompt: string, cont: boolean, images: { name?: string; dataUrl: string }[], patch: (m: ChatMessage) => void, done: (blocks: Block[], usage?: ChatMessage['usage']) => void, permissionOverride?: AgentPermissionMode): Promise<void> => {
     let r: Awaited<ReturnType<typeof island.agentCliStream>>
     try {
-      r = await island.agentCliStream(eng, prompt, agentCwdRef.current, cont, agentPermissionRef.current)
+      r = await island.agentCliStream(eng, prompt, agentCwdRef.current, cont, permissionOverride || agentPermissionRef.current, images, agentModelRef.current)
     } catch (error) {
       done([{ t: 'note', text: `本地 ${eng === 'claude' ? 'Claude Code' : 'Codex'} 启动失败：${String(error)}` }])
       return
     }
     if (!r.ok || !r.runId) { done([{ t: 'note', text: `本地 ${eng === 'claude' ? 'Claude Code' : 'Codex'} 启动失败：${r.error || '未知错误'}` }]); return }
     const runId = r.runId
-    const live: AgentLive = { engine: eng, think: '', steps: [], text: '' }
+    const live: AgentLive = { engine: eng, runId, think: '', steps: [], text: '' }
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     const flush = (): void => { flushTimer = undefined; patch({ role: 'agent', live: { ...live, steps: live.steps.map((s) => ({ ...s })) } }) }
     const schedule = (): void => { if (!flushTimer) flushTimer = setTimeout(flush, 80) }
@@ -1907,10 +1943,13 @@ export function App(): React.JSX.Element {
         if (live.think.trim()) blocks.push({ t: 'think', text: live.think.trim() })
         if (live.steps.length) blocks.push({ t: 'steps', steps: live.steps.map((s) => ({ label: s.label, detail: s.detail })) })
         if (ev.kind === 'result') blocks.push(...looseBlocks(ev.text))
-        else blocks.push({ t: 'note', text: `本地 Agent：${ev.text || '执行失败'}` })
+        else {
+          // 停止/异常也保留已经生成的正文：用户不该因为点停止就丢掉半篇回答
+          if (live.text.trim()) blocks.push(...looseBlocks(live.text))
+          blocks.push({ t: 'note', text: `本地 Agent：${ev.text || '执行失败'}` })
+        }
         if (ev.truncated) blocks.push({ t: 'note', text: '⚠ 本地 Agent 达到模型输出上限，回答可能不完整；可继续追问补齐。' })
-        if (imagesIgnored) blocks.push({ t: 'note', text: '⚠ 本地 Agent 模式暂不支持图片附件，本轮图片已忽略。' })
-        done(blocks)
+        done(blocks, ev.kind === 'result' ? ev.usage : undefined)
         return
       }
       schedule()
@@ -1941,6 +1980,51 @@ export function App(): React.JSX.Element {
       const { msgs, ...meta } = session
       return { ...patch(meta), msgs }
     }))
+  }, [])
+
+  /** 云端流式回答：思考/正文增量进活气泡；结束收尾为 blocks；可随时停止（runId 精确取消）。 */
+  const runCloudStream = useCallback(async (
+    cfg: LlmRequestConfig,
+    system: string,
+    user: string | Array<Record<string, unknown>>,
+    deep: boolean,
+    history: { role: 'user' | 'assistant'; content: string }[],
+    patch: (m: ChatMessage) => void,
+    done: (blocks: Block[]) => void
+  ): Promise<void> => {
+    const runId = `ls${++llmRunSeq.current}`
+    const live: AgentLive = { engine: 'llm', runId, think: '', steps: [], text: '', status: cfg.model }
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    const flush = (): void => { flushTimer = undefined; patch({ role: 'agent', live: { ...live, steps: [] } }) }
+    const schedule = (): void => { if (!flushTimer) flushTimer = setTimeout(flush, 80) }
+    flush()
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = (ev: LlmStreamEvent): void => {
+        if (settled) return
+        settled = true
+        llmSinks.current.delete(runId)
+        clearTimeout(guard)
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
+        const blocks: Block[] = []
+        if (live.think.trim()) blocks.push({ t: 'think', text: live.think.trim() })
+        if (live.text.trim()) blocks.push(...(parseBlocks(live.text, { allowFence: true }) || looseBlocks(live.text)))
+        if (ev.kind === 'error') blocks.push({ t: 'note', text: ev.text === '已停止' ? '已停止生成' : `请求失败：${ev.text || '未知错误'}` })
+        else if (!live.text.trim() && !live.think.trim()) blocks.push({ t: 'note', text: '模型没有返回内容' })
+        if (ev.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
+        done(blocks)
+        resolve()
+      }
+      const guard = setTimeout(() => finish({ kind: 'error', text: '流式连接超时' }), 10 * 60_000)
+      llmSinks.current.set(runId, (ev) => {
+        if (ev.kind === 'reasoning') { live.think += ev.text || ''; schedule(); return }
+        if (ev.kind === 'delta') { live.text += ev.text || ''; schedule(); return }
+        finish(ev)
+      })
+      void island.llmStream(cfg, system, user, deep, history, runId, true).then((r) => {
+        if (!r.ok) finish({ kind: 'error', text: r.error || '启动失败' })
+      }).catch((e) => finish({ kind: 'error', text: String(e) }))
+    })
   }, [])
 
   // 拉取 AI 回复（带多轮上下文）：history 为"本轮提问之前"的对话历史
@@ -1976,7 +2060,8 @@ export function App(): React.JSX.Element {
       void (async () => {
         const expanded = await expandSlashText(eng, text, baseText)
         const prompt = buildAgentContextPrompt(history, expanded + fileText, [instruction, methodInstruction].filter(Boolean).join('\n\n'))
-        void runAgentStream(eng, prompt, false, images.length > 0, patch, (blocks) => patch({ role: 'agent', blocks }))
+        const imageFiles = images.map((a) => ({ name: a.name, dataUrl: a.dataUrl as string }))
+        void runAgentStream(eng, prompt, false, imageFiles, patch, (blocks, usage) => patch({ role: 'agent', blocks, usage }))
       })()
       return
     }
@@ -1987,18 +2072,9 @@ export function App(): React.JSX.Element {
     const system = systemFor(key, deep)
       + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
       + (methodInstruction ? `\n\n${methodInstruction}` : '')
-    island.llmComplete(cfg, system, userPayload, deep, history, true).then((res) => {
-      if (res.ok) {
-        let blocks = parseBlocks(res.text) || looseBlocks(res.text)
-        // 推理型模型单独返回的思维链，作为 think block 置于最前
-        if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
-        if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
-        finish({ role: 'agent', blocks, modelLabel: requestModelLabel })
-      } else {
-        finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }], modelLabel: requestModelLabel })
-      }
-    }).catch((error) => finish({ role: 'agent', blocks: [{ t: 'note', text: '请求失败：' + String(error) }], modelLabel: requestModelLabel }))
-  }, [answerMethodDefs, expandSlashText, patchAskBranchMessages, runAgentStream])
+    const patchLive = (message: ChatMessage): void => finish(message)
+    void runCloudStream(cfg, system, userPayload, deep, history, patchLive, (blocks) => finish({ role: 'agent', blocks, modelLabel: requestModelLabel }))
+  }, [answerMethodDefs, expandSlashText, patchAskBranchMessages, runAgentStream, runCloudStream])
 
   // 知识库检索式作答（RAG）：向量检索 top-k → 只依据命中片段作答 → 末尾附出处。settle 收敛到调用方的气泡。
   const runKbReply = useCallback(async (query: string, deep: boolean, history: { role: 'user' | 'assistant'; content: string }[], instruction: string, settle: (blocks: ChatMessage['blocks']) => void): Promise<void> => {
@@ -2012,7 +2088,7 @@ export function App(): React.JSX.Element {
     const system = KB_SYSTEM + (instruction.trim() ? `\n\n本会话额外指令（持续生效）：\n${instruction.trim()}` : '')
     const res = await island.llmComplete(cfg, system, kbGroundPrompt(query, sr.hits), deep, history, true)
     if (!res.ok) { settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }]); return }
-    let blocks = parseBlocks(res.text) || looseBlocks(res.text)
+    let blocks = parseBlocks(res.text, { allowFence: true }) || looseBlocks(res.text)
     if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
     if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
     blocks = [...(blocks || []), { t: 'note' as const, text: '📚 依据知识库：' + citeSources(sr.hits) }]
@@ -2053,6 +2129,80 @@ export function App(): React.JSX.Element {
   const removeQuote = useCallback((key: string, id: number): void => {
     setQuotes((all) => ({ ...all, [key]: (all[key] || []).filter((x) => x.id !== id) }))
   }, [])
+
+  /** 把当前项目 / git 变更 / 未完成待办作为引用放进问答输入区（跨模块上下文）。 */
+  const quoteWorkContext = useCallback(async (kind: 'project' | 'git' | 'todos' | 'news'): Promise<string | null> => {
+    let text = ''
+    if (kind === 'project') {
+      if (!activeProject) return '先在顶部选择一个工作台项目'
+      text = `【当前项目】${activeProject.name}${activeProject.repoPath ? `\n仓库路径：${activeProject.repoPath}` : ''}`
+    } else if (kind === 'git') {
+      const cwd = activeProject?.repoPath || agentCwdRef.current
+      if (!cwd) return '先选择项目或填写本机 Agent 工作目录'
+      const r = await island.shortcutShell('git status --short --branch', cwd)
+      if (!r.ok) return r.error || '读取 git 状态失败'
+      text = `【Git 变更 · ${activeProject?.name || cwd}】\n${(r.output || '').trim().slice(0, 4000) || '工作区干净'}`
+    } else if (kind === 'news') {
+      const items = feedItems.slice(0, 8)
+      text = `【资讯清单】\n${items.map((it) => `- ${it.title}${it.sourceName ? `（${it.sourceName}）` : ''}`).join('\n') || '暂无资讯'}`
+    } else {
+      const open = todos.filter((t) => !t.done && t.status !== 'done').slice(0, 12)
+      text = `【未完成待办】\n${open.map((t) => `- ${t.text}${t.due ? `（截止 ${new Date(t.due).toLocaleString('zh-CN')}）` : ''}`).join('\n') || '暂无未完成待办'}`
+    }
+    if (!text) return '没有可用内容'
+    addQuote('ask', { text })
+    return null
+  }, [activeProject, todos, feedItems, addQuote])
+
+  // ===== 轮次级操作：重新回答 / 编辑重发 / 删除这一轮（都不新增常驻 UI） =====
+  const regenerateAsk = useCallback((msgIndex: number, deep: boolean): void => {
+    const list = threadsRef.current['ask'] || []
+    if (msgIndex !== list.length - 1) { showToast('重新回答只支持最后一条回答'); return }
+    if (conversationBusy(list)) { showToast('当前回答尚未完成，请先停止或等待完成'); return }
+    let qIndex = -1
+    for (let i = msgIndex - 1; i >= 0; i -= 1) { if (list[i]?.role === 'user') { qIndex = i; break } }
+    if (qIndex < 0) return
+    const q = list[qIndex]
+    const history = historyFromThread(list.slice(0, qIndex), 12, activeAskBranchRef.current.memory || '')
+    const branchId = activeAskBranchRef.current.id
+    const prompt = buildQuotedPrompt(q.quotes || [], q.text || '')
+    patchAskBranchMessages(branchId, (msgs) => msgs.map((m, i) => i === msgIndex ? { role: 'agent', typing: true, ts: Date.now() } : m))
+    fetchReply('ask', prompt, q.attachments || [], deep, history, branchId, q.answerMethodId)
+  }, [fetchReply, patchAskBranchMessages, showToast])
+
+  const editResendAsk = useCallback((msgIndex: number, text: string, deep: boolean): void => {
+    const list = threadsRef.current['ask'] || []
+    const msg = list[msgIndex]
+    if (!msg || msg.role !== 'user') return
+    if (conversationBusy(list)) { showToast('当前回答尚未完成，请先停止或等待完成'); return }
+    if (!text.trim() && !(msg.attachments?.length)) return
+    const before = list.slice(0, msgIndex)
+    const history = historyFromThread(before, 12, activeAskBranchRef.current.memory || '')
+    const branchId = activeAskBranchRef.current.id
+    const prompt = buildQuotedPrompt(msg.quotes || [], text)
+    patchAskBranchMessages(branchId, () => [...before, { ...msg, text, ts: Date.now() }, { role: 'agent', typing: true }])
+    fetchReply('ask', prompt, msg.attachments || [], deep, history, branchId, msg.answerMethodId)
+  }, [fetchReply, patchAskBranchMessages, showToast])
+
+  const deleteAskTurn = useCallback((msgIndex: number): void => {
+    const list = threadsRef.current['ask'] || []
+    if (conversationBusy(list)) { showToast('当前回答尚未完成，先停止或等待完成'); return }
+    const drop = new Set<number>([msgIndex])
+    if (list[msgIndex]?.role === 'user' && list[msgIndex + 1]?.role === 'agent') drop.add(msgIndex + 1)
+    if (list[msgIndex]?.role === 'agent' && list[msgIndex - 1]?.role === 'user') drop.add(msgIndex - 1)
+    patchAskBranchMessages(activeAskBranchRef.current.id, (msgs) => msgs.filter((_, i) => !drop.has(i)))
+  }, [patchAskBranchMessages, showToast])
+
+  const continueAsk = useCallback((msgIndex: number, deep: boolean): void => {
+    const list = threadsRef.current['ask'] || []
+    const answer = list[msgIndex]
+    if (!answer || answer.role !== 'agent') return
+    if (conversationBusy(list)) { showToast('当前回答尚未完成，请稍候'); return }
+    const history = historyFromThread(list.slice(0, msgIndex + 1), 16, activeAskBranchRef.current.memory || '')
+    const branchId = activeAskBranchRef.current.id
+    patchAskBranchMessages(branchId, (msgs) => [...msgs, { role: 'agent', typing: true, ts: Date.now() }])
+    fetchReply('ask', '请从上一轮回答的截断处继续输出剩余内容，不要重复已经输出的部分，不要重新开头。', [], deep, history, branchId)
+  }, [fetchReply, patchAskBranchMessages, showToast])
 
   // ===== 问答分支树：稳定分支 id + 父子关系 + 分支级长期记忆/指令 =====
   const archiveCurrentAsk = useCallback((): AskSession | null => {
@@ -2185,7 +2335,7 @@ export function App(): React.JSX.Element {
     const cfg = { baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }
     const requestModelLabel = llmModelLabel(L)
     const settle = (blocks: ChatMessage['blocks']): void =>
-      patchFollow((fu) => [...fu.filter((m) => !m.typing), { role: 'agent', blocks, modelLabel: cfg.apiKey && cfg.model ? requestModelLabel : undefined, ts: Date.now() }])
+      patchFollow((fu) => [...fu.filter((m) => !m.typing && !m.live), { role: 'agent', blocks, modelLabel: cfg.apiKey && cfg.model ? requestModelLabel : undefined, ts: Date.now() }])
 
     // 2) 上下文：主线程到该条为止 + 该气泡已有子线程（此刻 ref 尚未含新追问，正合适）
     const base = threadsRef.current[key] || []
@@ -2202,7 +2352,7 @@ export function App(): React.JSX.Element {
       void (async () => {
         const expanded = await expandSlashText(eng, t, t)
         const prompt = buildAgentContextPrompt(history, expanded, instruction)
-        void runAgentStream(eng, prompt, false, false, patchLive, (blocks) => patchLive({ role: 'agent', blocks }))
+        void runAgentStream(eng, prompt, false, [], patchLive, (blocks, usage) => patchLive({ role: 'agent', blocks, usage }))
       })()
       return
     }
@@ -2218,17 +2368,9 @@ export function App(): React.JSX.Element {
     }
     const instruction = key === 'ask' ? activeAskBranchRef.current.instruction?.trim() : ''
     const system = systemFor(key, deep) + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
-    island.llmComplete(cfg, system, t, deep, history, true).then((res) => {
-      if (res.ok) {
-        let blocks = parseBlocks(res.text) || looseBlocks(res.text)
-        if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
-        if (res.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
-        settle(blocks)
-      } else {
-        settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }])
-      }
-    }).catch((error) => settle([{ t: 'note', text: '请求失败：' + String(error) }]))
-  }, [expandSlashText, patchAskBranchMessages, runKbReply, runAgentStream])
+    const patchFollowLive = (m: ChatMessage): void => patchFollow((fu) => [...fu.filter((x) => !x.typing && !x.live), { ...m, ts: Date.now() }])
+    void runCloudStream(cfg, system, t, deep, history, patchFollowLive, (blocks) => settle(blocks))
+  }, [expandSlashText, patchAskBranchMessages, runKbReply, runAgentStream, runCloudStream])
 
   const setAskContextMode = useCallback((msgIndex: number, mode: NonNullable<ChatMessage['contextMode']>): void => {
     setThreads((all) => ({
@@ -2323,7 +2465,7 @@ export function App(): React.JSX.Element {
       const eng = askEngineRef.current as 'claude' | 'codex'
       const label = eng === 'claude' ? 'Claude Code' : 'Codex'
       showToast(`正在用本机 ${label} 执行${analysisMethod.label}…`)
-      await runAgentStream(eng, prompt, false, false, () => {}, (blocks) => {
+      await runAgentStream(eng, prompt, false, [], () => {}, (blocks) => {
         const text = blocks.filter((b) => b.t === 'p' || b.t === 'code' || b.t === 'ul').map((b) => b.text || (b.items || []).join('\n')).join('\n').trim()
         if (!text) { fail(`本机 ${label} 未返回内容`); return }
         if (action === 'suggest') {
@@ -2332,7 +2474,7 @@ export function App(): React.JSX.Element {
           return
         }
         attachAnalysis([{ t: 'p', text }])
-      })
+      }, 'default')
       return
     }
     if (action === 'suggest') {
@@ -2365,7 +2507,7 @@ export function App(): React.JSX.Element {
     const system = '你是回答分析助手。只处理用户指定的目标回答，输出简体中文 Markdown；不要假装这是一次新的用户提问。' + (branchInstruction.trim() ? `\n\n本会话规则：\n${branchInstruction.trim()}` : '')
     const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, prompt, deep, history)
     if (!res.ok || !res.text) { fail(res.error || '模型未返回内容'); return }
-    let blocks = parseBlocks(res.text) || looseBlocks(res.text)
+    let blocks = parseBlocks(res.text, { allowFence: true }) || looseBlocks(res.text)
     if (res.reasoning) blocks = [{ t: 'think' as const, text: res.reasoning }, ...blocks]
     attachAnalysis(blocks)
   }, [patchAskBranchMessages, runKbReply, showToast])
@@ -2474,6 +2616,7 @@ export function App(): React.JSX.Element {
     onRemoveQuote: (id) => removeQuote(key, id),
     // 本地 Agent 生效时列出 `/` 命令与技能；云端模型没有斜杠命令
     slashItems: key === 'ask' && askEngine !== 'llm' ? agentSlash : undefined,
+    slashPrompts: key === 'ask' && askEngine === 'llm' ? quickPrompts : undefined,
     branch: key === 'ask' ? {
       activeId: activeAskBranch.id,
       title: activeAskBranch.title,
@@ -2503,9 +2646,13 @@ export function App(): React.JSX.Element {
     // 它的 const 声明在本 useCallback 之后（不能进 deps——求值即 TDZ）；但其自身仅依赖稳定 showToast，
     // 闭包捕获无过期风险；convFor 只在下方 JSX 渲染期调用，届时声明已初始化。
     onSaveAsPrompt: key === 'ask' ? saveAskReplyPrompt : undefined,
+    onRegenerate: key === 'ask' ? (index) => regenerateAsk(index, deep) : undefined,
+    onEditResend: key === 'ask' ? (index, value) => editResendAsk(index, value, deep) : undefined,
+    onDeleteTurn: key === 'ask' ? deleteAskTurn : undefined,
+    onContinue: key === 'ask' ? (index) => continueAsk(index, deep) : undefined,
     onUseSuggestion: key === 'ask' ? (value) => patchComposer(key, { text: value }) : undefined,
     busy: key === 'ask' ? conversationBusy(threads[key] || []) : undefined
-  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, agentSlash, askEngine])
+  }), [threads, quotes, getComposer, pushAndReply, sendPreset, followUpReply, patchComposer, sendMessage, onAttach, onRemoveAtt, addQuote, removeQuote, settings.largeSize, fullscreen, activeAskBranch, askSessions, askFork, askSwitch, renameAskBranch, mergeAskBranch, exportAskThread, compressAskContext, setAskContextMode, saveAskKnowledge, councilModels, runAskCouncil, adoptAskVariant, advanceAsk, answerMethodDefs, agentSlash, askEngine, regenerateAsk, editResendAsk, deleteAskTurn, continueAsk, quickPrompts])
 
   // ===== LLM 设置 =====
   const setLlmField = (f: 'model' | 'baseUrl' | 'apiKey', v: string): void => setLlm((s) => ({
@@ -3507,6 +3654,10 @@ export function App(): React.JSX.Element {
                 kbMode={kbMode} onToggleKb={() => setKbMode((v) => !v)} onManageKb={() => setKbOpen(true)} kbCount={kbSources.reduce((a, s) => a + s.docCount, 0)}
                 engine={askEngine} onSetEngine={setAskEngine} agentCwd={agentCwd} onSetAgentCwd={setAgentCwd}
                 agentPermission={agentPermission} onSetAgentPermission={setAgentPermission}
+                agentModel={agentModel} onSetAgentModel={setAgentModel}
+                followProject={agentFollowProject} onSetFollowProject={setAgentFollowProject}
+                projectName={activeProject?.name} projectCwd={activeProject?.repoPath}
+                onQuoteWorkContext={quoteWorkContext}
                 suggestions={ambientSuggestions.map((item) => ({
                   id: item.id,
                   label: item.text,
