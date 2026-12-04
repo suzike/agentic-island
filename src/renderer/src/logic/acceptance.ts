@@ -110,21 +110,38 @@ export function searchTextOf(record: AcceptanceRecord): string {
  * 落盘用的压缩副本：最近的记录保留全文，旧的把计划/回复/输出尾部截短。
  * 只影响持久化，不改内存里的完整记录（界面仍可看到原文，直到记录被挤出列表）。
  */
+/** 验收留档的内容上限：hook 已按 30k 提取全文，这里只做存档级防御；超限必须留标记，UI 明确提示。 */
+export const ACCEPTANCE_REPLY_LIMIT = 24000
+export const ACCEPTANCE_PLAN_LIMIT = 20000
+export const ACCEPTANCE_COMPACT_REPLY_LIMIT = 4000
+export const ACCEPTANCE_COMPACT_PLAN_LIMIT = 4000
+export const ACCEPTANCE_COMPACT_FOLLOWUP_LIMIT = 2000
+
+/** 截断时保留省略号并返回标记；调用方把标记写进记录，避免"半句话"被当成完整回复。 */
+const clipContent = (text: string, max: number): { text: string; truncated: boolean } =>
+  text.length > max ? { text: `${text.slice(0, max)}…`, truncated: true } : { text, truncated: false }
+
 export function compactAcceptance(records: AcceptanceRecord[], keepFull = 10, cap = 40): AcceptanceRecord[] {
-  const trim = (text: string | undefined, max: number): string | undefined =>
-    text && text.length > max ? `${text.slice(0, max)}…` : text
   return records.slice(0, cap).map((r, i) => {
     if (i < keepFull) return r
+    const reply = r.lastReply ? clipContent(r.lastReply, ACCEPTANCE_COMPACT_REPLY_LIMIT) : null
+    const plan = r.plan ? clipContent(r.plan.text, ACCEPTANCE_COMPACT_PLAN_LIMIT) : null
     return {
       ...r,
-      plan: r.plan ? { ...r.plan, text: trim(r.plan.text, 1500) || '' } : undefined,
-      lastReply: trim(r.lastReply, 800),
-      checks: r.checks?.map((c) => ({ ...c, outputTail: trim(c.outputTail, 160) })),
-      followups: r.followups?.map((f) => ({
-        ...f,
-        lastReply: trim(f.lastReply, 600),
-        checks: f.checks?.map((c) => ({ ...c, outputTail: trim(c.outputTail, 160) }))
-      }))
+      plan: plan && r.plan ? { ...r.plan, text: plan.text } : undefined,
+      planTruncated: plan ? (r.planTruncated || plan.truncated || undefined) : r.planTruncated,
+      lastReply: reply?.text,
+      lastReplyTruncated: reply ? (r.lastReplyTruncated || reply.truncated || undefined) : r.lastReplyTruncated,
+      checks: r.checks?.map((c) => ({ ...c, outputTail: c.outputTail ? clipContent(c.outputTail, 400).text : undefined })),
+      followups: r.followups?.map((f) => {
+        const next = f.lastReply ? clipContent(f.lastReply, ACCEPTANCE_COMPACT_FOLLOWUP_LIMIT) : null
+        return {
+          ...f,
+          lastReply: next?.text,
+          lastReplyTruncated: next ? (f.lastReplyTruncated || next.truncated || undefined) : f.lastReplyTruncated,
+          checks: f.checks?.map((c) => ({ ...c, outputTail: c.outputTail ? clipContent(c.outputTail, 400).text : undefined }))
+        }
+      })
     }
   })
 }
@@ -393,7 +410,8 @@ export function analyzeAcceptance(record: AcceptanceRecord): AcceptanceAnalysis 
 
 /** 会话结束 → 留档记录（不含人工处置状态） */
 export function archiveFromAgent(a: AgentVM, now = Date.now()): AcceptanceRecord {
-  const trim = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text)
+  const reply = a.lastReply ? clipContent(a.lastReply, ACCEPTANCE_REPLY_LIMIT) : null
+  const plan = a.plan ? clipContent(a.plan.text, ACCEPTANCE_PLAN_LIMIT) : null
   return {
     id: a.id,
     backend: a.backend,
@@ -405,11 +423,13 @@ export function archiveFromAgent(a: AgentVM, now = Date.now()): AcceptanceRecord
     model: a.model,
     termHwnd: a.termHwnd,
     ppid: a.ppid,
-    plan: a.plan ? { ...a.plan, text: trim(a.plan.text, 8000) } : undefined,
+    plan: plan && a.plan ? { ...a.plan, text: plan.text } : undefined,
+    planTruncated: plan?.truncated || undefined,
     baselineLate: a.baselineLate,
-    lastReply: a.lastReply ? trim(a.lastReply, 4000) : undefined,
+    lastReply: reply?.text,
+    lastReplyTruncated: reply?.truncated || undefined,
     summary: a.summary,
-    checks: a.checks?.slice(-12).map((c) => ({ ...c, outputTail: c.outputTail ? trim(c.outputTail, 400) : undefined })),
+    checks: a.checks?.slice(-12).map((c) => ({ ...c, outputTail: c.outputTail ? clipContent(c.outputTail, 400).text : undefined })),
     history: a.history,
     status: 'pending'
   }
@@ -426,17 +446,19 @@ export function shouldArchive(a: AgentVM): boolean {
  * 所以这里按 id 合并；原始轮次的计划与改动保留，新增部分单独挂在 followups 上。
  */
 export function mergeFollowup(record: AcceptanceRecord, a: AgentVM, now = Date.now()): AcceptanceRecord {
-  const trim = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text)
+  const reply = a.lastReply ? clipContent(a.lastReply, ACCEPTANCE_REPLY_LIMIT) : null
   const entry: AcceptanceFollowup = {
     at: now,
     checks: a.checks?.slice(-12),
     summary: a.summary,
-    lastReply: a.lastReply ? trim(a.lastReply, 4000) : undefined
+    lastReply: reply?.text,
+    lastReplyTruncated: reply?.truncated || undefined
   }
   return {
     ...record,
     endedAt: now,
     lastReply: entry.lastReply || record.lastReply,
+    lastReplyTruncated: entry.lastReply ? entry.lastReplyTruncated : record.lastReplyTruncated,
     followups: [...(record.followups || []), entry].slice(-6),
     // 有了新证据就要重新核对，人工处置状态回到待核对
     status: 'pending',
@@ -488,6 +510,7 @@ export function buildAcceptanceCertificate(record: AcceptanceRecord, analysis: A
   }
   if (record.plan?.text) {
     lines.push('## 计划', '', record.plan.text.trim(), '')
+    if (record.planTruncated) lines.push('> 计划全文过长，凭证只含留档上限内的部分。', '')
   }
   lines.push('## 实际改动', '')
   if (analysis.changed.length === 0) lines.push('本轮没有取得文件改动。', '')
@@ -515,7 +538,10 @@ export function buildAcceptanceCertificate(record: AcceptanceRecord, analysis: A
     for (const f of analysis.unverified) lines.push(`- ${f.text}`)
     lines.push('')
   }
-  if (record.lastReply) lines.push('## 最后回复', '', record.lastReply.trim(), '')
+  if (record.lastReply) {
+    lines.push('## 最后回复', '', record.lastReply.trim(), '')
+    if (record.lastReplyTruncated) lines.push('> 回复过长，凭证只含留档上限内的部分；完整内容见原会话。', '')
+  }
   return lines.join('\n').trim() + '\n'
 }
 

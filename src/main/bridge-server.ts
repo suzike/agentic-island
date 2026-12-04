@@ -22,12 +22,16 @@ export const BRIDGE_FILE = join(BRIDGE_DIR, 'bridge.json')
 
 const readBody = (req: IncomingMessage): Promise<string> =>
   new Promise((resolve, reject) => {
-    let data = ''
-    req.on('data', (c) => {
-      data += c
-      if (data.length > 1_000_000) reject(new Error('body too large'))
+    // 必须按 Buffer 收集再整体解码：`data += chunk` 会把每个 TCP 分片单独 toString，
+    // 分片边界落在中文/emoji 的多字节序列中间时会静默变成 U+FFFD（长回复/计划里随机烂一个字）。
+    const chunks: Buffer[] = []
+    let bytes = 0
+    req.on('data', (c: Buffer) => {
+      bytes += c.length
+      if (bytes > 1_000_000) { reject(new Error('body too large')); req.destroy(); return }
+      chunks.push(c)
     })
-    req.on('end', () => resolve(data))
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
     req.on('error', reject)
   })
 

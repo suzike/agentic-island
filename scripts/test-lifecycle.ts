@@ -148,6 +148,17 @@ async function partA(): Promise<void> {
   await fire(script, 'Stop', { cwd, session_id: 's' }); await sleep(120)
   check(store.snapshot().agents[0]?.status === 'waiting' && detail().includes('等待你的回复'), `Stop → 等待你回复（立即弹出）→ "${detail()}"`)
 
+  // Stop 携带的验收留档必须是完整最后回复：通知预览可以截 500 字，但不能把预览当全文存进验收台。
+  {
+    const transcript = join(mkdtempSync(join(tmpdir(), 'aiisland-transcript-')), 'session.jsonl')
+    const fullReply = '这是完整回复。'.repeat(700)
+    writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: fullReply }] } }) + '\n')
+    await fire(script, 'Stop', { cwd, session_id: 's', transcript_path: transcript }); await sleep(150)
+    const saved = store.snapshot().agents[0]?.lastReply || ''
+    check(saved.length === fullReply.length && saved === fullReply, `Stop 留档完整回复且中文无损（${saved.length} 字，不是 500 字预览）`)
+    check(detail().length < 800, '通知预览仍保持短文本，不把长回复塞进卡片')
+  }
+
   // 多会话：不同 session_id（同一 cwd）→ 两个独立 Agent（多终端不再塌缩成一个）
   await fire(script, 'SessionStart', { cwd, session_id: 'session-2' }); await sleep(140)
   check(store.snapshot().agents.length >= 2, `多会话独立：agents 数=${store.snapshot().agents.length}（应≥2，多终端不塌缩）`)

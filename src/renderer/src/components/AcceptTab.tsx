@@ -270,6 +270,11 @@ function RecordCard(p: {
                   </span>
                 }
               />
+              {r.planTruncated && (
+                <div style={{ color: sem.warn, fontSize: 9.5, lineHeight: 1.5, margin: '0 0 4px' }}>
+                  计划全文过长，留档已按上限截断；完整内容请回到原会话查看。
+                </div>
+              )}
               <div style={{ ...surface.inset(), padding: '7px 9px' }}>
                 <Collapsible collapsedHeight={180}><Markdown text={r.plan.text} /></Collapsible>
               </div>
@@ -400,6 +405,11 @@ function RecordCard(p: {
           {r.lastReply && (
             <div>
               <SectionHeader icon={ClipboardCheck} title="最后回复" />
+              {r.lastReplyTruncated && (
+                <div style={{ color: sem.warn, fontSize: 9.5, lineHeight: 1.5, margin: '0 0 4px' }}>
+                  回复过长，留档已按上限截断；完整内容请回到原会话查看。
+                </div>
+              )}
               <div style={{ ...surface.inset(), padding: '7px 9px' }}>
                 <Collapsible collapsedHeight={150}><Markdown text={r.lastReply} /></Collapsible>
               </div>

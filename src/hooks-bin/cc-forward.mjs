@@ -85,6 +85,8 @@ const postEvent = (bridge, payload, timeoutMs = 10 * 60 * 1000) =>
         headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }
       },
       (res) => {
+        // 显式按 UTF-8 流解码：分片边界可能落在多字节字符中间
+        res.setEncoding('utf8')
         let out = ''
         res.on('data', (c) => (out += c))
         res.on('end', () => {
@@ -272,14 +274,15 @@ async function main() {
   if (eventName === 'SessionStart') { kind = 'session'; detail = '会话已开始，待命中…'; withTermInfo = true }
   else if (eventName === 'UserPromptSubmit') { kind = 'prompt'; detail = '对话中 · 正在处理你的消息…' }
   else if (eventName === 'Stop') {
-    // 每轮结束 = Claude 在等你回复 → 立即弹岛提醒（不等 CC 自身迟到的 idle 通知），并附上最后一条回复
+    // 每轮结束 = Claude 在等你回复 → 立即弹岛提醒（不等 CC 自身迟到的 idle 通知），并附上最后一条回复。
+    // 通知预览与验收留档共用同一份提取结果——预览可以短，留档不能截（曾把 500 字预览当全文存进验收台）。
     const last = lastAssistantText(input.transcript_path)
     kind = 'notification'
-    detail = last ? `本轮完成 · 等待你的回复\n\n${last}` : '本轮完成 · 等待你的回复…'
+    detail = last ? `本轮完成 · 等待你的回复\n\n${last.slice(0, 500)}` : '本轮完成 · 等待你的回复…'
     withTermInfo = true
     // 标记轮次结束：岛端据此采集 git 变更小结；顺带携带模型/上下文占用（岛卡片展示）
     const usage = lastUsage(input.transcript_path) || {}
-    const jobs2 = [report(bridge, { backend, kind, sessionId, cwd, detail, turnEnd: true, model: usage.model, contextTokens: usage.contextTokens, lastReply: last ? last.slice(0, 6000) : undefined }), ensureTermInfo(bridge, backend, sessionId, cwd)]
+    const jobs2 = [report(bridge, { backend, kind, sessionId, cwd, detail, turnEnd: true, model: usage.model, contextTokens: usage.contextTokens, lastReply: last ? last.slice(0, 30000) : undefined }), ensureTermInfo(bridge, backend, sessionId, cwd)]
     await Promise.all(jobs2)
     process.exit(0)
   }
@@ -385,7 +388,8 @@ function lastAssistantText(transcriptPath) {
   try {
     if (!transcriptPath) return ''
     const size = statSync(transcriptPath).size
-    const want = Math.min(size, 131072) // 尾部 128KB
+    // 单条长回复（中文 3 字节/字）可能超过 128KB：读尾部 1MB，避免最后一行被切断后回退到上一条消息
+    const want = Math.min(size, 1048576)
     const fd = openSync(transcriptPath, 'r')
     const buf = Buffer.alloc(want)
     readSync(fd, buf, 0, want, size - want)
@@ -396,7 +400,8 @@ function lastAssistantText(transcriptPath) {
         const j = JSON.parse(lines[i])
         if (j.type === 'assistant' && j.message && Array.isArray(j.message.content)) {
           const text = j.message.content.filter((c) => c && c.type === 'text').map((c) => c.text).join('\n').trim()
-          if (text) return text.slice(0, 500)
+          // 返回全文：调用方自己决定预览长度；验收留档需要完整内容
+          if (text) return text
         }
       } catch { /* 跳过不完整行 */ }
     }
