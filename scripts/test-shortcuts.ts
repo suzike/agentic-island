@@ -1,7 +1,7 @@
 // 快捷指令引擎测试：变量插值 / 危险命令检测 / 多步管道（%prev% 串联）/ 确认闸与取消中止。
 // 运行：node --experimental-strip-types scripts/test-shortcuts.ts
 
-import { interpolate, DANGEROUS_RE, runShortcut, PRESET_SHORTCUTS, usesClip, needsRepo } from '../src/renderer/src/logic/shortcuts.ts'
+import { interpolate, DANGEROUS_RE, runShortcut, PRESET_SHORTCUTS, usesClip, needsRepo, parseGenerated, normalizeShortcuts } from '../src/renderer/src/logic/shortcuts.ts'
 import type { RunCtx, RunLog, ShortcutDef } from '../src/renderer/src/logic/shortcuts.ts'
 
 let fails = 0
@@ -17,6 +17,7 @@ ok(interpolate('git -C "%repo%" status', v) === 'git -C "E:\\proj" status', '插
 ok(interpolate('%date% %time%', v) === '2026-07-08 10:00', '插值：date/time')
 ok(interpolate('%prev%%prev%', v) === 'PREVPREV', '插值：同一变量多次出现')
 ok(interpolate('无变量', v) === '无变量', '插值：无变量原样返回')
+ok(interpolate('%prev%', { ...v, prev: "$& $' $` $1" }) === "$& $' $` $1", '插值：外部文本里的 $ 不被当成替换模式')
 
 // ── 危险检测 ──
 ok(DANGEROUS_RE.test('shutdown /s /t 60'), '危险：shutdown 命中')
@@ -148,6 +149,35 @@ const t11 = makeCtx({ askConfirm: async () => { confirmed7++; return false } })
 const confSc: ShortcutDef = { id: 't11', icon: '⚡', name: 'c', group: '测试', runCount: 0, trusted: true, steps: [{ kind: 'confirm', message: '确认?' }, { kind: 'shell', cmd: 'echo hi' }] }
 const done11 = await runShortcut(confSc, t11.ctx)
 ok(confirmed7 === 1 && !done11 && !t11.calls.some((c) => c.startsWith('shell:')), 'confirm 步骤：拒绝即中止后续')
+
+// Agent 只改文件不打印文字：不能判失败
+const agentEmpty = makeCtx({ agent: async () => ({ ok: true, text: '' }) })
+const doneA = await runShortcut({ id: 't12', icon: '⚡', name: 'a', group: '测试', runCount: 0, steps: [{ kind: 'agent', engine: 'claude', prompt: 'x' }, { kind: 'clipboard', op: 'write', text: 'done' }] }, agentEmpty.ctx)
+ok(doneA && agentEmpty.calls.includes('clipw:done'), 'Agent 无文字输出仍视为成功并继续后续步骤')
+
+// 执行器抛错：捕获、写日志、不继续
+const throwCtx = makeCtx({ shell: async () => { throw new Error('boom') } })
+const doneT = await runShortcut({ id: 't13', icon: '⚡', name: 't', group: '测试', runCount: 0, trusted: true, steps: [{ kind: 'shell', cmd: 'x' }, { kind: 'ai', system: 's', prompt: 'p' }] }, throwCtx.ctx)
+ok(!doneT && throwCtx.logs.some((l) => l.error === 'boom') && !throwCtx.calls.some((c) => c.startsWith('ai:')), '执行器抛错：捕获并中止后续步骤')
+
+// AI 生成指令：字段校验 / 同名不撞 id
+const gen = parseGenerated('前言 ```json\n{"name":"测试","steps":[{"kind":"shell"},{"kind":"ai","system":"s","prompt":"p"}],"group":"乱写"}``` 后缀')
+ok(!!gen && gen.steps.length === 1 && gen.steps[0].kind === 'ai' && gen.group === '自定义', '生成指令：丢弃缺字段步骤与非法分组')
+const gen2 = parseGenerated('{"name":"同名","steps":[{"kind":"input"}]}')
+const gen3 = parseGenerated('{"name":"同名","steps":[{"kind":"input"}]}')
+ok(!!gen2 && !!gen3 && gen2.id !== gen3.id, '生成指令：同名不共用 id')
+ok(parseGenerated('{"steps":[]}') === null, '生成指令：空步骤拒绝')
+
+// 持久化归一化：坏步骤/重复 id/空指令
+const norm = normalizeShortcuts([
+  { id: 'a', name: 'A', steps: [{ kind: 'shell', cmd: 'echo hi' }, { kind: 'wat' }] },
+  { id: 'a', name: 'B', steps: [{ kind: 'input', label: '问' }] },
+  { id: 'c', steps: [] },
+  { steps: [{ kind: 'input' }] }
+])
+ok(norm.length === 3 && norm[0].steps.length === 1, '归一化：丢弃未知/空步骤')
+ok(norm[1].id !== 'a' && norm[2].name === '未命名指令', '归一化：重复 id 改名、缺名称补默认')
+ok(normalizeShortcuts([{ steps: [{ kind: 'ai' }] }]).length === 0, '归一化：缺必需字段的步骤导致整条丢弃')
 
 // ── 预置完整性 ──
 ok(PRESET_SHORTCUTS.length === 12, `预置：共 12 条核心工作流（实际 ${PRESET_SHORTCUTS.length}）`)

@@ -32,6 +32,8 @@ export interface PromptsTabProps {
   llmReady?: boolean
   /** 收录/入库后的视图联动：非空时清过滤切「全部」并选中该条目（用户停在空分组时也看得见收录结果） */
   focusPromptId?: string | null
+  /** 定位请求处理完 → 父层清空，避免每次重新进入分区都强制回跳 */
+  onFocusPromptDone?: () => void
 }
 
 // 版本 origin → 显示标签（P1-7 取值约定：tidy=本地排版；ai-tidy=AI 结构化；ai-polish=AI 润色；manual=编辑；rollback=回滚）
@@ -257,6 +259,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
       })
     }))
     setEditing(false); setDraft(null)
+    if (draft) draftStash.current.delete(draft.id)
   }
   const tidyAndSave = (item: Prompt): void => {
     const tidied = tidyPromptText(item.body)
@@ -321,10 +324,36 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   }, [importNote])
   const importFromFile = async (f: File): Promise<void> => {
     const text = await f.text()
+    // 本应用自己的整库备份：保留 id/分组/标签/kind/版本等结构，按 id 或 title+body 幂等合并
+    let own: { version?: number; groups?: unknown; prompts?: unknown } | null = null
+    try { own = JSON.parse(text) as { version?: number; groups?: unknown; prompts?: unknown } } catch { own = null }
+    if (own && own.version === 1 && Array.isArray(own.groups) && Array.isArray(own.prompts)) {
+      const existingIds = new Set(prompts.map((x) => x.id))
+      const keys = new Set(prompts.map((x) => `${x.title}\u0000${x.body}`))
+      const groupIds = new Set(groups.map((g) => g.id))
+      const addGroups = (own.groups as PromptGroup[]).filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && !groupIds.has(g.id))
+      const addPrompts = (own.prompts as Prompt[]).filter((x) => x && typeof x.id === 'string' && typeof x.body === 'string' && !existingIds.has(x.id) && !keys.has(`${x.title}\u0000${x.body}`))
+      if (addGroups.length || addPrompts.length) update((l) => ({ ...l, groups: [...l.groups, ...addGroups], prompts: [...addPrompts, ...l.prompts], updatedAt: Date.now() }))
+      setImportNote(`导入完成：新增 ${addPrompts.length} 条 · 跳过重复 ${(own.prompts as unknown[]).length - addPrompts.length}`)
+      return
+    }
     const pack = f.name.endsWith('.csv') ? null : parsePromptPack(text)
     if (pack) {
-      update((l) => ({ ...l, groups: [...l.groups, ...pack.groups], prompts: [...pack.prompts, ...l.prompts], updatedAt: Date.now() }))
-      setImportNote(`已导入 pack：${pack.prompts.length} 条`)
+      // 幂等：同名分组复用，title+body 已存在的跳过；提示词的临时 groupId 重映射到最终分组
+      const byName = new Map(groups.map((g) => [g.name, g.id]))
+      const idMap = new Map<string, string>()
+      const addGroups: PromptGroup[] = []
+      for (const g of pack.groups) {
+        const existing = byName.get(g.name)
+        if (existing) idMap.set(g.id, existing)
+        else { addGroups.push(g); idMap.set(g.id, g.id); byName.set(g.name, g.id) }
+      }
+      const keys = new Set(prompts.map((x) => `${x.title}\u0000${x.body}`))
+      const addPrompts = pack.prompts
+        .filter((x) => !keys.has(`${x.title}\u0000${x.body}`))
+        .map((x) => ({ ...x, groupId: x.groupId ? idMap.get(x.groupId) ?? null : null }))
+      if (addGroups.length || addPrompts.length) update((l) => ({ ...l, groups: [...l.groups, ...addGroups], prompts: [...addPrompts, ...l.prompts], updatedAt: Date.now() }))
+      setImportNote(`已导入 pack：新增 ${addPrompts.length} 条 · 跳过重复 ${pack.prompts.length - addPrompts.length}`)
       return
     }
     const rows = parsePromptsCsv(text)
@@ -337,10 +366,14 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   }
   const exportLibrary = (): void => {
     void island.saveText(JSON.stringify({ version: 1, groups, prompts: prompts.filter((x) => !x.trashed) }, null, 2), 'prompt-library', 'json')
+      .then((r) => setImportNote(r.ok ? '✓ 已导出整库 JSON' : r.error ? `导出失败：${r.error}` : '已取消导出'))
+      .catch((err) => setImportNote(`导出失败：${err instanceof Error ? err.message : String(err)}`))
   }
   // P0-2 prompts.chat 收录格式 CSV 导出（与 parsePromptsCsv 导入对称，再导入自动跳过重复）
   const exportCsv = (): void => {
     void island.saveText(buildPromptsCsv(prompts.filter((x) => !x.trashed)), 'prompt-library', 'csv')
+      .then((r) => setImportNote(r.ok ? '✓ 已导出 CSV' : r.error ? `导出失败：${r.error}` : '已取消导出'))
+      .catch((err) => setImportNote(`导出失败：${err instanceof Error ? err.message : String(err)}`))
   }
   // §F.6 导出三格式：pack JSON / Markdown 文档 / prompts.chat CSV（导入）
   const exportMarkdown = (): void => {
@@ -381,6 +414,9 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const [aiPolish, setAiPolish] = useState<{ before: string; after: AiPolishResult; targetId: string } | null>(null)
   const [aiDraft, setAiDraft] = useState<{ before: string; after: AiDraftResult } | null>(null)
   const [aiSearchHits, setAiSearchHits] = useState<string[] | null>(null)
+  // 编辑中的草稿按提示词 id 暂存：切换条目/新建后再回来不会丢未保存内容
+  const draftStash = useRef(new Map<string, Prompt>())
+  const stashEditing = (): void => { if (editing && draft) draftStash.current.set(draft.id, draft) }
   const llm = (system: string, user: string): Promise<{ text?: string } | null> => island.llmComplete(p.cfg, system, user, true)
 
   const runAiTidy = async (item: Prompt): Promise<void> => {
@@ -498,6 +534,8 @@ ${index}`)
   }, [prompts, query, groupId, showTrash, aiSearchHits])
   const [page, setPage] = useState(8)
   useEffect(() => { setPage(8) }, [query, groupId, showTrash])
+  // 用户改了搜索词/分组/回收站视图就退出 AI 语义结果，否则筛选永远被这组 id 接管
+  useEffect(() => { setAiSearchHits(null) }, [query, groupId, showTrash])
   // 切分组/搜索/回收站过滤后，选中项不在当前列表 → 清除选中（右侧不再挂过滤掉的旧提示词；编辑中的草稿不受影响）
   useEffect(() => {
     if (editing || !selId) return
@@ -507,11 +545,14 @@ ${index}`)
   // 收录/入库后的视图联动：清过滤切「全部」并选中新条目——否则用户停在空分组时看不见收录结果，误以为点击没反应
   useEffect(() => {
     if (!p.focusPromptId) return
+    stashEditing()
     setQuery(''); setShowTrash(false); setGroupId(null)
     setSelId(p.focusPromptId); setEditing(false); setDraft(null)
+    p.onFocusPromptDone?.()
   }, [p.focusPromptId])
 
   const newPrompt = (g?: string | null): void => {
+    stashEditing()
     const item: Prompt = {
       id: `p-${Date.now()}`, title: '', body: '', groupId: g ?? groupId, order: prompts.length,
       kind: 'snippet', tags: [], useCount: 0, createdAt: Date.now(), updatedAt: Date.now()
@@ -621,6 +662,12 @@ ${index}`)
       display: 'flex', flexDirection: 'column', gap: SP.md, alignItems: 'stretch',
       padding: narrow ? `0 ${SP.md}px ${SP.md}px` : `0 ${SP.xs}px ${SP.md}px ${SP.md}px`,
     }}>
+      {aiSearchHits && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 2px' }}>
+          <span style={{ ...text.faint(), fontSize: FS.tiny }}>AI 语义结果 · {listPrompts.length} 条</span>
+          <Chip onClick={() => setAiSearchHits(null)}>清除 AI 结果</Chip>
+        </div>
+      )}
       {listPrompts.length > 0 ? (
         <motion.div variants={staggerContainer} initial="hidden" animate="shown" style={{ flex: 'none', display: 'flex', flexDirection: 'column', ...surface.group() }}>
           {listPrompts.slice(0, page).map((item, i) => (
@@ -631,7 +678,10 @@ ${index}`)
                 selectMode={multi} checked={multiSel.has(item.id)} onToggleCheck={() => toggleCheck(item.id)}
                 onClick={() => {
                   if (multi) { toggleCheck(item.id); return } // 多选模式：整行即切换勾选
-                  setSelId(item.id); setEditing(false); setDraft(null); setAiDraft(null)
+                  stashEditing()
+                  const saved = draftStash.current.get(item.id)
+                  setSelId(item.id); setAiDraft(null)
+                  if (saved) { setDraft(saved); setEditing(true) } else { setEditing(false); setDraft(null) }
                 }}
               />
             </Fragment>
@@ -655,7 +705,7 @@ ${index}`)
 
   // 详情（含编辑器）：窄档=第二层（圆角"内容井"），宽档=第三栏（比列表再深一档的 recessed 底 + 发型线分界）
   const detailEl = (
-    <div style={{
+    <div key={sel?.id ?? (editing ? 'editing' : 'empty')} style={{
       flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column',
       padding: narrow ? `${SP.xs}px ${SP.md}px ${SP.md}px` : `0 0 ${SP.md}px ${SP.md}px`,
       background: paneRecessed(),
@@ -688,7 +738,7 @@ ${index}`)
                 />
                 {draftVars.length > 0 && <Badge color="purple" style={{ flex: 'none', marginTop: 5 }}>{'{{}}'} {draftVars.length}</Badge>}
                 <Button sm onClick={saveDraft}>保存</Button>
-                <IconButton icon={Ico.close} title="取消编辑" onClick={() => { setEditing(false); setDraft(null); setAiDraft(null) }} size={24} style={{ flex: 'none', marginTop: 3 }} />
+                <IconButton icon={Ico.close} title="取消编辑" onClick={() => { if (draft) draftStash.current.delete(draft.id); setEditing(false); setDraft(null); setAiDraft(null) }} size={24} style={{ flex: 'none', marginTop: 3 }} />
               </>
             ) : sel ? (
               <>

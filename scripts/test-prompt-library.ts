@@ -27,6 +27,8 @@ const ok = (cond: boolean, msg: string): void => { n++; console.log((cond ? 'PAS
   ok(lib.groups.length === 2, '防环：悬空/自环分组被过滤（2/4）')
   ok(lib.prompts.length === 3, '空标题有正文保留且 title 兜底')
   ok(lib.prompts[0].groupId === 'a', '有效组引用保留')
+  const analysis = normalizePromptLibrary({ prompts: [{ title: '自定义分析', body: 'B', kind: 'analysis' }] })
+  ok(analysis.prompts[0].kind === 'analysis', 'kind=analysis 持久化往返不被改成 snippet')
   ok(lib.prompts[1].groupId === null, '悬空组引用置 null')
   ok(lib.prompts[2].title === '未命名', 'title 兜底未命名')
 }

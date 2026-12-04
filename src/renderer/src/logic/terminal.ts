@@ -426,8 +426,9 @@ export function terminalBlockHits(blocks: Array<{ historyId: number; line: numbe
 }
 
 /** 只采集普通可见输入；控制键、方向键与鼠标/焦点上报等终端协议序列不会污染历史。 */
-export function consumeTerminalInput(current: string, data: string): { buffer: string; submitted?: string } {
+export function consumeTerminalInput(current: string, data: string): { buffer: string; submitted?: string; all?: string[] } {
   let buffer = current
+  const all: string[] = []
   for (let i = 0; i < data.length; i++) {
     const ch = data[i]
     if (ch === '\x1b') {
@@ -438,13 +439,16 @@ export function consumeTerminalInput(current: string, data: string): { buffer: s
     }
     if (ch === '\r' || ch === '\n') {
       const submitted = buffer.trim()
-      return { buffer: '', submitted: submitted || undefined }
+      buffer = ''
+      // 多行粘贴会一次写入多条命令：全部收集，不能只记第一行
+      if (submitted) all.push(submitted)
+      continue
     }
     if (ch === '\x7f' || ch === '\b') { buffer = buffer.slice(0, -1); continue }
     if (ch === '\x03') { buffer = ''; continue }
     if (ch >= ' ' && ch !== '\x7f') buffer += ch
   }
-  return { buffer }
+  return all.length ? { buffer, submitted: all[0], all } : { buffer }
 }
 
 // ===== R4 效率与全岛联动纯逻辑：TODO 词表 / 脚本路径识别 / 拖拽路径引号 / 会话导出编排 =====

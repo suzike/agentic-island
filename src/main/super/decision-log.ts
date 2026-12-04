@@ -62,13 +62,15 @@ export class DecisionLog {
 
   /** 倒序分页（最新在前）。rule/provider 缺省=全部。 */
   async page(rule?: string, limit = 50, provider?: string): Promise<SuperDecisionRecord[]> {
-    const hits = (await this.all()).filter((r) => (!rule || r.rule === rule) && (!provider || r.provider === provider))
+    const hits = (await this.all()).filter((r) => (!rule || r.rule === rule) && (!provider || r.provider === provider || (r.action === 'trust' && !r.provider)))
+    return hits.slice(-limit).reverse()
     return hits.slice(-limit).reverse()
   }
 
   /** 提炼输入：该规则近 N 条裁决（最早在前，给 LLM 看时间顺序）。provider 用于多实例同名规则隔离。 */
   async recent(rule: string, limit = 30, provider?: string): Promise<SuperDecisionRecord[]> {
-    return (await this.all()).filter((r) => r.rule === rule && (!provider || r.provider === provider)).slice(-limit)
+    // 信任变更不参与"操作偏好提炼"（它不是用户对卡片的回答）
+    return (await this.all()).filter((r) => r.rule === rule && r.action !== 'trust' && (!provider || r.provider === provider)).slice(-limit)
   }
 
   /** 归档按时间升序在前、活跃文件在后（全量读取上界 = 活跃 2MB + 3 个归档）。 */

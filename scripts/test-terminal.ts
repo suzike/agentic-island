@@ -26,6 +26,8 @@ input = consumeTerminalInput(input.buffer, '\x7f')
 assert.equal(input.buffer, 'git statu')
 input = consumeTerminalInput(input.buffer, 's\r')
 assert.equal(input.submitted, 'git status')
+const multi = consumeTerminalInput('', 'git status\rnpm test\r')
+assert.equal(multi.all?.join('|'), 'git status|npm test')
 assert.equal(input.buffer, '')
 
 assert.equal(consumeTerminalInput('secret', '\x03').buffer, '')

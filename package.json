@@ -1,6 +1,6 @@
 {
   "name": "agentic-island",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "description": "常驻 Windows 屏幕顶部的 AI 编码 Agent 状态监控、审批与协作面板",
   "main": "./out/main/index.js",
   "author": "Agentic-Island",
@@ -15,6 +15,9 @@
     "demo:plan": "node scripts/demo-plan.mjs",
     "docs:capture": "node scripts/capture-readme.mjs",
     "audit:ask": "node scripts/audit-ask-methodologies-ui.mjs",
+    "audit:notes": "node scripts/audit-notes-ui.mjs",
+    "audit:todo": "node scripts/audit-todo-ui.mjs",
+    "audit:shortcuts": "node scripts/audit-shortcuts-ui.mjs",
     "audit:prompt-rename": "node scripts/probe-group-rename.mjs 880 --multi && node scripts/probe-group-rename.mjs 468",
     "audit:contrast": "node scripts/audit-contrast-ui.mjs",
     "bench:recording": "node scripts/bench-recording.mjs",

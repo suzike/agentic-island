@@ -10,7 +10,7 @@ import { DEFAULT_QUICK_PROMPTS } from './logic/prompts'
 import { readAttachment, attachmentsToPrompt, downscaleDataUrl } from './logic/files'
 import { tagOf } from './logic/clip'
 import { CLUSTER_SYSTEM, clusterPrompt, parseClusters } from './logic/clipCluster'
-import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds } from './logic/noteAi'
+import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds, normalizeNote } from './logic/noteAi'
 import { BUILTIN_POOLS, barRefreshPrompt, parseBarRefresh } from './logic/barContent'
 import { ambientTextWindow, buildAmbientTextDeck, clampBarRotation, type AmbientTextItem, type AmbientTarget } from './logic/ambientBar'
 import { deriveAmbientCard, shouldRemind, type AmbientSnoozeLite } from './logic/ambientEngine'
@@ -38,6 +38,7 @@ import { schedule, NEW_CARD, type SrsCard, type Grade } from './logic/srs'
 import { dayKey, buildFacts, hasContent, reviewPrompt, REVIEW_SYSTEM, morningPrompt, MORNING_SYSTEM, type MorningInput } from './logic/review'
 import { DEFAULT_POMO, POMO_IDLE, nextPhase, startWork, phaseLabel, phaseMinutes, remainSecs, fmtMMSS, type PomoState, type PomoConfig } from './logic/pomodoro'
 import { todoSystemPrompt, parseAiTodos } from './logic/todoAi'
+import { normalizeTodo } from './logic/todo'
 import { AgentsTab } from './components/AgentsTab'
 import { AcceptTab } from './components/AcceptTab'
 import { archiveFromAgent, compactAcceptance, declaredVerifications, mergeFollowup, shouldArchive } from './logic/acceptance'
@@ -60,7 +61,7 @@ import type { ChainSeed } from './logic/chainComposer'
 import { AmbientBar, type BarMedia } from './components/AmbientBar'
 import { SettingsTab, type LlmState, type SettingsFlags } from './components/SettingsTab'
 import { ShortcutsTab } from './components/ShortcutsTab'
-import { PRESET_SHORTCUTS, type ShortcutDef } from './logic/shortcuts'
+import { PRESET_SHORTCUTS, normalizeShortcuts, type ShortcutDef } from './logic/shortcuts'
 import { migrateProjects, newProject } from './logic/workbench'
 import { synthesisPrompt } from './logic/newsIntel'
 import { island } from './bridge'
@@ -169,6 +170,8 @@ export function App(): React.JSX.Element {
   const [quickPrompts, setQuickPrompts] = useState<QuickPrompt[]>(DEFAULT_QUICK_PROMPTS)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [focusUntil, setFocusUntil] = useState(0)
+  // 专注中的任务：结束时把 25 分钟记进 spent（「累计专注投入」此前永远是 0，因为没有写入方）
+  const [focusTodoId, setFocusTodoId] = useState<number | null>(null)
   // 番茄钟：状态机 + 每日完成计数（喂复盘/洞察）；配置暂用默认
   const [pomo, setPomo] = useState<PomoState>(POMO_IDLE)
   const [pomoCfg] = useState<PomoConfig>(DEFAULT_POMO)
@@ -357,6 +360,9 @@ export function App(): React.JSX.Element {
   }, [askEngine, agentCwd])
   // Markdown 工作台：id=null 为草稿(保存时新建便签)，否则回写该便签
   const [studio, setStudio] = useState<{ id: number | null; title: string; md: string } | null>(null)
+  // 便签全屏浮层（阅读/闪卡/放映/海报）打开时，窗口必须保持可点击
+  const [notesOverlay, setNotesOverlay] = useState(false)
+  const [shortcutsOverlay, setShortcutsOverlay] = useState(false)
   // 主题设计器 + 用户自定义主题
   const [customThemes, setCustomThemes] = useState<ThemeDef[]>([])
   const [themeDesignerOpen, setThemeDesignerOpen] = useState(false)
@@ -376,6 +382,15 @@ export function App(): React.JSX.Element {
   // ⚡ 快捷指令：首装播种预置；有存档则整体覆盖（删除即真删，「恢复预置」可找回）
   const [shortcuts, setShortcuts] = useState<ShortcutDef[]>(PRESET_SHORTCUTS)
   const [shortcutRunId, setShortcutRunId] = useState<string | null>(null)
+  // 自动任务同一 tick 可能命中多条：排队执行，不能只保留最后一条
+  const shortcutQueueRef = useRef<string[]>([])
+  const shortcutRunIdRef = useRef<string | null>(null); shortcutRunIdRef.current = shortcutRunId
+  const noteSeq = useRef(0)
+  useEffect(() => {
+    if (shortcutRunId || !shortcutQueueRef.current.length) return
+    const next = shortcutQueueRef.current.shift()
+    if (next) { shortcutRunIdRef.current = next; setShortcutRunId(next) }
+  }, [shortcutRunId])
   const [automations, setAutomations] = useState<AutomationRule[]>([])
   // 学习中心：SRS 复习状态 + 技术雷达
   const [learnOpen, setLearnOpen] = useState(false)
@@ -514,14 +529,25 @@ export function App(): React.JSX.Element {
         if (s.soundMap && typeof s.soundMap === 'object') setSoundMap((v) => ({ ...v, ...(s.soundMap as Partial<SoundMap>) }))
         if (typeof s.activeMonitor === 'number') setActiveMonitor(s.activeMonitor)
         // 覆盖（不是合并）：启动水合时持久化数据是唯一真源
-        if (Array.isArray(s.todos)) setTodos(s.todos as TodoItem[])
+        if (Array.isArray(s.todos)) {
+          // 与便签同样：逐条归一化 + 保证 id 唯一（脏数据会让整个待办页渲染崩溃）
+          const now0 = Date.now()
+          const list = s.todos.map((raw) => normalizeTodo(raw, 0, now0)).filter((t): t is TodoItem => !!t)
+          const seen = new Set<number>()
+          let next = list.reduce((m, t) => Math.max(m, t.id), 0) + 1
+          for (const t of list) {
+            if (seen.has(t.id)) t.id = next++
+            seen.add(t.id)
+          }
+          setTodos(list)
+        }
         if (typeof s.theme === 'string') setTheme(s.theme)
         if (Array.isArray(s.customThemes)) setCustomThemes(s.customThemes as ThemeDef[])
         if (typeof s.calcSheet === 'string') setCalcSheet(s.calcSheet)
         if (Array.isArray(s.repos)) setRepos(s.repos as { path: string }[])
         if (typeof s.githubToken === 'string') setGithubToken(s.githubToken)
         if (Array.isArray(s.repoBookmarks)) setRepoBookmarks(s.repoBookmarks as GitHubRepo[])
-        if (Array.isArray(s.shortcuts)) setShortcuts(s.shortcuts as ShortcutDef[])
+        if (Array.isArray(s.shortcuts)) setShortcuts(normalizeShortcuts(s.shortcuts))
         if (s.approvalPolicy && typeof s.approvalPolicy === 'object') setApprovalPolicy(s.approvalPolicy as ApprovalPolicy)
         if (s.superAgent && typeof s.superAgent === 'object') setSuperCfg((v) => ({ ...v, ...(s.superAgent as Partial<SuperAgentSettings>) }))
         if (s.verificationRules && typeof s.verificationRules === 'object') setVerificationRules(s.verificationRules as VerificationRules)
@@ -551,7 +577,18 @@ export function App(): React.JSX.Element {
         if (Array.isArray(s.quickPrompts) && s.quickPrompts.length) setQuickPrompts(s.quickPrompts as QuickPrompt[])
         if (typeof s.icsUrl === 'string') setIcsUrl(s.icsUrl)
         if (s.caldav && typeof s.caldav === 'object') setCaldav((v) => ({ ...v, ...(s.caldav as typeof v) }))
-        if (Array.isArray(s.notes)) setNotes(s.notes as StickyNote[])
+        if (Array.isArray(s.notes)) {
+          // 旧数据/手改配置可能缺字段：逐条归一化，并保证 id 唯一（曾因一条脏数据整页便签渲染崩溃）
+          const now0 = Date.now()
+          const list = s.notes.map((raw) => normalizeNote(raw, 0, now0)).filter((n): n is StickyNote => !!n)
+          const seen = new Set<number>()
+          let next = list.reduce((m, n) => Math.max(m, n.id), 0) + 1
+          for (const n of list) {
+            if (!Number.isFinite(n.id) || seen.has(n.id)) n.id = next++
+            seen.add(n.id)
+          }
+          setNotes(list)
+        }
         if (s.barCfg && typeof s.barCfg === 'object') setBarCfg((v) => ({ ...v, ...(s.barCfg as Partial<BarConfig>) }))
         // 资讯：持久化的源与预设合并（保留用户启停/自定义源，补上新增预设）
         if (Array.isArray(s.feedSources)) {
@@ -795,6 +832,11 @@ export function App(): React.JSX.Element {
   // 数据源全部复用既有（审批/needsYouLoud 事件驱动、termAmbient 5s 轮询、superSnap 推送）；纯函数每次渲染重算，
   // 情境（勿扰/守夜/空闲收纳）随既有 5s 节拍刷新——零新增轮询。番茄/专注倒计时的走字在 AmbientBar 内 ref 直改。
   const ambientTodos = useMemo(() => todos.filter((t) => !t.done && !t.archived), [todos])
+  const todosDoneToday = useMemo(() => {
+    const d = new Date()
+    const t0 = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+    return todos.filter((t) => t.done && !t.archived && (t.doneAt || 0) >= t0).length
+  }, [todos])
   useEffect(() => {
     // 「换一件」的排除项被完成/删除后自动复位
     if (ambientTodoExclude != null && !ambientTodos.some((t) => t.id === ambientTodoExclude)) setAmbientTodoExclude(null)
@@ -863,9 +905,11 @@ export function App(): React.JSX.Element {
   const matchRepoByCwd = useCallback((cwd: string): { path: string } | undefined => {
     const key = cwd.trim().replace(/[\\/]+$/, '').toLowerCase()
     if (!key) return undefined
+    const under = (a: string, b: string): boolean => a === b || a.startsWith(b + '\\') || a.startsWith(b + '/')
     return reposListRef.current.find((r) => {
       const p = r.path.trim().replace(/[\\/]+$/, '').toLowerCase()
-      return p && (key.startsWith(p) || p.startsWith(key))
+      // 路径边界：E:\work\app 不能匹配 E:\work\apps
+      return !!p && (under(key, p) || under(p, key))
     })
   }, [])
   // R8-1 终端命令完成 → 仓库分区该 cwd 的 git 重查（同 cwd 8s 节流，命令连发不刷爆）
@@ -896,7 +940,7 @@ export function App(): React.JSX.Element {
   const attentionSig = [
     ...pendingLoud.map((p) => p.requestId || p.id),
     ...waiting.map((w) => w.id),
-    ...todos.filter((t) => !t.done && t.due && t.due <= now).map((t) => String(t.id))
+    ...todos.filter((t) => !t.done && !t.archived && t.due && t.due <= now).map((t) => String(t.id))
   ].join('|')
   const snoozed = snoozeSig !== '' && snoozeSig === attentionSig
   const dueHeld = hasDueTodo && Date.now() < todoSnoozeUntil
@@ -961,7 +1005,7 @@ export function App(): React.JSX.Element {
   const revealedRef = useRef(false); revealedRef.current = revealed
   // 全屏覆盖层（截图问AI / 闪念胶囊 / 命令面板）打开时，窗口必须保持可点击，
   // 否则 onMove 会把它翻回点击穿透 → 覆盖层收不到点击 = 界面"卡死"。
-  const anyOverlay = capsuleOpen || paletteOpen || brainOpen || kbOpen || !!studio || themeDesignerOpen || calcOpen || learnOpen || !!shotImg || !!shotStudio || superStudioOpen
+  const anyOverlay = capsuleOpen || paletteOpen || brainOpen || kbOpen || !!studio || themeDesignerOpen || calcOpen || learnOpen || !!shotImg || !!shotStudio || superStudioOpen || notesOverlay || shortcutsOverlay
   const overlayRef = useRef(false); overlayRef.current = anyOverlay
   const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   /** 用户主动收起后，指针还停在折叠条上时不要被 hover 立刻弹回；离开岛后解除。 */
@@ -1033,11 +1077,15 @@ export function App(): React.JSX.Element {
       if (focusActive || hasPending) setNow(Date.now())
       if (focusUntil > 0 && Date.now() >= focusUntil) {
         setFocusUntil(0)
+        if (focusTodoId != null) {
+          setTodos((l) => l.map((t) => (t.id === focusTodoId ? { ...t, spent: (t.spent || 0) + 25 } : t)))
+          setFocusTodoId(null)
+        }
         showToast(pendingLoud.length ? `专注结束 · 期间累积 ${pendingLoud.length} 个待处理请求` : '专注结束 · 期间无待处理请求')
       }
     }, 1000)
     return () => clearInterval(t)
-  }, [focusActive, hasPending, focusUntil, pendingLoud.length])
+  }, [focusActive, hasPending, focusUntil, focusTodoId, pendingLoud.length])
 
   // 番茄钟节拍：逐秒刷新 + 阶段自然结束时切换（专注完成计一次 → 喂复盘/洞察）
   useEffect(() => {
@@ -1113,8 +1161,12 @@ export function App(): React.JSX.Element {
       uiZoom,
       cornerR,
       feedSources,
-      feedItems: feedItems.slice(0, 200),
-      feedHidden: feedHidden.slice(0, 300),
+      feedItems: (() => {
+        const pinned = feedItems.filter((i) => i.fav || i.signalStatus || (i.projectIds?.length || 0) > 0)
+        const pinnedIds = new Set(pinned.map((i) => i.id))
+        return [...pinned, ...feedItems.filter((i) => !pinnedIds.has(i.id)).slice(0, 200)]
+      })(),
+      feedHidden: feedHidden.slice(0, 500),
       feedAiEnrich,
       feedInterests,
       feedMinScore,
@@ -1125,12 +1177,12 @@ export function App(): React.JSX.Element {
       activityLog: activityLog.filter((a) => a.ts >= Date.now() - 14 * 86400_000).slice(0, 300),
       // 验收台：最近 60 条会话留档（含人工处置状态）
       // 只压持久化副本：最近 10 条保留全文，旧的截短计划/回复/输出，避免 config.json 无限膨胀
-      acceptance: compactAcceptance(acceptance),
+      acceptance: compactAcceptance(acceptance, 10, 60),
       reviews,
       // 番茄钟：进行中的计时（跨重启续上）+ 每日完成计数
       pomo: pomo.phase === 'idle' ? undefined : pomo,
       pomoDone,
-      notes: notes.slice(0, 400),
+      notes,
       llm: {
         provider: llm.provider, model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey,
         saved: llm.saved, modelLists: llm.modelLists, profiles: llm.profiles,
@@ -1170,7 +1222,7 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const check = (): void => {
       const nowMs = Date.now()
-      const due = todos.filter((t) => !t.done && t.due && t.due <= nowMs)
+      const due = todos.filter((t) => !t.done && !t.archived && t.due && t.due <= nowMs)
       setDueCount(due.length)
       const fresh = due.filter((t) => !t.notified)
       if (fresh.length > 0 && Date.now() >= todoSnoozeUntilRef.current) {
@@ -1278,7 +1330,7 @@ export function App(): React.JSX.Element {
     const push = (): void => {
       const s = widgetSrcRef.current
       const nowMs = Date.now()
-      const open = s.todos.filter((t) => !t.done)
+      const open = s.todos.filter((t) => !t.done && !t.archived)
       const nextM = s.meetings.filter((m) => m.start > nowMs).sort((a, b) => a.start - b.start)[0]
       // 下一个要做的：置顶优先 → 优先级(1紧急最靠前) → 最近截止
       const focus = [...open].sort((a, b) => Number(b.pinned || 0) - Number(a.pinned || 0) || (a.priority || 3) - (b.priority || 3) || (a.due || Infinity) - (b.due || Infinity))[0]
@@ -1310,11 +1362,12 @@ export function App(): React.JSX.Element {
   // 挂件「AI 速览」：模型就绪时定期生成一句极短的当下提点（启用即生成，之后每 10 分钟刷新）
   // 注：此处内联判定 llm 是否就绪，因为 llmReady 常量在本效果之后才声明（避免 TDZ）
   useEffect(() => {
-    if (!settings.desktopWidget || !(llm.apiKey && llm.model)) { setWidgetBrief(''); return }
+    const keyless = !!PROVIDERS.find((item) => item.key === llm.provider)?.keyless
+    if (!settings.desktopWidget || !llm.model || (!llm.apiKey && !keyless)) { setWidgetBrief(''); return }
     const gen = (): void => {
       const s = widgetSrcRef.current
       const nowMs = Date.now()
-      const open = s.todos.filter((t) => !t.done)
+      const open = s.todos.filter((t) => !t.done && !t.archived)
       const due = open.filter((t) => t.due && t.due <= nowMs)
       const nextM = s.meetings.filter((m) => m.start > nowMs).sort((a, b) => a.start - b.start)[0]
       const ctx =
@@ -1329,7 +1382,7 @@ export function App(): React.JSX.Element {
     gen()
     const t = setInterval(gen, 10 * 60 * 1000)
     return () => clearInterval(t)
-  }, [settings.desktopWidget, llm.apiKey, llm.model])
+  }, [settings.desktopWidget, llm.apiKey, llm.model, llm.provider, llm.baseUrl])
   // 最终勿扰态变化 → 告知主进程（真则不自动弹窗/响铃）+ 进入时提示一次
   useEffect(() => {
     island.setDnd(dndActive)
@@ -1374,7 +1427,7 @@ export function App(): React.JSX.Element {
     }
     if (r.kind === 'note') {
       const n3 = Date.now()
-      setNotes((l) => [{ id: n3, emoji: r.emoji || '💡', title: r.text.slice(0, 40), md: text, color: 'amber', tags: r.tags || [], createdAt: n3, updatedAt: n3 }, ...l].slice(0, 400))
+      setNotes((l) => [{ id: n3, emoji: r.emoji || '💡', title: r.text.slice(0, 40), md: text, color: 'amber', tags: r.tags || [], createdAt: n3, updatedAt: n3 }, ...l])
       return { result: r, feedback: `已存为灵感便签` }
     }
     // ask：切到问答并发送
@@ -1858,7 +1911,7 @@ export function App(): React.JSX.Element {
     island.decide({ requestId: a.requestId, decision: 'allow' })
     if (settings.ambientBar) setAmbientCelebrate({ tier: 'mid', at: Date.now() })
   }, [settings.ambientBar])
-  const decide = useCallback((a: AgentVM, d: 'allow' | 'deny'): void => {
+  const decide = useCallback((a: AgentVM, d: 'allow' | 'deny', reason?: string): void => {
     if (!a.requestId) return
     const risk = riskOf(a.command)
     // 计划审阅不做危险两步确认（command 是计划全文而非命令）
@@ -1867,7 +1920,7 @@ export function App(): React.JSX.Element {
       return
     }
     setArmed((m) => { const n = { ...m }; delete n[a.requestId!]; return n })
-    island.decide({ requestId: a.requestId, decision: d })
+    island.decide({ requestId: a.requestId, decision: d, ...(d === 'deny' && reason?.trim() ? { reason: reason.trim().slice(0, 1000) } : {}) })
     // 完成庆祝中档（spec §3.3）：审批通过=勾分段（迷你条启用时）
     if (settings.ambientBar && d === 'allow') setAmbientCelebrate({ tier: 'mid', at: Date.now() })
   }, [armed, settings.ambientBar])
@@ -2175,7 +2228,7 @@ export function App(): React.JSX.Element {
       const items = feedItems.slice(0, 8)
       text = `【资讯清单】\n${items.map((it) => `- ${it.title}${it.sourceName ? `（${it.sourceName}）` : ''}`).join('\n') || '暂无资讯'}`
     } else {
-      const open = todos.filter((t) => !t.done && t.status !== 'done').slice(0, 12)
+      const open = todos.filter((t) => !t.done && !t.archived && t.status !== 'done').slice(0, 12)
       text = `【未完成待办】\n${open.map((t) => `- ${t.text}${t.due ? `（截止 ${new Date(t.due).toLocaleString('zh-CN')}）` : ''}`).join('\n') || '暂无未完成待办'}`
     }
     if (!text) return '没有可用内容'
@@ -2198,7 +2251,7 @@ export function App(): React.JSX.Element {
     setNotes((list) => [{
       id: now2, emoji: '🔬', title: `回答分析 · ${new Date(now2).toLocaleString('zh-CN')}`,
       md: text, color: 'emerald', tags: ['回答分析'], createdAt: now2, updatedAt: now2
-    }, ...list].slice(0, 400))
+    }, ...list])
     showToast('分析已存为便签')
   }, [showToast])
 
@@ -2214,7 +2267,7 @@ export function App(): React.JSX.Element {
     const history = historyFromThread(list.slice(0, qIndex), 12, activeAskBranchRef.current.memory || '')
     const branchId = activeAskBranchRef.current.id
     const prompt = buildQuotedPrompt(q.quotes || [], q.text || '')
-    patchAskBranchMessages(branchId, (msgs) => msgs.map((m, i) => i === msgIndex ? { role: 'agent', typing: true, ts: Date.now() } : m))
+    patchAskBranchMessages(branchId, (msgs) => msgs.map((m, i) => i === msgIndex ? { ...m, typing: true, blocks: undefined, live: undefined, ts: Date.now() } : m))
     fetchReply('ask', prompt, q.attachments || [], deep, history, branchId, q.answerMethodId)
   }, [fetchReply, patchAskBranchMessages, showToast])
 
@@ -2245,6 +2298,8 @@ export function App(): React.JSX.Element {
     const list = threadsRef.current['ask'] || []
     const answer = list[msgIndex]
     if (!answer || answer.role !== 'agent') return
+    // 只有最后一条回答能续写：否则续写结果会落到会话末尾，与中间插入的后续问答顺序错乱
+    if (msgIndex !== list.length - 1) { showToast('继续生成只支持最后一条回答'); return }
     if (conversationBusy(list)) { showToast('当前回答尚未完成，请稍候'); return }
     const history = historyFromThread(list.slice(0, msgIndex + 1), 16, activeAskBranchRef.current.memory || '')
     const branchId = activeAskBranchRef.current.id
@@ -2259,7 +2314,8 @@ export function App(): React.JSX.Element {
     return {
       ...activeAskBranch,
       title: activeAskBranch.title === '新会话' ? conversationTitle(msgs) : activeAskBranch.title,
-      msgs: compactChatMessages(msgs),
+      // 内存归档保留全文；只有 save-state 落盘时才压缩，切回分支不能丢早期消息
+      msgs,
       updatedAt: Date.now()
     }
   }, [activeAskBranch])
@@ -2497,6 +2553,8 @@ export function App(): React.JSX.Element {
     const branchId = activeAskBranchRef.current.id
     const analysisMethod = analysisMethodById(action, analysisMethodDefs)
     const analysisDeep = deep || DEEP_ANALYSIS_ACTIONS.has(action)
+    // 消息身份：流式/删除/重答会让下标漂移，回填前必须确认还是同一条回答
+    const targetTs = msgs[msgIndex]?.ts
     const question = [...msgs.slice(0, msgIndex)].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text?.trim() || ''
     const branchInstruction = activeAskBranchRef.current.instruction?.trim() || ''
     const targetAnswer = conversationToMarkdown([msgs[msgIndex]]).slice(0, 18000)
@@ -2510,9 +2568,13 @@ export function App(): React.JSX.Element {
     const createdAt = Date.now()
     const analysisId = `${action}:${createdAt}`
     const attachAnalysis = (blocks: Block[], streaming = false): void => {
-      patchAskBranchMessages(branchId, (messages) => upsertAnswerAnalysis(messages, msgIndex, {
-        id: analysisId, action, label: analysisMethod.label, blocks, createdAt, streaming
-      }))
+      patchAskBranchMessages(branchId, (messages) => {
+        const target = messages[msgIndex]
+        if (!target || target.role !== 'agent' || (targetTs != null && target.ts !== targetTs)) return messages
+        return upsertAnswerAnalysis(messages, msgIndex, {
+          id: analysisId, action, label: analysisMethod.label, blocks, createdAt, streaming
+        })
+      })
     }
     // 流式中的活消息 → 分析卡 blocks（思考折叠 + 正文；保持同一张卡逐步长出来）
     const liveBlocks = (message: ChatMessage): Block[] => {
@@ -2537,8 +2599,18 @@ export function App(): React.JSX.Element {
         await runAgentStream(eng, prompt, false, [], () => {}, (blocks) => {
           const text = blocks.filter((b) => b.t === 'p' || b.t === 'code' || b.t === 'ul').map((b) => b.text || (b.items || []).join('\n')).join('\n').trim()
           if (!text) { fail(`本机 ${label} 未返回内容`); return }
-          const list = text.split(/\r?\n/).map((line) => line.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4)
-          patchAskBranchMessages(branchId, (messages) => messages.map((message, index) => index === msgIndex ? { ...message, suggestions: list } : message))
+          // 本机 Agent 收尾常把 JSON 数组塞进一个 p 块：先按 JSON 解，失败再按行降级
+          let list: string[] = []
+          try {
+            const s = text.indexOf('['), e = text.lastIndexOf(']')
+            const parsed = JSON.parse(s >= 0 && e > s ? text.slice(s, e + 1) : text)
+            if (Array.isArray(parsed)) list = parsed.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 4)
+          } catch { list = text.split(/\r?\n/).map((line) => line.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4) }
+          patchAskBranchMessages(branchId, (messages) => {
+            const target = messages[msgIndex]
+            if (!target || target.role !== 'agent' || (targetTs != null && target.ts !== targetTs)) return messages
+            return messages.map((message, index) => index === msgIndex ? { ...message, suggestions: list } : message)
+          })
         }, 'default')
         return
       }
@@ -2561,7 +2633,11 @@ export function App(): React.JSX.Element {
         const parsed = JSON.parse(start >= 0 && end > start ? res.text.slice(start, end + 1) : res.text)
         if (Array.isArray(parsed)) suggestions = parsed.map(String).map((item) => item.trim()).filter(Boolean).slice(0, 4)
       } catch { suggestions = res.text.split(/\r?\n/).map((line) => line.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4) }
-      patchAskBranchMessages(branchId, (messages) => messages.map((message, index) => index === msgIndex ? { ...message, suggestions } : message))
+      patchAskBranchMessages(branchId, (messages) => {
+        const target = messages[msgIndex]
+        if (!target || target.role !== 'agent' || (targetTs != null && target.ts !== targetTs)) return messages
+        return messages.map((message, index) => index === msgIndex ? { ...message, suggestions } : message)
+      })
       return
     }
     const history = historyFromThread(msgs.slice(0, msgIndex + 1), 16, activeAskBranchRef.current.memory || '')
@@ -2613,6 +2689,7 @@ export function App(): React.JSX.Element {
     const lastUserStableIndex = stableMessages.indexOf(lastUserEntry!)
     const targetAgentEntry = stableMessages.find(({ message }, index) => index > lastUserStableIndex && message.role === 'agent')
     if (!targetAgentEntry) { showToast('当前问题还没有可附着的回答'); return }
+    const targetAgentTs = targetAgentEntry.message.ts
     const history = historyFromThread(msgs.slice(0, lastUserStableIndex), 16, activeAskBranchRef.current.memory || '')
     const instruction = activeAskBranchRef.current.instruction?.trim()
     const system = systemFor('ask', deep) + (instruction ? `\n\n本会话额外指令：\n${instruction}` : '')
@@ -2636,6 +2713,8 @@ export function App(): React.JSX.Element {
       }
       const createdAt = Date.now()
       patchAskBranchMessages(branchId, (messages) => {
+        const target = messages[targetAgentEntry.index]
+        if (!target || target.role !== 'agent' || (targetAgentTs != null && target.ts !== targetAgentTs)) return messages
         const withVariants = messages.map((message, index) => index === targetAgentEntry.index ? { ...message, variants } : message)
         return summaryBlocks
           ? upsertAnswerAnalysis(withVariants, targetAgentEntry.index, { id: `council:${createdAt}`, action: 'council', label: mode === 'consensus' ? '多模型汇总' : '分歧比较', blocks: summaryBlocks, createdAt })
@@ -2801,12 +2880,10 @@ export function App(): React.JSX.Element {
   // ===== 灵感便签：AI 生成 / AI 语义搜索 / 手动增删改 =====
   const noteAdd = useCallback((): void => {
     const now2 = Date.now()
-    setNotes((l) => [{ id: now2, emoji: '📝', title: '新便签', md: '在这里写下你的灵感…\n\n- 支持 **Markdown**\n- 代码块 / 链接 / 图片外链', color: 'emerald', tags: [], createdAt: now2, updatedAt: now2 }, ...l].slice(0, 400))
+    setNotes((l) => [{ id: now2, emoji: '📝', title: '新便签', md: '在这里写下你的灵感…\n\n- 支持 **Markdown**\n- 代码块 / 链接 / 图片外链', color: 'emerald', tags: [], createdAt: now2, updatedAt: now2 }, ...l])
   }, [])
   const noteUpdate = useCallback((n: StickyNote): void => {
     setNotes((l) => l.map((x) => (x.id === n.id ? n : x)))
-    // 若该便签已钉屏，同步更新浮贴
-    island.stickyPush({ id: n.id, emoji: n.emoji, title: n.title, md: n.md, color: n.color })
   }, [])
   // patch 基于 setState updater 内的最新便签计算（含函数式 patch），异步回写不会覆盖期间的并发修改
   const notePatch = useCallback((id: number, patch: Partial<StickyNote> | ((cur: StickyNote) => Partial<StickyNote>)): void => {
@@ -2815,25 +2892,27 @@ export function App(): React.JSX.Element {
       const q = typeof patch === 'function' ? patch(x) : patch
       return { ...x, ...q, updatedAt: Date.now() }
     }))
-    const prev = notesRef.current.find((x) => x.id === id)
-    if (prev?.pinned) {
-      const q = typeof patch === 'function' ? patch(prev) : patch
-      const m = { ...prev, ...q }
-      island.stickyPush({ id: m.id, emoji: m.emoji, title: m.title, md: m.md, color: m.color })
-    }
   }, [])
-  const noteAddFull = useCallback((n: StickyNote): void => setNotes((l) => [n, ...l].slice(0, 400)), [])
+  // 钉屏浮贴跟随便签状态同步：主进程对不存在的窗口是 no-op，因此推全部便签；
+  // 回收站里的便签要关闭浮贴，避免桌面一直显示已删除内容。
+  useEffect(() => {
+    for (const n of notes) {
+      if (n.trashed) island.closeSticky(n.id)
+      else island.stickyPush({ id: n.id, emoji: n.emoji, title: n.title, md: n.md, color: n.color })
+    }
+  }, [notes])
+  const noteAddFull = useCallback((n: StickyNote): void => setNotes((l) => [n, ...l]), [])
   const pinNoteDesktop = useCallback((n: StickyNote): void => {
     island.toggleSticky({ id: n.id, emoji: n.emoji, title: n.title, md: n.md, color: n.color })
   }, [])
   const openStudioNote = useCallback((n: StickyNote): void => { setRevealed(true); setStudio({ id: n.id, title: n.title, md: n.md }) }, [])
-  const noteDelete = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, trashed: true, updatedAt: Date.now() } : x))), []) // 软删到回收站
+  const noteDelete = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id && !x.locked ? { ...x, trashed: true, trashedAt: Date.now() } : x))), []) // 软删到回收站；锁定便签不参与
   const noteTogglePin = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))), [])
   const noteStar = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, starred: !x.starred } : x))), [])
-  const noteRestore = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, trashed: false } : x))), [])
-  const notePurge = useCallback((id: number): void => setNotes((l) => l.filter((x) => x.id !== id)), [])
-  const noteBatchColor = useCallback((ids: number[], color: string): void => setNotes((l) => l.map((x) => (ids.includes(x.id) ? { ...x, color, updatedAt: Date.now() } : x))), [])
-  const noteBatchTrash = useCallback((ids: number[]): void => setNotes((l) => l.map((x) => (ids.includes(x.id) ? { ...x, trashed: true } : x))), [])
+  const noteRestore = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, trashed: false, trashedAt: undefined } : x))), [])
+  const notePurge = useCallback((id: number): void => setNotes((l) => l.filter((x) => x.id !== id || x.locked)), [])
+  const noteBatchColor = useCallback((ids: number[], color: string): void => setNotes((l) => l.map((x) => (ids.includes(x.id) && !x.locked ? { ...x, color, updatedAt: Date.now() } : x))), [])
+  const noteBatchTrash = useCallback((ids: number[]): void => setNotes((l) => l.map((x) => (ids.includes(x.id) && !x.locked ? { ...x, trashed: true, trashedAt: Date.now() } : x))), [])
   // AI 生成：文本直接整理；URL 先抓正文再整理
   const aiCreateNote = useCallback(async (input: string): Promise<string> => {
     const L = llmRef.current
@@ -2846,18 +2925,19 @@ export function App(): React.JSX.Element {
       content = r.text
       source = input
     }
-    const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, noteSystemPrompt(), content.slice(0, 24000), true)
+    // continueOnLength：长文排版输出超过模型上限时自动续写，避免只写回前 1/4
+    const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, noteSystemPrompt(), content.slice(0, 24000), true, undefined, true)
     if (!res.ok) return `AI 请求失败：${res.error || '未知错误'}`
     const parsed = parseAiNote(res.text)
     if (!parsed) return 'AI 返回的格式无法解析，请重试一次'
     const now2 = Date.now()
-    setNotes((l) => [{ id: now2, ...parsed, source, createdAt: now2, updatedAt: now2 }, ...l].slice(0, 400))
+    setNotes((l) => [{ id: now2, ...parsed, source, createdAt: now2, updatedAt: now2 }, ...l] )
     return `✓ 已生成「${parsed.title}」`
   }, [])
   // AI 语义搜索：返回匹配 id；AI 不可用返回 null（界面回退关键词过滤）
   const aiSearchNotes = useCallback(async (q: string): Promise<number[] | null> => {
     const L = llmRef.current
-    const list = notesRef.current
+    const list = notesRef.current.filter((n) => !n.trashed)
     if (!llmUsable(L, L.provider) || list.length === 0) return null
     const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, '你是精准的检索助手，只输出 JSON 数组，不输出任何其它文字。', noteSearchPrompt(list, q), false)
     if (!res.ok) return null
@@ -2876,10 +2956,11 @@ export function App(): React.JSX.Element {
       const d0 = new Date(); const today = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime()
       // 队列：未处理的，今天的排前（新→旧），其后按时间新→旧
       const queue = feedItemsRef.current
-        .filter((i) => !i.processed)
+        .filter((i) => !i.processed && !i.procError)
         .sort((a, b) => Number(b.pubDate >= today) - Number(a.pubDate >= today) || b.pubDate - a.pubDate)
         .slice(0, 20)
       setFeedProc({ active: true, current: '', done: 0, total: queue.length })
+      let failed = 0
       for (let i = 0; i < queue.length; i++) {
         const item = queue[i]
         setFeedProc({ active: true, current: item.title.slice(0, 40), done: i, total: queue.length })
@@ -2897,20 +2978,28 @@ export function App(): React.JSX.Element {
           true
         )
         const parsed = res.ok ? parseProcess(res.text) : null
-        // ③ 逐条落地。低于门槛 = 不满足要求 → 直接清出（进 hidden 防回流），收藏例外
-        if (parsed && parsed.score < feedMinRef.current && !feedItemsRef.current.find((x) => x.id === item.id)?.fav) {
+        const currentItem = feedItemsRef.current.find((x) => x.id === item.id)
+        const pinnedIntelligence = !!currentItem && (currentItem.fav === true || !!currentItem.signalStatus || (currentItem.projectIds?.length || 0) > 0)
+        // ③ 逐条落地。低于门槛 = 不满足要求 → 直接清出（进 hidden 防回流），收藏/项目情报例外
+        if (parsed && parsed.score < feedMinRef.current && !pinnedIntelligence) {
           setFeedItems((list) => list.filter((it) => it.id !== item.id))
           setFeedHidden((h) => [item.id, ...h].slice(0, 500))
+        } else if (parsed) {
+          setFeedItems((list) => list.map((it) => (it.id === item.id ? { ...it, processed: true, procError: undefined, score: parsed.score, tag: parsed.tag, brief: parsed.brief, summary: parsed.summary || undefined } : it)))
         } else {
-          setFeedItems((list) => list.map((it) => (it.id === item.id ? { ...it, processed: true, ...(parsed ? { score: parsed.score, tag: parsed.tag, brief: parsed.brief, summary: parsed.summary || undefined } : {}) } : it)))
+          // 失败不能标记 processed：保留原条目并记录原因，用户可手动重试；绝不静默丢文章
+          failed++
+          const why = res.ok ? 'AI 返回格式无法解析' : (res.error || 'AI 请求失败')
+          setFeedItems((list) => list.map((it) => (it.id === item.id ? { ...it, procError: why } : it)))
         }
         await new Promise((r) => setTimeout(r, 250))
       }
+      if (failed) showToast(`资讯评分失败 ${failed} 条（已保留，可在条目上重试）`)
     } finally {
       procBusyRef.current = false
       setFeedProc((s) => ({ ...s, active: false, current: '' }))
     }
-  }, [])
+  }, [showToast])
 
   const refreshFeeds = useCallback(async (): Promise<void> => {
     if (feedBusyRef.current) return
@@ -2919,13 +3008,16 @@ export function App(): React.JSX.Element {
     try {
       // 存量清扫：历史遗留的已评低分条目一并清出（收藏例外）——"全部"里不再显示与需求无关的
       const min = feedMinRef.current
-      const purged = feedItemsRef.current.filter((i) => !i.fav && i.score !== undefined && i.score < min).map((i) => i.id)
+      const purged = feedItemsRef.current.filter((i) => !i.fav && !i.signalStatus && !(i.projectIds?.length) && i.score !== undefined && i.score < min).map((i) => i.id)
       if (purged.length) {
         setFeedItems((list) => list.filter((i) => !purged.includes(i.id)))
         setFeedHidden((h) => [...purged, ...h].slice(0, 500))
       }
       const enabled = feedSourcesRef.current.filter((s) => s.enabled)
-      const results = await Promise.all(enabled.map((s) => island.rssFetch(s.url).then((r) => ({ s, r }))))
+      // 每个源单独兜错：一个源 rejects 不能让整轮刷新中断，失败源要显式告诉用户
+      const results = await Promise.all(enabled.map((s) => island.rssFetch(s.url)
+        .then((r) => ({ s, r }))
+        .catch((err) => ({ s, r: { ok: false as const, error: err instanceof Error ? err.message : String(err) } }))))
       const known = new Set(feedItemsRef.current.map((i) => i.id))
       const hidden = new Set(feedHiddenRef.current)
       const d0 = new Date(); const todayStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime()
@@ -2941,14 +3033,26 @@ export function App(): React.JSX.Element {
           // 规则预筛：融资/商业/人事/营销类标题直接拒收（进 hidden 防明天重试）
           if (titleBlocked(it.title)) { blocked.push(id); continue }
           known.add(id)
-          fresh.push({ id, sourceName: s.name, title: it.title, link: it.link, pubDate: it.pubDate, desc: it.desc })
+          fresh.push({ id, sourceId: s.id, sourceName: s.name, title: it.title, link: it.link, pubDate: it.pubDate, desc: it.desc })
         }
       }
       if (blocked.length) setFeedHidden((h) => [...blocked, ...h].slice(0, 500))
       if (fresh.length) {
-        setFeedItems((list) => [...fresh, ...list].sort((a, b) => b.pubDate - a.pubDate).slice(0, 400))
+        setFeedItems((list) => {
+          const merged = [...fresh, ...list].sort((a, b) => b.pubDate - a.pubDate)
+          // 收藏/项目情报/信号不能被容量裁剪挤掉（旧实现按 pubDate 直接 slice，会把旧收藏永久丢失）
+          const pinned = merged.filter((i) => i.fav || i.signalStatus || (i.projectIds?.length || 0) > 0)
+          const rest = merged.filter((i) => !(i.fav || i.signalStatus || (i.projectIds?.length || 0) > 0))
+          return [...pinned, ...rest.slice(0, Math.max(0, 800 - pinned.length))].sort((a, b) => b.pubDate - a.pubDate)
+        })
       }
-      setFeedLastRefresh(Date.now())
+      const failures = results.filter((x) => !x.r.ok)
+      if (failures.length) {
+        const names = failures.slice(0, 3).map((x) => x.s.name).join('、')
+        showToast(`资讯源抓取失败 ${failures.length} 个：${names}${failures.length > 3 ? ' 等' : ''}`)
+      }
+      // 全部源失败时保留旧的"刷新于"时间，不给出成功假象
+      if (!enabled.length || failures.length < enabled.length) setFeedLastRefresh(Date.now())
     } finally {
       feedBusyRef.current = false
       setFeedRefreshing(false)
@@ -2978,7 +3082,7 @@ export function App(): React.JSX.Element {
     const report = parseDaily(res.text)
     if (!report) return '✗ AI 返回格式无法解析，请重试'
     const json = JSON.stringify(report)
-    const key = `${d0.getFullYear()}-${d0.getMonth() + 1}-${d0.getDate()}`
+    const key = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`
     setFeedDailies((m) => { const next = { ...m, [key]: json }; const keys = Object.keys(next).sort(); while (keys.length > 14) delete next[keys.shift()!]; return next })
     return json
   }, [])
@@ -3031,9 +3135,9 @@ export function App(): React.JSX.Element {
     try {
       const m = String(res.text || '').match(/\[[\s\S]*\]/)
       const arr = m ? (JSON.parse(m[0]) as unknown[]) : []
-      const subs = arr.map((x) => String(x).slice(0, 40)).filter(Boolean).slice(0, 6)
+      const subs = arr.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean).slice(0, 6)
       if (!subs.length) return 'AI 未返回有效步骤'
-      setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), ...subs.map((text, i) => ({ id: Date.now() * 10 + i, text, done: false }))] } : t)))
+      setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), ...subs.map((text) => ({ id: Date.now() * 10 + (subSeq.current++ % 10), text, done: false }))] } : t)))
       return `✓ 已拆解为 ${subs.length} 个子步骤`
     } catch {
       return 'AI 返回无法解析'
@@ -3090,6 +3194,7 @@ export function App(): React.JSX.Element {
 
   // ===== 待办操作 =====
   const todoSeq = useRef(0)
+  const subSeq = useRef(0)
   const todoAdd = (text: string, due?: number, priority: 1 | 2 | 3 = 3, repeat: TodoItem['repeat'] = 'none'): void =>
     // id 加自增偏移：AI 批量添加在同一毫秒内不会撞 id
     setTodos((l) => [...l, { id: Date.now() * 100 + (todoSeq.current++ % 100), text, due, done: false, notified: false, priority, repeat, projectId: activeProject?.id, project: activeProject?.name, createdAt: Date.now() }])
@@ -3108,14 +3213,19 @@ export function App(): React.JSX.Element {
     const items = parseAiTodos(res.text)
     if (items.length === 0) {
       todoAdd(input)
-      return '未能解析出结构化信息，已按原文添加为普通待办'
+      return '✓ AI 未解析出结构化信息，已按原文添加为普通待办'
     }
     items.forEach((it) => todoAdd(it.text, it.due, it.priority ?? 3, it.repeat ?? 'none'))
     const withTime = items.filter((i) => i.due).length
     return `✓ 已添加 ${items.length} 条待办${withTime ? `（${withTime} 条带定时提醒）` : ''}`
   }, [activeProject])
   const todoToggle = (id: number): void =>
-    setTodos((l) => l.map((t) => (t.id === id ? { ...t, done: !t.done, doneAt: !t.done ? Date.now() : undefined } : t)))
+    setTodos((l) => l.map((t) => {
+      if (t.id !== id) return t
+      const done = !t.done
+      // 同步 status：否则在列表里完成一条"进行中"任务后，看板仍把它留在进行中列
+      return { ...t, done, doneAt: done ? Date.now() : undefined, status: done ? 'done' : 'todo' }
+    }))
   const todoPin = (id: number): void => setTodos((l) => l.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t)))
   // 看板：设状态并同步 done（已完成→done=true 记时间）
   const todoSetStatus = (id: number, status: 'todo' | 'doing' | 'done'): void =>
@@ -3125,9 +3235,14 @@ export function App(): React.JSX.Element {
     setTodos((l) =>
       l.map((t) => {
         if (t.id !== id) return t
-        const base = t.due ? new Date(t.due) : new Date(new Date().setHours(9, 0, 0, 0))
         const next = new Date(Date.now() + 86400000)
-        next.setHours(base.getHours(), base.getMinutes(), 0, 0)
+        // 非法时间戳（旧数据/手改）不能参与 setHours，否则 due 变 NaN、任务永久失联
+        if (t.due && Number.isFinite(t.due)) {
+          const base = new Date(t.due)
+          next.setHours(base.getHours(), base.getMinutes(), 0, 0)
+        } else {
+          next.setHours(9, 0, 0, 0)
+        }
         return { ...t, due: next.getTime(), notified: false }
       })
     )
@@ -3135,10 +3250,16 @@ export function App(): React.JSX.Element {
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, text, due, notified: due && due > Date.now() ? false : t.notified } : t)))
   const todoDelete = (id: number): void => setTodos((l) => l.filter((t) => t.id !== id))
   // 通用补丁更新（新增待办功能统一走这条：标签/预估/归档/投入时长等）
-  const todoPatch = (id: number, patch: Partial<TodoItem>): void => setTodos((l) => l.map((t) => (t.id === id ? { ...t, ...patch } : t)))
+  const todoPatch = (id: number, patch: Partial<TodoItem>): void => setTodos((l) => l.map((t) => {
+    if (t.id !== id) return t
+    const next = { ...t, ...patch }
+    // 改过提醒时间就要重新允许响铃，否则 AI 排期/手改 due 后永远不提醒
+    if ('due' in patch) next.notified = false
+    return next
+  }))
   // 批量新增（AI 规划/拆解一次进多条）
   const todoBulkAdd = (items: Array<Pick<TodoItem, 'text'> & Partial<TodoItem>>): void =>
-    setTodos((l) => [...items.map((it, i) => ({ ...it, id: Date.now() + i, text: it.text, done: false, status: it.status || 'todo', projectId: it.projectId || activeProject?.id, project: it.project || activeProject?.name, createdAt: Date.now() + i })), ...l])
+    setTodos((l) => [...items.map((it) => ({ ...it, id: Date.now() * 100 + (todoSeq.current++ % 100), text: it.text, done: false, status: it.status || 'todo', projectId: it.projectId || activeProject?.id, project: it.project || activeProject?.name, createdAt: Date.now() })), ...l])
   const todoSnooze = (id: number, minutes: number): void =>
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, due: Date.now() + minutes * 60000, notified: false } : t)))
   const todoCyclePriority = (id: number): void =>
@@ -3146,7 +3267,7 @@ export function App(): React.JSX.Element {
   const todoClearDone = (): void => setTodos((l) => l.filter((t) => !t.done))
   const todoSetNote = (id: number, note: string): void => setTodos((l) => l.map((t) => (t.id === id ? { ...t, note } : t)))
   const todoAddSub = (id: number, text: string): void =>
-    setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), { id: Date.now(), text, done: false }] } : t)))
+    setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), { id: Date.now() * 10 + (subSeq.current++ % 10), text, done: false }] } : t)))
   const todoToggleSub = (id: number, subId: number): void =>
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: (t.subs || []).map((s) => (s.id === subId ? { ...s, done: !s.done } : s)) } : t)))
   const todoDeleteSub = (id: number, subId: number): void =>
@@ -3154,6 +3275,7 @@ export function App(): React.JSX.Element {
   // 对某个待办开始 25 分钟专注（联动现有专注模式）
   const todoFocus = (t: TodoItem): void => {
     setFocusUntil(Date.now() + 25 * 60 * 1000)
+    setFocusTodoId(t.id)
     showToast(`🌙 已开始专注 25 分钟：${t.text.slice(0, 24)}`)
   }
   // 完成待办时来一声轻快提示音
@@ -3191,15 +3313,22 @@ export function App(): React.JSX.Element {
     clearTimeout(copyTimer.current)
     copyTimer.current = setTimeout(() => setCopiedId(null), 1800)
   }
-  const toggleFocus = (): void => setFocusUntil((f) => (f > 0 && Date.now() < f ? 0 : Date.now() + 25 * 60 * 1000))
+  const toggleFocus = (): void => {
+    const ending = focusUntil > 0 && Date.now() < focusUntil
+    setFocusUntil(ending ? 0 : Date.now() + 25 * 60 * 1000)
+    // 手动专注/提前退出不属于某个待办：清掉任务归属，避免 25 分钟记到上一个任务头上
+    setFocusTodoId(null)
+  }
   // 休息番茄（spec §3.10 完全态联动）：休息提醒点击 → 直接开 5 分钟休息番茄（复用专注系统，P2 专注环接管）
-  const startRestBreak = useCallback((): void => setFocusUntil(Date.now() + 5 * 60 * 1000), [])
+  const startRestBreak = useCallback((): void => { setFocusUntil(Date.now() + 5 * 60 * 1000); setFocusTodoId(null) }, [])
 
   // 拖拽投喂到问答
   const onDrop = (e: React.DragEvent): void => {
     e.preventDefault()
+    // 只接文件：看板/便签内部拖拽没有文件，不能被当成"投喂问答"
+    if (!e.dataTransfer?.files?.length) { setDropActive(false); return }
     // 真实读取拖入的文件（文本→内容注入提问；图片→dataURL 发视觉模型）
-    Array.from(e.dataTransfer?.files || []).forEach((f) => {
+    Array.from(e.dataTransfer.files).forEach((f) => {
       readAttachment(f).then((att) => onAttach('ask', att.type, att))
     })
     setDropActive(false); setRevealed(true); setTab('ask')
@@ -3212,7 +3341,7 @@ export function App(): React.JSX.Element {
       .filter((m) => dayKey(m.start) === dayKey(Date.now()))
       .sort((a, b) => a.start - b.start)
       .map((m) => ({ title: m.title, time: m.allDay ? '全天' : new Date(m.start).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }), link: m.link })),
-    todos: todos.filter((t) => !t.done).sort((a, b) => (a.priority || 3) - (b.priority || 3)).slice(0, 8).map((t) => t.text),
+    todos: todos.filter((t) => !t.done && !t.archived).sort((a, b) => (a.priority || 3) - (b.priority || 3)).slice(0, 8).map((t) => t.text),
     picks: feedItems.filter((i) => i.score !== undefined && i.score >= feedMinScore).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 4).map((i) => ({ title: i.title, brief: i.brief })),
     yesterday: reviews[`d:${dayKey(Date.now() - 86400_000)}`]
   }), [meetings, todos, feedItems, feedMinScore, reviews])
@@ -3268,16 +3397,21 @@ export function App(): React.JSX.Element {
       const def = shortcuts.find((s2) => s2.id === act.shortcutId)
       if (!def) { showToast(`定时任务「${rule.name}」找不到工作流，已跳过`); return }
       goTab('shortcuts')
-      setShortcutRunId(def.id)
+      if (!shortcutRunIdRef.current) { shortcutRunIdRef.current = def.id; setShortcutRunId(def.id) }
+      else shortcutQueueRef.current.push(def.id)
       showToast(`⏰ 定时任务${tag}：运行「${def.name}」`)
     } else if (act.kind === 'todo') {
-      todoQuickAdd(act.text.slice(0, 200), 'todo')
+      const text = typeof act.text === 'string' ? act.text : ''
+      if (!text.trim()) { showToast(`定时任务「${rule.name}」内容为空，已跳过`); return }
+      todoQuickAdd(text.slice(0, 500), 'todo')
       showToast(`⏰ 定时任务${tag}：已写入待办`)
     } else {
-      const lines = act.text.split('\n')
+      const text = typeof act.text === 'string' ? act.text : ''
+      if (!text.trim()) { showToast(`定时任务「${rule.name}」内容为空，已跳过`); return }
+      const lines = text.split('\n')
       const title = (lines[0] || '定时便签').slice(0, 30)
-      const now3 = Date.now()
-      noteAddFull({ id: now3, emoji: '⏰', title, md: lines.slice(1).join('\n').trim() || act.text, color: 'sky', tags: ['定时'], createdAt: now3, updatedAt: now3 })
+      const now3 = Date.now() * 100 + (noteSeq.current++ % 100)
+      noteAddFull({ id: now3, emoji: '⏰', title, md: lines.slice(1).join('\n').trim() || text, color: 'sky', tags: ['定时'], createdAt: now3, updatedAt: now3 })
       showToast(`⏰ 定时任务${tag}：已存为便签「${title}」`)
     }
   }
@@ -3409,10 +3543,10 @@ export function App(): React.JSX.Element {
             termRunning: termAmbient.running > 0,
             meetings: meetings.filter((m) => (m as unknown as { at?: number }).at ? (m as unknown as { at: number }).at > Date.now() - 3600_000 : true).slice(0, 5).map((m) => ({ title: m.title, at: (m as unknown as { at?: number }).at || Date.now() })),
             todosToday: ambientTodos.slice(0, 6).map((t) => ({ id: t.id, title: t.text, done: false })),
-            todosDone: todos.filter((t) => t.done).length,
+            todosDone: todosDoneToday,
             loop: superSnap ? { rules: Array.isArray(superSnap.rules) ? superSnap.rules.length : 0, todayRuns: Number((superSnap as unknown as { totals?: { todayRuns?: number } }).totals?.todayRuns ?? 0), pending: Number(needsYouLoud ?? 0) } : undefined
           }}
-          onToggleTodo={(id) => setTodos((list) => list.map((t) => (t.id === id ? { ...t, done: true, completedAt: Date.now() } : t)))}
+          onToggleTodo={(id) => todoToggleWithSound(id)}
           hud={ambientHud}
           onSnooze={(kind) => setAmbientSnoozes((list) => [...list.filter((s) => s.kind !== kind), { kind, remindAt: Date.now() + 15 * 60_000 }])}
           scene={ambientScene}
@@ -3465,6 +3599,8 @@ export function App(): React.JSX.Element {
             if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = undefined }
           }}
           onDragOver={(e) => {
+            // 内部拖拽（看板卡片等）不弹"投喂问答"遮罩
+            if (!Array.from(e.dataTransfer.types).includes('Files')) return
             e.preventDefault()
             if (!dropActive) setDropActive(true)
             // dragleave 在经过子元素/快速拖离时经常不触发（提示层卡死的根因）——改用 dragover 心跳：450ms 无心跳自动收起
@@ -3632,8 +3768,8 @@ export function App(): React.JSX.Element {
                       {key === 'agents' && (hasPending || hasWaiting) && <span className="ui-sonar" style={{ marginLeft: 2, display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'oklch(0.8 0.13 75)', verticalAlign: 'middle' }} />}
                       {key === 'accept' && pending.some((a) => a.isPlan) && <span className="ui-sonar" style={{ marginLeft: 2, display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'oklch(0.8 0.13 75)', verticalAlign: 'middle' }} />}
                       {key === 'todos' && hasDueTodo && <span className="ui-sonar" style={{ marginLeft: 2, display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'oklch(0.8 0.13 75)', verticalAlign: 'middle' }} />}
-                      {key === 'todos' && !hasDueTodo && todos.filter((t) => !t.done).length > 0 && (
-                        <span style={{ marginLeft: 2, fontSize: 9.5, opacity: 0.75 }}>{todos.filter((t) => !t.done).length}</span>
+                      {key === 'todos' && !hasDueTodo && todos.filter((t) => !t.done && !t.archived).length > 0 && (
+                        <span style={{ marginLeft: 2, fontSize: 9.5, opacity: 0.75 }}>{todos.filter((t) => !t.done && !t.archived).length}</span>
                       )}
                       {key === 'loop' && superAskCount > 0 && <span className="ui-sonar" style={{ marginLeft: 2, display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: 'oklch(0.8 0.13 75)', verticalAlign: 'middle' }} />}
                       {key === 'loop' && superAskCount === 0 && (superSnap?.decisions.length || 0) > 0 && (
@@ -3663,7 +3799,11 @@ export function App(): React.JSX.Element {
                     setFocusCardId(null)
                   }
                 }}
-                onDecide={(requestId, decision) => { if (requestId) island.decide({ requestId, decision }) }}
+                onDecide={(requestId, decision) => {
+                  const target = pending.find((a) => a.requestId === requestId)
+                  // 统一走 decide：危险命令仍需两步确认，不能从队列条一键放行
+                  if (target) decide(target, decision)
+                }}
               />
             </div>
           </div>
@@ -3767,7 +3907,7 @@ export function App(): React.JSX.Element {
                 onPatch={todoPatch} onBulkAdd={todoBulkAdd}
                 onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
                 llmReady={llmReady}
-                focusReq={ambientTodoFocus}
+                focusReq={ambientTodoFocus} onFocusReqDone={() => setAmbientTodoFocus(null)}
                 meetings={meetings} onJoinMeeting={(link) => island.openExternal(link)}
               />
             )}
@@ -3778,7 +3918,8 @@ export function App(): React.JSX.Element {
                 onAiCreate={aiCreateNote} onAiSearch={aiSearchNotes}
                 onAddNote={noteAddFull} onPinDesktop={pinNoteDesktop} onOpenStudio={openStudioNote}
                 onStar={noteStar} onRestore={noteRestore} onPurge={notePurge} onBatchColor={noteBatchColor} onBatchTrash={noteBatchTrash}
-                onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
+                onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false, undefined, true)}
+                onOverlayChange={setNotesOverlay}
                 onQuickTodo={(text) => todoQuickAdd(text, 'todo')}
               />
             )}
@@ -3805,24 +3946,32 @@ export function App(): React.JSX.Element {
                 onToggleSource={(id) => {
                   const src = feedSources.find((s) => s.id === id)
                   setFeedSources((l) => l.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))
-                  // 停用源 → 立即清掉它已入库的条目（收藏例外）——修复"取消了源但内容还在"
-                  if (src?.enabled) setFeedItems((l) => l.filter((i) => i.fav || i.sourceName !== src.name))
+                  // 停用源 → 清掉它已入库的条目（收藏例外）；优先按 sourceId，旧数据回退名字
+                  if (src?.enabled) setFeedItems((l) => l.filter((i) => i.fav || (i.sourceId ? i.sourceId !== src.id : i.sourceName !== src.name)))
                 }}
-                onAddSource={(name, url) => setFeedSources((l) => [...l, { id: 'u' + Date.now(), name, url, enabled: true }])}
+                onAddSource={(name, url) => setFeedSources((l) => {
+                  const u = url.trim()
+                  if (!u || l.some((s) => s.url.trim() === u)) return l
+                  const base = name.trim() || '自定义源'
+                  let unique = base
+                  let n = 2
+                  while (l.some((s) => s.name === unique)) unique = `${base} ${n++}`
+                  return [...l, { id: 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: unique, url: u, enabled: true }]
+                })}
                 onRemoveSource={(id) => setFeedSources((l) => l.filter((s) => s.id !== id))}
+                onHide={(id) => { setFeedItems((l) => l.filter((i) => i.id !== id)); setFeedHidden((h) => [id, ...h].slice(0, 500)) }}
                 onMarkRead={(id) => setFeedItems((l) => l.map((i) => (i.id === id ? { ...i, read: true } : i)))}
                 onToggleFav={(id) => setFeedItems((l) => l.map((i) => (i.id === id ? { ...i, fav: !i.fav } : i)))}
-                onHide={(id) => { setFeedItems((l) => l.filter((i) => i.id !== id)); setFeedHidden((h) => [id, ...h].slice(0, 300)) }}
                 onDaily={feedDaily}
                 onSaveDailyToNotes={(md) => {
                   const d = new Date()
                   const now3 = Date.now()
-                  setNotes((l) => [{ id: now3, emoji: '🗞️', title: `AI 日报 ${d.getMonth() + 1}/${d.getDate()}`, md, color: 'sky', tags: ['日报', '资讯'], createdAt: now3, updatedAt: now3 }, ...l].slice(0, 400))
+                  setNotes((l) => [{ id: now3, emoji: '🗞️', title: `AI 日报 ${d.getMonth() + 1}/${d.getDate()}`, md, color: 'sky', tags: ['日报', '资讯'], createdAt: now3, updatedAt: now3 }, ...l])
                 }}
                 onSaveItemToNotes={(it) => {
                   const now3 = Date.now()
                   const md = `${it.summary || it.brief || ''}\n\n> 来源：${it.sourceName} · [打开原文](${it.link})`
-                  setNotes((l) => [{ id: now3, emoji: '📰', title: it.title.slice(0, 40), md, color: 'sky', tags: ['资讯', it.tag || '其它'], source: it.link, createdAt: now3, updatedAt: now3 }, ...l].slice(0, 400))
+                  setNotes((l) => [{ id: now3, emoji: '📰', title: it.title.slice(0, 40), md, color: 'sky', tags: ['资讯', it.tag || '其它'], source: it.link, createdAt: now3, updatedAt: now3 }, ...l])
                 }}
                 onPatchItem={patchNewsItem}
                 onItemToTodo={newsItemToTodo}
@@ -3843,7 +3992,7 @@ export function App(): React.JSX.Element {
                 onSaveToNotes={(md) => {
                   const d = new Date()
                   const now3 = Date.now()
-                  setNotes((l) => [{ id: now3, emoji: '📝', title: `复盘 ${d.getMonth() + 1}/${d.getDate()}`, md, color: 'violet', tags: ['复盘'], createdAt: now3, updatedAt: now3 }, ...l].slice(0, 400))
+                  setNotes((l) => [{ id: now3, emoji: '📝', title: `复盘 ${d.getMonth() + 1}/${d.getDate()}`, md, color: 'violet', tags: ['复盘'], createdAt: now3, updatedAt: now3 }, ...l])
                 }}
                 llmReady={llmReady}
                 onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
@@ -3875,6 +4024,7 @@ export function App(): React.JSX.Element {
                 cfg={{ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }}
                 llmReady={llmReady}
                 focusPromptId={focusPromptId}
+                onFocusPromptDone={() => setFocusPromptId(null)}
               />
             )}
             {promptClip && isShown && (
@@ -3897,7 +4047,7 @@ export function App(): React.JSX.Element {
                 onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
                 llmReady={llmReady}
                 islandAction={(action, args) => {
-                  if (action === 'todo') { todoQuickAdd(args.slice(0, 200), 'todo'); return '✓ 已加入待办' }
+                  if (action === 'todo') { todoQuickAdd(args.slice(0, 500), 'todo'); return '✓ 已加入待办' }
                   if (action === 'note') {
                     const lines = args.split('\n')
                     const title = (lines[0] || '快捷便签').slice(0, 30)
@@ -3915,12 +4065,13 @@ export function App(): React.JSX.Element {
                 onAutoRunDone={() => setShortcutRunId(null)}
                 automations={automations} onSetAutomations={setAutomations}
                 onRunInTerminal={(commands) => { if (!commands.length) return; enqueueTerminalCommands(commands); goTab('term') }}
+                onOverlayChange={setShortcutsOverlay}
               />
             )}
             {tab === 'term' && <TerminalTab
               tall={settings.largeSize || fullscreen} full={fullscreen} agents={agents} llm={{ model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }} onKeyboardActivity={holdPanelForTerminal} soundOn={settings.sound}
               onAskPrefill={(text) => { goTab('ask'); patchComposer('ask', { text }) }}
-              onNoteAdd={({ title, md }) => { const t = Date.now(); setNotes((l) => [{ id: t, emoji: '🖥️', title: title.slice(0, 40), md, color: 'amber', tags: ['终端'], createdAt: t, updatedAt: t }, ...l].slice(0, 400)) }}
+              onNoteAdd={({ title, md }) => { const t = Date.now(); setNotes((l) => [{ id: t, emoji: '🖥️', title: title.slice(0, 40), md, color: 'amber', tags: ['终端'], createdAt: t, updatedAt: t }, ...l] ) }}
               onLogActivity={({ command, exitCode, durationMs, cwd, detail }) => setActivityLog((prev) => [{
                 id: `term:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
                 ts: Date.now(),
@@ -4038,7 +4189,7 @@ export function App(): React.JSX.Element {
           }}
           onCreateNote={(title: string, text: string) => {
             const now = Date.now()
-            setNotes((list) => [{ id: now, emoji: '📸', title: title.slice(0, 40), md: text, color: 'blue', tags: ['截图识别'], createdAt: now, updatedAt: now }, ...list].slice(0, 400))
+            setNotes((list) => [{ id: now, emoji: '📸', title: title.slice(0, 40), md: text, color: 'sky', tags: ['截图识别'], createdAt: now, updatedAt: now }, ...list])
             setToast('截图识别结果已存入灵感便签')
           }}
         />
@@ -4056,9 +4207,18 @@ export function App(): React.JSX.Element {
           liveSchedules={superSnap?.rules || []}
           recentCwds={[...new Set([...repos.map(r => r.path), ...workbenchProjects.map(p => p.repoPath || '')].filter(Boolean))]}
           profileSide={{ verifyConfigs: superCfg.verifyConfigs, budget: superCfg.budget, trust: superCfg.trust, ruleSettings: superCfg.ruleSettings }}
-          onProfileSave={side => setSuperCfg(v => ({ ...v, verifyConfigs: side.verifyConfigs ?? {}, ruleSettings: side.ruleSettings ?? {},
-            trust: Object.fromEntries(Object.keys(side.trust || {}).map(name => [name, 'suggest' as const])),
-            budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped } }))}
+          onProfileSave={side => setSuperCfg(v => {
+            // 手动编辑验证门/删除/改名规则不能把已有 L2/L3 信任全部重置为 L1；只给新规则默认建议档
+            const trust = { ...(v.trust || {}) }
+            for (const name of Object.keys(side.trust || {})) if (!(name in trust)) trust[name] = 'suggest'
+            return {
+              ...v,
+              verifyConfigs: side.verifyConfigs ?? v.verifyConfigs ?? {},
+              ruleSettings: side.ruleSettings ?? v.ruleSettings ?? {},
+              trust,
+              budget: { ...(side.budget ?? { enabled: false }), tripped: v.budget?.tripped }
+            }
+          })}
           onClose={() => { setStudioSeed(undefined); setSuperStudioAi(false); setSuperStudioReq(undefined); setSuperStudioRevise(undefined); setSuperStudioProblem(undefined); setSuperStudioOpen(false) }}
           onSaved={() => { island.superSnapshot().then(setSuperSnap).catch(() => {}) }}
           onOpenTerminalRun={(title, text) => { setRevealed(true); goTab('term'); openTerminalRunView(title, text) }}
@@ -4091,17 +4251,15 @@ export function App(): React.JSX.Element {
           initial={{ title: studio.title, md: studio.md }}
           onClose={() => setStudio(null)}
           llmReady={llmReady}
-          onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false)}
+          onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false, undefined, true)}
           onSave={(title, md) => {
             if (studio.id != null) {
               const id = studio.id
-              const cur = notes.find((x) => x.id === id)
               setNotes((l) => l.map((x) => (x.id === id ? { ...x, title, md, updatedAt: Date.now() } : x)))
-              island.stickyPush({ id, emoji: cur?.emoji || '📄', title, md, color: cur?.color || 'sky' })
               setStudio((s) => (s ? { ...s, title, md } : s))
             } else {
               const now = Date.now()
-              setNotes((l) => [{ id: now, emoji: '📄', title: title || '未命名文档', md, color: 'sky', tags: [], createdAt: now, updatedAt: now }, ...l].slice(0, 400))
+              setNotes((l) => [{ id: now, emoji: '📄', title: title || '未命名文档', md, color: 'sky', tags: [], createdAt: now, updatedAt: now }, ...l])
               setStudio((s) => (s ? { ...s, id: now, title, md } : s))
             }
           }}

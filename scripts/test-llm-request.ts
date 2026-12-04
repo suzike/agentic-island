@@ -9,7 +9,7 @@ const codeBody = buildChatRequestBody({
   apiKey: 'code-key',
   model: 'kimi-for-coding'
 }, 'system', 'ping', false, [])
-ok(codeBody.max_completion_tokens === 900, 'Kimi Code 应使用 max_completion_tokens')
+ok(codeBody.max_completion_tokens === 2500, 'Kimi Code 应使用 max_completion_tokens')
 ok(!('max_tokens' in codeBody), 'Kimi Code 不应发送已弃用的 max_tokens')
 ok(!('temperature' in codeBody), 'Kimi Code 不应发送可能与思考模式冲突的 temperature')
 ok(JSON.stringify(codeBody.thinking) === JSON.stringify({ type: 'enabled' }), 'Kimi Code 应显式保持 thinking 开启')
@@ -31,7 +31,7 @@ const moonshotBody = buildChatRequestBody({
   apiKey: 'moonshot-key',
   model: 'kimi-k2.6'
 }, 'system', 'ping', true, [])
-ok(moonshotBody.max_completion_tokens === 3000, 'Kimi 开放平台深度模式应使用新的完成长度参数')
+ok(moonshotBody.max_completion_tokens === 8000, 'Kimi 开放平台深度模式应使用新的完成长度参数')
 ok(!('temperature' in moonshotBody), 'Kimi 开放平台新模型应由服务端选择匹配思考模式的温度')
 
 const genericBody = buildChatRequestBody({
@@ -39,7 +39,7 @@ const genericBody = buildChatRequestBody({
   apiKey: 'deep-key',
   model: 'deepseek-chat'
 }, 'system', 'ping', false, [])
-ok(genericBody.max_tokens === 900 && genericBody.temperature === 0.4, '其他 OpenAI 兼容供应商应保留原请求参数')
+ok(genericBody.max_tokens === 2500 && genericBody.temperature === 0.4, '其他 OpenAI 兼容供应商应保留原请求参数')
 ok(!('max_completion_tokens' in genericBody), '其他供应商不应被 Kimi 兼容逻辑污染')
 
 const gptFast = buildChatRequestBody({
@@ -48,8 +48,8 @@ const gptFast = buildChatRequestBody({
 const gptDeep = buildChatRequestBody({
   baseUrl: 'https://api.openai.com/v1', apiKey: 'openai-key', model: 'gpt-5.6-terra'
 }, 'system', 'ping', true, [])
-ok(gptFast.max_completion_tokens === 900 && gptFast.reasoning_effort === 'low', 'GPT-5.6 快速模式应使用低推理强度')
-ok(gptDeep.max_completion_tokens === 3000 && gptDeep.reasoning_effort === 'max', 'GPT-5.6 深度模式应使用最大推理强度')
+ok(gptFast.max_completion_tokens === 2500 && gptFast.reasoning_effort === 'low', 'GPT-5.6 快速模式应使用低推理强度')
+ok(gptDeep.max_completion_tokens === 8000 && gptDeep.reasoning_effort === 'max', 'GPT-5.6 深度模式应使用最大推理强度')
 ok(!('temperature' in gptFast) && !('max_tokens' in gptFast), 'GPT-5.6 不应收到旧完成参数或 temperature')
 
 const deepSeekFast = buildChatRequestBody({
@@ -108,7 +108,7 @@ const claudeBody = buildAnthropicRequestBody(claudeCfg, 'system', [
 ], true, [{ role: 'user', content: '上文' }])
 const claudeMessages = claudeBody.messages as Array<{ role: string; content: unknown }>
 const claudeParts = claudeMessages.at(-1)?.content as Array<{ type: string; source?: { type: string; media_type?: string; data?: string } }>
-ok(isAnthropicRequest(claudeCfg) && claudeBody.system === 'system' && claudeBody.max_tokens === 3000, 'Anthropic 官方端点应使用原生 Messages 请求体')
+ok(isAnthropicRequest(claudeCfg) && claudeBody.system === 'system' && claudeBody.max_tokens === 8000, 'Anthropic 官方端点应使用原生 Messages 请求体')
 ok(claudeParts[1]?.type === 'image' && claudeParts[1]?.source?.media_type === 'image/png' && claudeParts[1]?.source?.data === 'AAAA', 'OpenAI 图片 part 应转换为 Anthropic base64 图片源')
 
 const currentClaudeFast = buildAnthropicRequestBody({ ...claudeCfg, model: 'claude-sonnet-5' }, 'system', 'ping', false, [])

@@ -28,7 +28,7 @@ interface AcceptTabProps {
   records: AcceptanceRecord[]
   /** 项目级门禁规则 */
   gate?: AcceptanceGate
-  onDecide: (a: AgentVM, d: 'allow' | 'deny') => void
+  onDecide: (a: AgentVM, d: 'allow' | 'deny', reason?: string) => void
   onJump: (a: AgentVM) => void
   onJumpRecord: (r: AcceptanceRecord) => void
   onMark: (id: string, status: AcceptanceRecord['status'], violations?: string[]) => void
@@ -68,6 +68,9 @@ const miniBtn: React.CSSProperties = {
 
 /** 计划审阅卡（沿用原 Plan 页交互） */
 function PlanCard(p: { a: AgentVM; wait: number; onDecide: AcceptTabProps['onDecide']; onJump: AcceptTabProps['onJump'] }): React.JSX.Element {
+  const [reasonOpen, setReasonOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  useEffect(() => { setReasonOpen(false); setReason('') }, [p.a.requestId])
   return (
     <motion.div
       variants={fadeScaleIn}
@@ -95,14 +98,28 @@ function PlanCard(p: { a: AgentVM; wait: number; onDecide: AcceptTabProps['onDec
       </div>
       <div style={{ ...surface.inset(), padding: '9px 11px' }}>
         <Collapsible collapsedHeight={220}>
-          <Markdown text={p.a.plan?.text || p.a.command || '(计划内容为空)'} />
+          <Markdown noRemoteImages text={p.a.plan?.text || p.a.command || '(计划内容为空)'} />
         </Collapsible>
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
         <Button variant="primary" icon={Check} onClick={() => p.onDecide(p.a, 'allow')} style={{ flex: 1 }}>批准计划，开始执行</Button>
-        <Button variant="ghost" icon={Undo2} onClick={() => p.onDecide(p.a, 'deny')} style={{ flex: 1 }}>打回，继续规划</Button>
+        <Button variant="ghost" icon={Undo2} onClick={() => setReasonOpen(true)} style={{ flex: 1 }}>打回，继续规划</Button>
         <Button variant="ghost" icon={ArrowUpRight} title="跳转到终端" onClick={() => p.onJump(p.a)} />
       </div>
+      {reasonOpen && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { p.onDecide(p.a, 'deny', reason.trim() || undefined); setReasonOpen(false); setReason('') } }}
+            placeholder="打回理由（回传给 Agent 用于调整；可留空）"
+            style={{ flex: 1, minWidth: 0, background: 'transparent', border: `0.5px solid ${hairline(0.12)}`, borderRadius: R.sm, padding: '6px 8px', color: ink(1), fontSize: FS.tiny, outline: 'none', fontFamily: 'inherit' }}
+          />
+          <Button sm variant="danger" onClick={() => { p.onDecide(p.a, 'deny', reason.trim() || undefined); setReasonOpen(false); setReason('') }}>发送并打回</Button>
+          <Button sm variant="ghost" onClick={() => { setReasonOpen(false); setReason('') }}>取消</Button>
+        </div>
+      )}
       <div style={{ ...text.faint(), fontSize: 9.5 }}>快捷键：<b style={{ color: ink(2) }}>Y</b> 批准 · <b style={{ color: ink(2) }}>N</b> 继续规划</div>
     </motion.div>
   )
@@ -276,7 +293,7 @@ function RecordCard(p: {
                 </div>
               )}
               <div style={{ ...surface.inset(), padding: '7px 9px' }}>
-                <Collapsible collapsedHeight={180}><Markdown text={r.plan.text} /></Collapsible>
+                <Collapsible collapsedHeight={180}><Markdown noRemoteImages text={r.plan.text} /></Collapsible>
               </div>
             </div>
           )}
@@ -411,7 +428,7 @@ function RecordCard(p: {
                 </div>
               )}
               <div style={{ ...surface.inset(), padding: '7px 9px' }}>
-                <Collapsible collapsedHeight={150}><Markdown text={r.lastReply} /></Collapsible>
+                <Collapsible collapsedHeight={150}><Markdown noRemoteImages text={r.lastReply} /></Collapsible>
               </div>
             </div>
           )}

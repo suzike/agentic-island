@@ -34,7 +34,7 @@ import { getMediaInfo, mediaKey } from './media'
 import { fetchRss } from './rss'
 import { netFetch, readBodyText } from './http-client'
 import { setPtySink, setPtyLostSink, setPtySpawnFailHook, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll, ptySuspend, ptyAliveCount, ptyAliveIds, createPtyDataCoalescer, detectTerminalShells } from './term-pty'
-import { createTerminalWorkspaceStore, terminalWorkspaceExportState } from './terminal-workspace-store'
+import { createTerminalWorkspaceStore, normalizeTerminalWorkspace, terminalWorkspaceExportState } from './terminal-workspace-store'
 import { createPromptLibraryStore } from './prompt-library-store'
 import { inspectTerminalProject } from './terminal-project'
 import { startClipboardWatch } from './clipboard-watch'
@@ -1988,9 +1988,13 @@ function wireIpc(): void {
       new Promise((resolve) => {
         const p = spawn('git', ['-C', dir, ...args], { windowsHide: true })
         let out = ''
+        let done = false
+        const finish = (): void => { if (done) return; done = true; clearTimeout(timer); resolve(out.trim()) }
+        // 网络盘/索引锁会让 git status 永久挂住：8s 强制结束，避免轮询把进程堆满
+        const timer = setTimeout(() => { try { p.kill() } catch { /* */ } finish() }, 8000)
         p.stdout.on('data', (d) => { out += String(d) })
-        p.on('close', () => resolve(out.trim()))
-        p.on('error', () => resolve(''))
+        p.on('close', finish)
+        p.on('error', finish)
       })
     try {
       const inside = await run(['rev-parse', '--is-inside-work-tree'])
@@ -2217,7 +2221,8 @@ function wireIpc(): void {
       const result = await showOwnedOpenDialog({ title: '导入终端工作区', properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] })
       if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true }
       const raw = JSON.parse(await readFile(result.filePaths[0], 'utf8')) as TerminalWorkspaceState
-      return { ok: true, state: terminalWorkspace.save(raw) }
+      // 导入只解析预览，不覆盖磁盘：用户确认应用后渲染层再走正常保存
+      return { ok: true, state: normalizeTerminalWorkspace(raw) }
     } catch (error) { return { ok: false, error: String(error) } }
   })
   app.on('will-quit', () => {

@@ -2,7 +2,7 @@
 // 运行：node --experimental-strip-types scripts/test-todo.ts
 
 import type { TodoItem } from '../src/renderer/src/types.ts'
-import { dayStart, dueLabel, dailyDoneSeries, groupTodos, quadrantOf, todoStats, todosToMarkdown, markdownToTodos, buildExecutionPlan, executionScore, projectRollups } from '../src/renderer/src/logic/todo.ts'
+import { dayStart, dueLabel, dailyDoneSeries, groupTodos, quadrantOf, todoStats, todosToMarkdown, markdownToTodos, buildExecutionPlan, executionScore, projectRollups, normalizeTodo } from '../src/renderer/src/logic/todo.ts'
 import { parseDue, parseJsonArray, parseJsonObject, todoSystemPrompt } from '../src/renderer/src/logic/todoAi.ts'
 
 let failed = 0
@@ -68,7 +68,28 @@ ok(parseJsonObject('前缀 {"a":1} 后缀')?.a === 1, 'parseJsonObject 支持前
 ok(parseDue('今晚', now) === at(0, 20), 'parseDue 支持今晚默认 20:00')
 ok(parseDue('明天下午三点半', now) === at(1, 15, 30), 'parseDue 支持中文时段和半点')
 ok(parseDue('周五 14:00', now) === at(2, 14), 'parseDue 支持周几')
+ok(parseDue('2026-07-10', now) === new Date(2026, 6, 10, 9, 0).getTime(), 'parseDue 纯日期按本地时区并默认 09:00')
 ok(parseDue('2小时后', now) === now + 2 * 3600000, 'parseDue 支持相对时间')
+ok(parseDue('明早9点', now) === at(1, 9), 'parseDue 支持明早')
+ok(parseDue('下周三 9点', now) === at(7, 9), 'parseDue 支持下周X')
+ok(parseDue('15点', now) === at(0, 15), 'parseDue 只有时刻按今天')
+ok(parseDue('9点', now) === at(1, 9), 'parseDue 时刻已过顺延到明天')
+// now 是周三 10:00：说"周三 9点"应指下周三，而不是已经过去的今天 9 点
+ok(parseDue('周三 9点', now) === at(7, 9), 'parseDue 当天时刻已过时顺延到下周')
+// 截断的 JSON 数组：捞回完整对象，不整份丢弃
+const salvaged = parseJsonArray('[{"text":"A","due":"明天"},{"text":"B","due":"后')
+ok(!!salvaged && salvaged.length === 1 && (salvaged[0] as { text?: string }).text === 'A', 'parseJsonArray 截断时捞回完整对象')
+ok(parseJsonArray('[{"text":"a]b"}]')?.length === 1, 'parseJsonArray 字符串里的 ] 不截断')
+// 标签导入不能吞 URL 锚点
+const urlImported = markdownToTodos('- [ ] 见 https://example.com/a#section')
+ok(urlImported[0]?.text.includes('#section') && !urlImported[0]?.tags, 'markdownToTodos 不把 URL 锚点当标签')
+
+// 脏待办归一化 + 归档不计入统计
+const dirtyTodo = normalizeTodo({ id: 'x', text: 42, priority: 'high', tags: [' 工作 ', 7, '工作'], subs: [{ text: '子任务' }, { bad: 1 }], estimate: -3 }, 77)
+ok(!!dirtyTodo && dirtyTodo.id === 77 && dirtyTodo.text === '未命名任务' && dirtyTodo.priority === 3, '脏待办字段归一化')
+ok(dirtyTodo?.tags?.join() === '工作' && dirtyTodo.subs?.length === 1 && dirtyTodo.estimate === 5, '脏待办标签/子任务/估时归一化')
+const statsWithArchive = todoStats([{ id: 1, text: '归档未完成', done: false, archived: true }, { id: 2, text: '正常', done: false }], now)
+ok(statsWithArchive.activeCount === 1, '已归档任务不计入活动统计')
 
 // 拆分铁律（2026-11-29 用户反馈：AI 把一件事拆碎）：保持原始粒度、只在明确列举多件事时才拆
 const sys = todoSystemPrompt()

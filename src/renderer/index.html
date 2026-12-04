@@ -703,6 +703,83 @@
       .row-acts.always {
         opacity: 1;
       }
+      /* 看板卡片：三栏窄卡里操作图标改为悬停浮层，避免永远挤掉 40px 正文宽度 */
+      .board-card { position: relative; }
+      .board-card .row-acts {
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        z-index: 2;
+        display: none;
+        gap: 6px;
+        padding: 3px 5px;
+        border-radius: 8px;
+        background: oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .97);
+        box-shadow: 0 3px 10px -4px rgba(0, 0, 0, .4);
+      }
+      .board-card:hover .row-acts,
+      .board-card:focus-within .row-acts { display: flex; opacity: 1; }
+      /* 快捷指令卡：操作条悬停浮层，卡片底部始终保留"N 步 · N 次"信息 */
+      .shortcut-card .row-acts {
+        position: absolute;
+        right: 8px;
+        bottom: 6px;
+        z-index: 2;
+        display: none;
+        padding: 3px 5px;
+        border-radius: 8px;
+        background: oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .97);
+        box-shadow: 0 3px 10px -4px rgba(0, 0, 0, .4);
+      }
+      .shortcut-card:hover .row-acts,
+      .shortcut-card:focus-within .row-acts { display: flex; opacity: 1; }
+      /* 待办行操作：行内与文字同排，隐藏会白占 ~100px；改为常驻低透明度，悬停/聚焦变清晰 */
+      .todo-row-acts { opacity: 0.32; }
+      .todo-row-acts:hover,
+      .msg:hover .todo-row-acts,
+      .msg:focus-within .todo-row-acts { opacity: 1; }
+      /* 便签卡片操作条：14 个图标窄卡放不下，统一浮在卡片右下角（不占布局高度、
+         悬停也不会把瀑布流下面的卡片顶开）；触屏设备改为静态常显。 */
+      .notes-shell .ai-card { position: relative; }
+      .notes-shell .row-acts {
+        position: absolute;
+        right: 8px;
+        bottom: 6px;
+        z-index: 2;
+        display: none;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        row-gap: 2px;
+        max-width: calc(100% - 16px);
+        padding: 4px 6px;
+        border-radius: 9px;
+        background: oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .97);
+        box-shadow: 0 4px 14px -6px rgba(0, 0, 0, .45);
+      }
+      .notes-shell .ai-card:focus-visible {
+        outline: 1.5px solid oklch(0.78 0.13 var(--th) / .8);
+        outline-offset: 2px;
+      }
+      .notes-shell .ai-card:hover .row-acts,
+      .notes-shell .ai-card:focus-within .row-acts,
+      .notes-shell .row-acts:focus-within {
+        display: flex;
+        opacity: 1;
+      }
+      /* 触屏设备没有 hover：操作条常显，否则永远点不到 */
+      @media (hover: none) {
+        .row-acts { opacity: 1; }
+        .board-card .row-acts { position: static; display: flex; padding: 0; background: transparent; box-shadow: none; }
+        .shortcut-card .row-acts { position: static; display: flex; padding: 0; background: transparent; box-shadow: none; }
+        .notes-shell .row-acts {
+          position: static;
+          display: flex;
+          max-width: none;
+          padding: 0;
+          background: transparent;
+          box-shadow: none;
+        }
+      }
       /* 完成勾选的弹跳微动效 */
       @keyframes ai-pop {
         0% { transform: scale(0.5); }
@@ -813,10 +890,13 @@
         .main-tabs { gap: 4px 3px !important; flex-wrap: wrap !important; overflow-x: visible !important; }
         .main-tabs [role="tab"] { padding-left: 9px !important; padding-right: 9px !important; }
         .todo-ai-strip { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+        .settings-status-grid, .settings-theme-grid { grid-template-columns: 1fr !important; }
+      }
+      /* 便签网格按“容器宽度”降列：主窗口铺满屏幕，viewport 媒体查询在窄岛下永远不命中 */
+      @container (max-width: 560px) {
         .notes-tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
         .notes-power-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
         .notes-grid { column-count: 1 !important; }
-        .settings-status-grid, .settings-theme-grid { grid-template-columns: 1fr !important; }
       }
       @media (prefers-reduced-motion: reduce) {
         .ui-attention::after, .ui-sonar::after { animation: none !important; }

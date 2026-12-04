@@ -475,6 +475,8 @@ export interface FeedSource {
 export interface FeedItem {
   /** 链接哈希（去重键） */
   id: string
+  /** 来源订阅 id（旧数据缺省时回退 sourceName 匹配） */
+  sourceId?: string
   sourceName: string
   title: string
   link: string
@@ -488,6 +490,8 @@ export interface FeedItem {
   summary?: string
   /** 流水线已处理完（抓全文→评分→总结） */
   processed?: boolean
+  /** 最近一次评分失败原因（保留原条目，可手动重试） */
+  procError?: string
   /** AI 分类：模型/产品/行业/论文/技巧/开发/其它 */
   tag?: string
   read?: boolean
@@ -529,6 +533,8 @@ export interface StickyNote {
   starred?: boolean
   /** 软删除到回收站 */
   trashed?: boolean
+  /** 移入回收站的时间（updatedAt 表示内容更新时间，不再被删除操作污染） */
+  trashedAt?: number
   /** 锁定：防误编辑/误删（需先解锁） */
   locked?: boolean
   /** 稍后读队列标记 */

@@ -22,6 +22,56 @@ export function prioOf(priority: unknown): (typeof PRIO)[1 | 2 | 3] {
   return priority === 1 || priority === 2 || priority === 3 ? PRIO[priority] : PRIO[3]
 }
 
+/** 持久化数据归一化：一条缺字段/脏类型的旧待办不能让整个待办页崩溃（与便签同策略） */
+export function normalizeTodo(raw: unknown, fallbackId: number, now = Date.now()): TodoItem | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+  const tags = Array.isArray(r.tags)
+    ? [...new Set(r.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))].slice(0, 20)
+    : undefined
+  const subs = Array.isArray(r.subs)
+    ? r.subs.flatMap((s, i) => {
+        if (!s || typeof s !== 'object') return []
+        const o = s as Record<string, unknown>
+        const text = typeof o.text === 'string' ? o.text : ''
+        if (!text.trim()) return []
+        return [{ id: num(o.id) ?? now + i, text, done: o.done === true }]
+      })
+    : undefined
+  const done = r.done === true
+  const status = r.status === 'todo' || r.status === 'doing' || r.status === 'done' ? r.status : done ? 'done' : 'todo'
+  const repeat = r.repeat === 'daily' || r.repeat === 'weekly' ? r.repeat : 'none'
+  const energy = r.energy === 'deep' || r.energy === 'normal' || r.energy === 'light' ? r.energy : undefined
+  const estimate = num(r.estimate)
+  return {
+    id: num(r.id) ?? fallbackId,
+    text: (str(r.text) || '').trim() || '未命名任务',
+    due: num(r.due),
+    done,
+    notified: r.notified === true,
+    priority: r.priority === 1 || r.priority === 2 || r.priority === 3 ? r.priority : 3,
+    status,
+    repeat,
+    note: str(r.note),
+    subs,
+    pinned: r.pinned === true,
+    doneAt: num(r.doneAt),
+    tags,
+    project: str(r.project),
+    projectId: str(r.projectId),
+    energy,
+    blockedBy: str(r.blockedBy),
+    acceptance: str(r.acceptance),
+    estimate: estimate === undefined ? undefined : Math.min(600, Math.max(5, Math.round(estimate))),
+    spent: num(r.spent),
+    archived: r.archived === true,
+    order: num(r.order),
+    createdAt: num(r.createdAt) ?? now
+  }
+}
+
 /** 相对时间标签 + 是否"热"（临期/逾期高亮） */
 export function dueLabel(due: number, now: number): { text: string; hot: boolean } {
   if (due <= now) return { text: '已到时', hot: true }
@@ -40,7 +90,7 @@ export function dailyDoneSeries(todos: TodoItem[], days: number, now = Date.now(
   const out: number[] = []
   for (let i = days - 1; i >= 0; i--) {
     const s = d0 - i * 86400000
-    out.push(todos.filter((t) => t.done && (t.doneAt || 0) >= s && (t.doneAt || 0) < s + 86400000).length)
+    out.push(todos.filter((t) => t.done && !t.archived && (t.doneAt || 0) >= s && (t.doneAt || 0) < s + 86400000).length)
   }
   return out
 }
@@ -87,7 +137,7 @@ export function groupTodos(items: TodoItem[], now: number): TodoGroup[] {
     { key: 'over', label: '⏰ 已到时', items: [] },
     { key: 'today', label: '今天', items: [] },
     { key: 'tomo', label: '明天', items: [] },
-    { key: 'week', label: '本周', items: [] },
+    { key: 'week', label: '近 7 天', items: [] },
     { key: 'later', label: '以后', items: [] },
     { key: 'none', label: '未安排', items: [] }
   ]
@@ -114,7 +164,7 @@ export interface TodoStats {
 export function todoStats(todos: TodoItem[], now: number): TodoStats {
   const d0 = dayStart(new Date(now))
   const active = todos.filter((t) => !t.done && !t.archived)
-  const doneToday = todos.filter((t) => t.done && (t.doneAt || 0) >= d0).length
+  const doneToday = todos.filter((t) => t.done && !t.archived && (t.doneAt || 0) >= d0).length
   const todayCnt = active.filter((t) => t.due && t.due > now && t.due < d0 + 86400000).length
   const overdue = active.filter((t) => t.due && t.due <= now).length
   const totalToday = todayCnt + overdue + doneToday
@@ -204,7 +254,7 @@ export function todosToMarkdown(todos: TodoItem[]): string {
     const meta: string[] = []
     if (t.due) meta.push(`@${new Date(t.due).getFullYear()}-${pad(new Date(t.due).getMonth() + 1)}-${pad(new Date(t.due).getDate())} ${fmtHM(t.due)}`)
     if (t.priority && t.priority < 3) meta.push(`!${t.priority}`)
-    for (const g of t.tags || []) meta.push(`#${g}`)
+    for (const g of t.tags || []) meta.push(`#${String(g).replace(/\s+/g, '-')}`)
     const head = `- [${t.done ? 'x' : ' '}] ${t.text}${meta.length ? '  ' + meta.join(' ') : ''}`
     const subs = (t.subs || []).map((s) => `  - [${s.done ? 'x' : ' '}] ${s.text}`)
     return [head, ...subs].join('\n')
@@ -246,9 +296,10 @@ export function markdownToTodos(md: string): ParsedImport[] {
         priority = Number(pr) as 1 | 2 | 3
         return ''
       })
-      .replace(/#(\S+)/g, (_s, g) => {
+      // 只把独立 token 当标签：URL 里的 #section、邮箱等不能被吞掉
+      .replace(/(^|\s)#([^\s#]+)/g, (_s, lead: string, g: string) => {
         tags.push(String(g))
-        return ''
+        return lead
       })
       .replace(/\s+/g, ' ')
       .trim()

@@ -73,7 +73,9 @@ export function DecisionQueueBar({ items, hint, onOpen, onDecide }: DecisionQueu
 }
 
 function QueueRow({ item, onOpen, onDecide }: { item: DecisionQueueItem; onOpen: (i: DecisionQueueItem) => void; onDecide: DecisionQueueBarProps['onDecide'] }): React.JSX.Element {
-  const tag = KIND_TAG[item.kind]
+  const tag = item.kind === 'danger' && item.danger === false
+    ? { label: '命令审批', tone: 'warn' as const }
+    : KIND_TAG[item.kind]
   const toneColor = tag.tone === 'danger' ? sem.danger : tag.tone === 'warn' ? sem.warn : tag.tone === 'accent' ? accentText(0.9) : ink(3)
   const toneBg = tag.tone === 'danger' ? semBg(sem.danger, 0.14) : tag.tone === 'warn' ? semBg(sem.warn, 0.16) : tag.tone === 'accent' ? semBg(accent(), 0.14) : fill(3)
   const isFront = item.source === 'front'

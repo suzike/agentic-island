@@ -217,6 +217,8 @@ export function applyThemeTokens(input: Partial<ThemeTokenInput>): void {
   const primaryShift = Number(t.l1) - 0.82
   const secondaryShift = Number(t.l2) - 0.82
   const r = document.documentElement
+  // 原生控件（日期选择器、滚动条、表单）跟随主题明暗；子组件不要再硬编码 colorScheme:'dark'
+  r.style.colorScheme = light ? 'light' : 'dark'
   const vars: Record<string, string> = {
     '--th': t.th,
     '--th2': t.th2,

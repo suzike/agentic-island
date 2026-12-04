@@ -112,10 +112,14 @@ export function conversationToMarkdown(msgs: ChatMessage[], throughIndex = msgs.
     .join('\n\n')
 }
 
-/** Fork 截止点标准化：不携带进行中占位，并避免从一条 AI 回答后再多带下一轮。 */
+/** Fork 截止点标准化：不携带进行中占位/流式分析，并避免从一条 AI 回答后再多带下一轮。 */
 export function forkConversation(msgs: ChatMessage[], msgIndex: number): ChatMessage[] {
   const end = Math.max(0, Math.min(msgIndex, msgs.length - 1))
-  return msgs.slice(0, end + 1).filter((message) => !message.typing && !message.live).map((message) => ({ ...message }))
+  return msgs.slice(0, end + 1)
+    .filter((message) => !message.typing && !message.live)
+    .map((message) => message.analyses?.some((a) => a.streaming)
+      ? { ...message, analyses: message.analyses.filter((a) => !a.streaming) }
+      : { ...message })
 }
 
 // 分支 id：原实现为 now*100 + random(0..99)，同一毫秒内新建两个分支有 1% 概率撞 id，
@@ -156,9 +160,14 @@ export function upsertAnswerAnalysis(msgs: ChatMessage[], msgIndex: number, anal
   })
 }
 
-/** 是否存在尚未完成的主回答或气泡追问；同一分支一次只允许一个生成任务。 */
+/** 是否存在尚未完成的主回答、气泡追问或流式分析；同一分支一次只允许一个生成任务。 */
 export function conversationBusy(msgs: ChatMessage[]): boolean {
-  return msgs.some((message) => !!message.typing || !!message.live || conversationBusy(message.followups || []))
+  return msgs.some((message) =>
+    !!message.typing ||
+    !!message.live ||
+    (message.analyses || []).some((a) => a.streaming) ||
+    conversationBusy(message.followups || [])
+  )
 }
 
 /** 持久化前剔除临时占位和流式帧，避免重启后留下永久“执行中”。 */
@@ -184,7 +193,9 @@ export function compactChatMessages(msgs: ChatMessage[], limit = 60): ChatMessag
   if (clean.length <= limit) return clean
   const pinned = clean.filter((message) => message.contextMode === 'pinned').slice(-limit)
   const selected = new Set(pinned)
-  const recent = clean.filter((message) => !selected.has(message)).slice(-(limit - pinned.length))
+  const room = limit - pinned.length
+  // room=0 时 slice(0) 会返回全部剩余消息，反而突破上限
+  const recent = room > 0 ? clean.filter((message) => !selected.has(message)).slice(-room) : []
   const keep = new Set([...pinned, ...recent])
   return clean.filter((message) => keep.has(message))
 }
@@ -421,12 +432,13 @@ function richBlock(obj: Record<string, unknown>, t: string): Block | null {
     for (const item of obj.data.slice(0, 8)) {
       if (!isRecord(item)) continue
       const label = cleanText(item.label, 40)
-      // 数值容错：模型偶尔把数值写成 "42" 或 "42%"，可解析成有限数字就收下
-      const numeric = typeof item.value === 'number'
-        ? item.value
-        : typeof item.value === 'string' && item.value.trim() && Number.isFinite(Number(item.value))
-          ? Number(item.value)
-          : NaN
+      // 数值容错：模型常把单位/千分位写进 value（"42%"、"1,234"），剥掉后再解析
+      const numeric = (() => {
+        if (typeof item.value === 'number') return item.value
+        if (typeof item.value !== 'string') return NaN
+        const cleaned = item.value.trim().replace(/[,，\s]/g, '').replace(/[%％]/g, '').replace(/^[¥$€£]/, '')
+        return cleaned ? Number(cleaned) : NaN
+      })()
       if (!label || !Number.isFinite(numeric)) continue
       data.push({ label, value: numeric })
     }
@@ -475,6 +487,31 @@ function asReplyBlock(obj: unknown): Block | null {
   return typeof body === 'string' ? { t, text: body } : null
 }
 
+/** 只删除字符串外的尾逗号（不能用全局正则：代码/正则里的 `,]`、`, }` 会被改坏） */
+function stripTrailingCommas(s: string): string {
+  let out = ''
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      out += c
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') { inStr = true; out += c; continue }
+    if (c === ',') {
+      let j = i + 1
+      while (j < s.length && /\s/.test(s[j])) j++
+      if (s[j] === ']' || s[j] === '}') continue
+    }
+    out += c
+  }
+  return out
+}
+
 /** 裸数组，或 DeepSeek 的单个 / 逗号并列对象。围栏（包括纯 JSON 围栏）是用户可复制的示例，不是协议。 */
 export function parseBlocks(raw?: string, opts: { allowFence?: boolean } = {}): Block[] | null {
   if (typeof raw !== 'string') return null
@@ -488,8 +525,13 @@ export function parseBlocks(raw?: string, opts: { allowFence?: boolean } = {}): 
   if (/^(?:[^\S\n]*\n)*(?: {4}|[ ]*\t)/.test(raw)) return null
   try {
     const json = t[0] === '{' ? `[${t}]` : t
-    // 本轮回答容错：模型偶发尾逗号（仅 allowFence 路径，不影响严格解析/存档）
-    const arr: unknown[] = JSON.parse(opts.allowFence ? json.replace(/,\s*([\]}])/g, '$1') : json)
+    // 本轮回答容错：严格解析失败后才做尾逗号容错（只动字符串外的逗号，不破坏代码内容）
+    let arr: unknown[]
+    try {
+      arr = JSON.parse(json) as unknown[]
+    } catch {
+      arr = JSON.parse(stripTrailingCommas(json)) as unknown[]
+    }
     const blocks: Block[] = []
     for (const item of arr) {
       const block = asReplyBlock(item)
@@ -519,7 +561,9 @@ export function parseAnswerBlocks(raw?: string): Block[] | null {
   const prefix = text.slice(0, start).trim()
   // 只容忍一行短说明；正文里成段的 JSON 示例仍按原文显示
   if (!prefix || prefix.length > 80 || /\n\s*\n/.test(prefix)) return null
-  return parseBlocks(text.slice(start), { allowFence: true })
+  // 前缀后的围栏可能还带着尾部 ```（模型常写成"说明 + ```json 围栏"）
+  const body = text.slice(start).replace(/\n?\s*```\s*$/, '').trim()
+  return parseBlocks(body, { allowFence: true })
 }
 
 /** 回答完成的最终块：解析 → 已闭合块兜底（截断流不再整段变裸 JSON）→ Markdown 原文。 */
@@ -541,7 +585,13 @@ export const isRichBlock = (t: Block['t']): boolean =>
 export function streamBlocks(raw?: string): { blocks: Block[]; pending: boolean } {
   if (typeof raw !== 'string') return { blocks: [], pending: false }
   // 流式也剥离开头的 ```json 围栏：否则整段 JSON 代码块会一直显示到收尾
-  const text = raw.trimStart().replace(/^```(?:json)?\s*\r?\n/i, '')
+  let text = raw.trimStart().replace(/^```(?:json)?\s*\r?\n/i, '')
+  // 容忍一格短前置说明（"好的，以下是…"）：模型经常违反"只输出数组"的约束
+  if (!/^[\[{]/.test(text)) {
+    const hit = text.search(/[\[{]/)
+    const prefix = hit > 0 ? text.slice(0, hit).trim() : ''
+    if (hit > 0 && prefix.length <= 80 && !/\n\s*\n/.test(prefix)) text = text.slice(hit)
+  }
   const multi = text.startsWith('[')
   const single = !multi && text.startsWith('{')
   if (!multi && !single) return { blocks: [], pending: false }

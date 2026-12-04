@@ -105,7 +105,7 @@ const normalizeBase = (raw: string): string | null => {
  *  与 docs/protocol.md 的文字描述有出入处一律按实现：runs 编号键是 id（不是 run）、时间戳驼峰
  *  （createdAt/finishedAt）、卡片时间 createdAt、tokens 在 usage.input+output、lines 用 every/next
  *  描述定时而非 when.cron、sources 无 online（只有事件计数）。防御式兼容旧文档形态作回退。 */
-export function normalizeAutoloopState(raw: unknown, now: number, providerId = 'autoloop'): SuperProviderData {
+export function normalizeAutoloopState(raw: unknown, now: number, providerId = 'autoloop', historyLimit = 14): SuperProviderData {
   const root = asObj(raw)
   if (!root) return { decisions: [], work: [], rules: [], history: [], timers: [], spend: null, components: [], pipeline: emptyPipeline(), skipped: [], elsewhere: [], unrouted: [], facts: [] }
 
@@ -219,7 +219,7 @@ export function normalizeAutoloopState(raw: unknown, now: number, providerId = '
   }
   work.sort((a, b) => b.runId - a.runId)
   history.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
-  history.splice(14)
+  history.splice(historyLimit)
 
   // 规则：lines（paused 直接内嵌；顶层 pauses 兜底）
   const pauses = new Map<string, Record<string, unknown>>()
@@ -510,6 +510,8 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   private seq: number | null = null
   /** 历史分页游标（null = 没有更早的了；undefined 未取过） */
   private nextBefore: number | null = null
+  /** 历史分页独立游标：undefined=尚未取过快照，null=已到底；全量快照刷新不得重置 */
+  private historyCursor: number | null | undefined = undefined
   private updatedAt: number | null = null
   private timer: NodeJS.Timeout | null = null
   private watcher: ReturnType<typeof watch> | null = null
@@ -549,7 +551,7 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     return false
   }
   private invalidateTarget(): void {
-    this.generation++; this.inFlight = null; this.leases.clear(); this.seq = null; this.nextBefore = null
+    this.generation++; this.inFlight = null; this.leases.clear(); this.seq = null; this.nextBefore = null; this.historyCursor = undefined
     this.streamSeq = 0; this.facts = []; this.connected = false; this.updatedAt = null; this.mode = 'off'; this.detail = null
     this.settledSeen.clear(); this.prevOpen.clear()
     this.data = normalizeAutoloopState(null, Date.now(), this.id); this.verify?.reset()
@@ -612,6 +614,9 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.label = opts.label || 'Agent Autoloop'
     this.cursorFile = opts.cursorFile || null
   }
+
+  /** 懒启动：停用后 refreshAll 不再发网络/CLI 请求（手动 provider.refresh 不受影响） */
+  enabled(): boolean { return this.cfg.enabled }
 
   /** 配置更新（save-state / 启动装载）。enabled 变化即时启停；地址/密钥变化重建流。 */
   configure(cfg: Partial<SuperAgentSettings>): void {
@@ -981,6 +986,10 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     // 上游重置（持久水位超过当前状态 seq）：把事实水位收回，避免续读 after 永远超前
     if (http && seq !== null && this.streamSeq > seq) this.streamSeq = seq
     this.data = data; this.seq = seq; this.nextBefore = num(root?.nextBefore)
+    // 游标必须指向"已看到的最老一轮"（快照只展示 14 条，而一页是 60 轮；用原始 nextBefore 会跳过 46 轮）
+    if (this.historyCursor === undefined) {
+      this.historyCursor = data.history.length ? Math.min(...data.history.map((h) => h.runId)) : this.nextBefore
+    }
     this.scheduleCursorSave()
     this.connected = true; this.updatedAt = Date.now()
     this.detail = `${modeLabel}${http && seq !== null ? ` · seq ${seq}` : ''}${this.streamLive ? ' · 实时流' : ''}`
@@ -1134,16 +1143,21 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   /** 历史分页：GET /v1/state?before=<nextBefore>（中台一次 60 轮，返回更早的一页） */
   async historyMore(): Promise<{ ok: boolean; items?: SuperHistoryItem[]; nextBefore?: number | null; error?: string }> {
     if (!this.base || !this.cfg.ownerKey) return { ok: false, error: '需要配置本人密钥' }
-    if (this.nextBefore === null) return { ok: true, items: [], nextBefore: null }
+    if (this.historyCursor === undefined || this.historyCursor === null) return { ok: true, items: [], nextBefore: null }
     try {
-      const res = await this.fetchImpl(`${this.base}/v1/state?before=${this.nextBefore}`, {
+      const res = await this.fetchImpl(`${this.base}/v1/state?before=${this.historyCursor}`, {
         headers: { Authorization: `Bearer ${this.cfg.ownerKey}` }, signal: AbortSignal.timeout(15_000)
       })
       if (!res.ok) return { ok: false, error: `中台返回 ${res.status}` }
       const raw = JSON.parse(await res.text()) as unknown
-      const data = normalizeAutoloopState(raw, Date.now(), this.id)
-      this.nextBefore = num(asObj(raw)?.nextBefore)
-      return { ok: true, items: data.history, nextBefore: this.nextBefore }
+      // 分页一次取整页（60），不能被快照展示用的 14 条上限截断
+      const data = normalizeAutoloopState(raw, Date.now(), this.id, 60)
+      const rawNext = num(asObj(raw)?.nextBefore)
+      this.nextBefore = rawNext
+      const oldest = data.history.length ? Math.min(...data.history.map((h) => h.runId)) : null
+      // 上游明确没有更早页（nextBefore=null）时才是终态；否则用本页最老 runId 继续往前翻
+      this.historyCursor = rawNext === null ? null : (oldest ?? rawNext)
+      return { ok: true, items: data.history, nextBefore: this.historyCursor }
     } catch (e) {
       return { ok: false, error: `请求失败：${String((e as Error)?.message || e).slice(0, 160)}` }
     }

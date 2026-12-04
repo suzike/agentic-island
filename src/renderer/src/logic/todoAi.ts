@@ -56,26 +56,61 @@ export const stripFence = (s: string): string => {
   return (m ? m[1] : s).trim()
 }
 
-/** 从模型输出尽力解析出 JSON 数组 */
+/** 从 start 处的括号找配对结束位置（跳过字符串内容）；未闭合返回 -1 */
+function scanJsonEnd(s: string, start: number, open: '[' | '{'): number {
+  const close = open === '[' ? ']' : '}'
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') inStr = true
+    else if (c === open) depth++
+    else if (c === close) {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/** 从模型输出尽力解析出 JSON 数组（截断时捞回每个完整对象，不整份丢弃） */
 export function parseJsonArray(raw: string): unknown[] | null {
   const body = stripFence(raw)
   const start = body.indexOf('[')
-  const end = body.lastIndexOf(']')
-  if (start < 0 || end <= start) return null
-  try {
-    const v = JSON.parse(body.slice(start, end + 1))
-    return Array.isArray(v) ? v : null
-  } catch {
-    return null
+  if (start < 0) return null
+  const end = scanJsonEnd(body, start, '[')
+  if (end > start) {
+    try {
+      const v = JSON.parse(body.slice(start, end + 1))
+      return Array.isArray(v) ? v : null
+    } catch { /* 落到逐对象兜底 */ }
   }
+  // 输出被 max_tokens 截断/含坏元素：收集所有能独立解析的 {...}
+  const salvaged: unknown[] = []
+  for (let i = start + 1; i < body.length; i++) {
+    if (body[i] !== '{') continue
+    const e = scanJsonEnd(body, i, '{')
+    if (e < 0) break
+    try { salvaged.push(JSON.parse(body.slice(i, e + 1))) } catch { /* 跳过坏对象 */ }
+    i = e
+  }
+  return salvaged.length ? salvaged : null
 }
 
 /** 从模型输出解析出对象（映射类返回） */
 export function parseJsonObject(raw: string): Record<string, unknown> | null {
   const body = stripFence(raw)
   const start = body.indexOf('{')
-  const end = body.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
+  if (start < 0) return null
+  const end = scanJsonEnd(body, start, '{')
+  if (end <= start) return null
   try {
     const v = JSON.parse(body.slice(start, end + 1))
     return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -132,7 +167,8 @@ export function parseDue(v: unknown, now: number): number | undefined {
   const setHM = (base: number, text: string): number => {
     return base + timeOfDay(text)
   }
-  if (/今[天日]|今晚/.test(s)) return setHM(d0, s)
+  if (/今[天日]|今晚|今早/.test(s)) return setHM(d0, s)
+  if (/明早/.test(s)) return setHM(d0 + 86400000, s)
   if (/明[天日]/.test(s)) return setHM(d0 + 86400000, s)
   if (/后天/.test(s)) return setHM(d0 + 2 * 86400000, s)
   const week = s.match(/(?:周|星期)([日天一二三四五六])/)
@@ -140,8 +176,19 @@ export function parseDue(v: unknown, now: number): number | undefined {
     const map: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 }
     const target = map[week[1]]
     const cur = new Date(now).getDay()
-    const delta = (target - cur + 7) % 7
-    return setHM(d0 + delta * 86400000, s)
+    let delta = (target - cur + 7) % 7
+    // "下周三"必须落在下一周，而不是最近的周三
+    if (/下周/.test(s)) delta = delta === 0 ? 7 : delta + 7
+    let ts = setHM(d0 + delta * 86400000, s)
+    // 今天就是周X 但该时刻已过 → 指下一个周X（否则一落库就变成逾期）
+    if (delta === 0 && ts <= now) ts += 7 * 86400000
+    return ts
+  }
+  // 纯日期必须按本地时区构造（Date.parse('YYYY-MM-DD') 会按 UTC，东八区会变成前一天 08:00）
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s)
+  if (ymd) {
+    const ts = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 9, 0, 0, 0).getTime()
+    if (Number.isFinite(ts)) return ts
   }
   const t = Date.parse(s)
   if (!Number.isNaN(t)) return t
@@ -151,6 +198,12 @@ export function parseDue(v: unknown, now: number): number | undefined {
     const unit = rel[2]
     const ms = unit === '分钟' ? 60000 : unit === '小时' ? 3600000 : unit === '天' ? 86400000 : 604800000
     return now + n * ms
+  }
+  // 只给了时刻（"15点"/"14:30"）：按今天理解；今天已过则顺延到明天
+  if (/(?:[零一二两三四五六七八九十\d]{1,3}\s*(?:点|时)|^\s*\d{1,2}[:：]\d{2})/.test(s)) {
+    let ts = d0 + timeOfDay(s)
+    if (ts <= now) ts += 86400000
+    return ts
   }
   return undefined
 }

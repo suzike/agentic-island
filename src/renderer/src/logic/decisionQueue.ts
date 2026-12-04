@@ -16,6 +16,8 @@ export interface DecisionQueueItem {
   provider?: string
   cardId?: number
   requestId?: string | null
+  /** 前台审批是否为破坏性命令（false 时只是普通命令审批，不应显示"危险审批"） */
+  danger?: boolean
 }
 
 export interface DecisionQueueInput {
@@ -27,6 +29,8 @@ export interface DecisionQueueInput {
 
 export const QUEUE_AGE_FLOAT_MIN = 60
 const QUEUE_BACKLOG = 5
+/** 队列展示用危险判定（与审批策略的强制确认词表对齐；只影响标签与排序，不影响裁决） */
+const QUEUE_DANGER_RE = /(rm\s+-[rf]|Remove-Item|del\s+\/[fqs]|erase\s|format\s+[a-z]:|diskpart|reg\s+(add|delete)|shutdown|reboot|taskkill|stop-process|git\s+push\s+.*(--force|-f)|git\s+reset\s+--hard|git\s+clean\s|--force\b|sudo\s|dd\s+if=|mkfs|chmod\s+777|DROP\s+TABLE|TRUNCATE\s+TABLE|>\s*\/dev\/)/i
 
 /** 构建统一队列：notice 永不进入；排序按宪法；aged ask 上浮到计划审阅之前 */
 export function buildDecisionQueue(input: DecisionQueueInput): DecisionQueueItem[] {
@@ -51,7 +55,9 @@ export function buildDecisionQueue(input: DecisionQueueInput): DecisionQueueItem
       source: 'front',
       kind: w.isPlan ? 'plan' : 'danger',
       title: w.command || '（无命令文本）',
-      at: 0
+      at: 0,
+      requestId: w.requestId ?? null,
+      danger: !w.isPlan && QUEUE_DANGER_RE.test(w.command || '')
     })
   }
   for (const w of input.waiting || []) {

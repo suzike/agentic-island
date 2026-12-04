@@ -159,7 +159,7 @@ const splitRow = (line: string): string[] =>
   line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim())
 
 /* ---------- 块级解析（支持标题1-6 / 列表·任务清单·缩进 / 表格 / 引用 / 代码 / 分割线 / 图片）---------- */
-function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean }): React.JSX.Element {
+function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean; noRemoteImages?: boolean }): React.JSX.Element {
   const answer = useContext(AnswerCtx)
   const renderViz = useContext(VizCtx)
   const lines = (text || '').replace(/\r\n?/g, '\n').split('\n')
@@ -257,7 +257,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
     const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/)
     if (img) {
       const src = safeUrl(img[2], true)
-      if (answer && src && /^https?:/i.test(src)) {
+      if (src && /^https?:/i.test(src) && (answer || noRemoteImages)) {
         out.push(<p key={key++}><ExternalLink url={src} label={img[1] || '查看图片'} /></p>)
       } else if (src) {
         out.push(<img key={key++} src={src} alt={img[1]} loading="lazy" style={{ maxWidth: '100%', borderRadius: R.md, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />)

@@ -153,19 +153,58 @@ function splitOversized(blocks: Block[]): Block[] {
       for (const para of paras) if (para.trim()) out.push({ t: 'p', text: para })
       continue
     }
-    if (block.t === 'code' && (block.text || '').split('\n').length > 28) {
-      const lines = (block.text || '').split('\n')
-      for (let i = 0; i < lines.length; i += 28) out.push({ t: 'code', text: lines.slice(i, i + 28).join('\n') })
+    if (block.t === 'code') {
+      // 按"折行后的视觉行"切：长行在窄卡里会折成多行，只数物理行会严重低估高度；
+      // 单行超长（base64/压缩 JSON）先按 160 字符硬折，否则整块会被 scale 下限裁掉
+      const rawLines = (block.text || '').split('\n')
+      const lines = rawLines.flatMap((line) => line.length <= 160 ? [line] : Array.from({ length: Math.ceil(line.length / 160) }, (_, i) => line.slice(i * 160, i * 160 + 160)))
+      const visual = lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 60)), 0)
+      if (visual <= 16) { out.push(block); continue }
+      const chunks: string[] = []
+      let current: string[] = []
+      let used = 0
+      for (const line of lines) {
+        const cost = Math.max(1, Math.ceil(line.length / 60))
+        if (current.length && used + cost > 16) { chunks.push(current.join('\n')); current = []; used = 0 }
+        current.push(line)
+        used += cost
+      }
+      if (current.length) chunks.push(current.join('\n'))
+      for (const text of chunks) out.push({ t: 'code', text })
       continue
     }
-    if (block.t === 'table' && (block.rows?.length || 0) > 18) {
+    if (block.t === 'table' && (block.rows?.length || 0) > 12) {
       const rows = block.rows || []
-      for (let i = 0; i < rows.length; i += 18) out.push({ ...block, rows: rows.slice(i, i + 18) })
+      for (let i = 0; i < rows.length; i += 12) out.push({ ...block, rows: rows.slice(i, i + 12) })
       continue
     }
-    if (block.t === 'timeline' && (block.timeline?.length || 0) > 10) {
+    if (block.t === 'timeline' && (block.timeline?.length || 0) > 8) {
       const items = block.timeline || []
-      for (let i = 0; i < items.length; i += 10) out.push({ ...block, timeline: items.slice(i, i + 10) })
+      for (let i = 0; i < items.length; i += 8) out.push({ ...block, timeline: items.slice(i, i + 8) })
+      continue
+    }
+    if (block.t === 'cards' && (block.cards?.length || 0) > 3) {
+      const cards = block.cards || []
+      for (let i = 0; i < cards.length; i += 3) out.push({ ...block, cards: cards.slice(i, i + 3) })
+      continue
+    }
+    if (block.t === 'ul' && (block.items?.length || 0) > 8) {
+      const items = block.items || []
+      for (let i = 0; i < items.length; i += 8) out.push({ ...block, items: items.slice(i, i + 8) })
+      continue
+    }
+    if (block.t === 'compare' && ((block.left?.items.length || 0) > 6 || (block.right?.items.length || 0) > 6)) {
+      const left = block.left?.items || []
+      const right = block.right?.items || []
+      const n = Math.max(left.length, right.length)
+      for (let i = 0; i < n; i += 6) {
+        out.push({ ...block, left: { ...block.left, title: block.left?.title || '左侧', items: left.slice(i, i + 6) }, right: { ...block.right, title: block.right?.title || '右侧', items: right.slice(i, i + 6) } })
+      }
+      continue
+    }
+    if (block.t === 'callout' && (block.text || '').length > 600) {
+      const text = block.text || ''
+      for (let i = 0; i < text.length; i += 560) out.push({ ...block, text: text.slice(i, i + 560) })
       continue
     }
     out.push(block)
@@ -407,12 +446,15 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
     try {
       const stamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/[\/\s:]/g, '')
       const name = `AgenticIsland_问答_${stamp}`
-      // 等入场动画与数字计数走完，避免截到半透明/中间值
-      await new Promise((resolve) => setTimeout(resolve, 350))
+      // 等字体与入场动画/数字计数走完，避免截到半透明或未画完的折线
+      try { await document.fonts?.ready } catch { /* 字体接口不可用则只等定时 */ }
+      await new Promise((resolve) => setTimeout(resolve, 700))
       const pngs: string[] = []
+      // 先快照节点：导出期间若重排页数，索引会错位/拿到 null
+      const nodes = pages.map((_, i) => pageRefs.current[i])
       let shrunk = false
       for (let i = 0; i < pages.length; i++) {
-        const node = pageRefs.current[i]
+        const node = nodes[i]
         if (!node) throw new Error(`第 ${i + 1} 页未渲染`)
         // 动态倍率：html-to-image 在任一边超过 16384 时会静默压小画布
         const ratio = Math.max(0.5, Math.min(2, 16000 / Math.max(1, node.offsetHeight)))
@@ -523,7 +565,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>版式</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {([{ key: 'magazine', label: '杂志' }, { key: 'terminal', label: '终端' }, { key: 'minimal', label: '极简' }] as const).map((item) => (
-                  <Chip key={item.key} active={style === item.key} onClick={() => setStyle(item.key)} style={{ fontSize: 10 }}>{item.label}</Chip>
+                  <Chip key={item.key} active={style === item.key} onClick={() => { if (!busy) setStyle(item.key) }} style={{ fontSize: 10 }}>{item.label}</Chip>
                 ))}
               </div>
             </div>
@@ -531,7 +573,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>配色</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {(Object.keys(PALETTES) as ExportPalette[]).map((key) => (
-                  <Chip key={key} active={palette === key} onClick={() => setPalette(key)} style={{ fontSize: 10 }}>{PALETTES[key].label}</Chip>
+                  <Chip key={key} active={palette === key} onClick={() => { if (!busy) setPalette(key) }} style={{ fontSize: 10 }}>{PALETTES[key].label}</Chip>
                 ))}
               </div>
             </div>
@@ -539,7 +581,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>画布</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {(Object.keys(FORMATS) as ExportFormat[]).map((key) => (
-                  <Chip key={key} active={format === key} onClick={() => { setFormat(key); setPageIdx(0) }} title={FORMATS[key].hint} style={{ fontSize: 10 }}>
+                  <Chip key={key} active={format === key} onClick={() => { if (!busy) { setFormat(key); setPageIdx(0) } }} title={FORMATS[key].hint} style={{ fontSize: 10 }}>
                     {FORMATS[key].label}{key === suggested ? ' ★' : ''}
                   </Chip>
                 ))}

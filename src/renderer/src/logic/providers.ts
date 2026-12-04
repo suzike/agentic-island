@@ -290,7 +290,8 @@ export function switchProviderSettings(state: ProviderSettingsSnapshot, provider
 
 export function saveProviderSettings(state: ProviderSettingsSnapshot, now = Date.now()): ProviderSettingsSnapshot {
   const draft = { model: text(state.model), baseUrl: text(state.baseUrl), apiKey: text(state.apiKey) }
-  if (!draft.model || !draft.baseUrl || !draft.apiKey) return state
+  // 本地免密钥供应商（Ollama/LM Studio）允许空 Key；否则"保存当前"永远不落库且无提示
+  if (!draft.model || !draft.baseUrl || (!draft.apiKey && !providerIsKeyless(state.provider))) return state
   const comparable = { provider: state.provider, ...draft }
   const existing = state.saved.find((config) => providerConfigEquals(config, comparable))
   const id = existing?.id ?? Math.max(now, ...state.saved.map((item) => item.id + 1))

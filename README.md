@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.14.0](https://img.shields.io/badge/release-v1.14.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.0)
+[![Release v1.14.1](https://img.shields.io/badge/release-v1.14.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1140.png" alt="Agentic-Island v1.14.0 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
+<img src="screenshots/ask-v1141.png" alt="Agentic-Island v1.14.1 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
 
 </div>
 
@@ -35,18 +35,17 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.14.0 · 可视化回答 + 杂志级导出卡
+## v1.14.1 · 全模块深度体检：便签 / 待办 / 快捷 + 安全与健壮性修复
 
-回答不再只有纯文字：按内容自适应渲染指标、卡片、表格、对照、时间线、图表与提示；任意回答可一键导出为可直接发布的杂志级高清长图。
+在 v1.14.0 的可视化回答与导出卡基础上，对核心工作流做了一轮系统体检：多智能体静态审计 + 隔离 Electron 真实交互测试，修复数据丢失、状态错乱、安全闸绕过与窄宽布局问题。
 
-- **按内容自适应**：普通解释仍是段落，只有内容本身适合结构化时才切成视觉块——并列项 → cards、多行数据 → table、取舍 → compare、阶段 → timeline、趋势 → chart、风险 → callout；一条回答通常 1–2 个视觉块，不整篇卡片化。
-- **可动手的图表**：条形/折线/环形随数据切换；折线 crosshair 显示读数；环形扇区聚焦；表格点表头排序（数值、日期、版本号都正确）；长文可点击展开。
-- **流式不露 JSON**：已闭合的块边生成边渲染，尾部用骨架占位；截断或尾块非法时保留已解析内容并提示，不再整段变裸 JSON。
-- **三种引擎一致**：云端模型按内容自动选择视觉块；提问里写「用图表 / 卡片 / 表格 / 看板 / 流程图说明」会强制至少一个视觉块。Claude Code / Codex 的 prompt 内置 `island:viz` 协议与同样的关键词强化，气泡、专注阅读、导出卡三处渲染一致。
-- **导出卡片**：五种画布（长图 / 3:4 / 9:16 / 16:9 / 1:1）× 三版式（杂志 / 终端 / 极简）× 四配色（纸白 / 墨黑 / 极光 / 暮紫）；长内容按块边界自动拆成多张（`01 — 0N` 页码），短内容只出一张；2× 高清 PNG，配图随文字一起出图。
-- **导出健壮性**：超长块切片、动态倍率、成品尺寸回读自检、多页「已保存 k/n」，不会静默缩水或裁切。
-- **修复**：待办完成后手动收起，可能被到期待办轮询弹回；现在手动收起后 3 分钟内到期待办静默，审批/等待仍立即弹出。
-- **验证**：111 个离线测试、typecheck、生产构建、`audit:ask`、对比度硬失败 0、`audit-answer-blocks`（常规/压力 × 宽窄深浅 + 六组导出巡览）。
+- **便签**：长文 AI 排版不再截断（提示词保留全文 + 自动续写 + 截断 JSON 容错）；水合逐条归一化，脏数据不再白屏；分页渲染（首屏 120 条）；阅读/闪卡/放映真实全屏、放映实底与方向键/空格控制；管理工具只改真正变化的便签、保留硬换行、跳过锁定项与代码围栏；CSV 防公式注入；字数排除 base64 图片；AI 搜索竞态/失败回退；回收站搜索与空态。
+- **待办**：水合归一化与重复 id 收敛；归档箱可查看/恢复（此前归档后永久失踪）；单条/批量/清空已完成均二次确认；归档任务不再提醒弹岛；看板搜索/项目/标签筛选生效且排除归档；468 窄面板搜索自动换行、看板列标题不再逐字竖排；看板拖拽不再被“投喂问答”劫持；估时输入、子任务、重复与自然语言时间解析修复；专注结束按任务累计投入。
+- **快捷**：运行/编辑浮层 portal 全屏、Esc 与未保存二次确认；指令水合校验（未知步骤/重复 id 不再崩溃）；终端直发先确认并解析 `%repo%`，含 `%input%/%prev%` 或 per-step cwd 时明确禁用；Agent 15 分钟超时 + 停止；自动化同 tick 多规则排队、缺失工作流可见可重选。
+- **问答与导出**：图表值 `"42%"`/`"1,234"` 正确解析；“短说明 + JSON 围栏”可解析；分支归档保留全文；重新回答保留上下文标记/分析/候选；流式 IME 回车不再发送半截拼音；导出按视觉行切分卡片/列表/超长代码，导出中锁定版式，等待字体与动画完成。
+- **资讯 / 复盘 / 仓库 / 终端**：AI 评分失败不再丢文章（保留条目可重试）；单源失败可见；收藏/项目情报不被容量裁剪；同名源不再互删条目；日报 key 补零；周报按周起始日保存；RSS 数字实体支持 emoji；终端一次注入多条命令的历史/退出码/块按 FIFO 对齐，多行粘贴全部入历史，危险确认绑定原会话，冻结缓冲限长，工作区导入先预览；git 状态 8s 超时，路径边界精确匹配，已保存 GitHub Token 自动恢复连接。
+- **安全与循环**：计划审阅跳过任何自动放行；自动放行不清掉正在展示的审批卡，危险命令（含 `rm`/`find -delete`/`git restore .`）始终人工确认；决定队列“允许”统一走危险二次确认；计划裁决与拒绝理由留档；修复信任档位被 Studio 保存重置、历史分页跳页、事实播放队列无界、停用循环仍请求、外部 fact 原型键崩溃等。
+- **验证**：111 个离线测试、typecheck、生产构建；新增 `audit:notes` / `audit:todo` / `audit:shortcuts`（隔离 Electron：脏数据、分页、浮层、二次确认、窄宽、终端直发、运行链路）；`audit:ask`、`audit:terminal`、`audit:acceptance`、对比度硬失败 0；多智能体审查覆盖剩余分区并复核修复。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -80,27 +79,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1131.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v181.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1141.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v1141.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v181.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v181.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v1141.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v1141.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v181.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v181.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v1141.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v1141.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v190.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v181.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v1141.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v1141.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v181.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v1141.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v181.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v1141.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 

@@ -64,7 +64,7 @@ const outputTails = new Map<string, string>()
 const observedCwds = new Map<string, string>()
 const restoredSnapshots = new Map<string, { text: string; at?: number }>()
 const pendingStartupCommands = new Map<string, string[]>()
-const runningCommands = new Map<string, { historyId: number; startedAt: number }>()
+const runningCommands = new Map<string, Array<{ historyId: number; startedAt: number }>>()
 const DEFAULT_APPEARANCE: TerminalAppearanceSettings = {
   preset: 'island', followIslandTheme: false, bgOpacity: 1, minContrast: false, brightBold: true,
   cursorBlink: true, cursorStyle: 'bar', fontFamily: "'Cascadia Code','JetBrains Mono',Consolas,'Courier New',monospace",
@@ -251,7 +251,7 @@ export function setTermDoneListener(cb: ((e: TermDoneEvent) => void) | null): vo
 export interface TermRecentCommand { id: number; command: string; exitCode?: number; durationMs?: number; running: boolean }
 export function terminalRecentCommandsSnapshot(max = 3): TermRecentCommand[] {
   const runningIds = new Set<number>()
-  for (const r of runningCommands.values()) runningIds.add(r.historyId)
+  for (const list of runningCommands.values()) for (const r of list) runningIds.add(r.historyId)
   return historyStore.slice(0, Math.max(0, max)).map((h) => ({
     id: h.id, command: h.command, running: runningIds.has(h.id),
     ...(h.exitCode !== undefined ? { exitCode: h.exitCode } : {}),
@@ -553,11 +553,11 @@ function beginTerminalBlock(sessionId: string, historyId: number, command: strin
   paintBlock(s, block)
 }
 
-function endTerminalBlock(sessionId: string, exitCode: number, durationMs: number): void {
+function endTerminalBlock(sessionId: string, exitCode: number, durationMs: number, historyId?: number): void {
   const blocks = blocksStore.get(sessionId)
   const s = sessions.get(sessionId)
   if (!blocks?.length || !s) return
-  const b = [...blocks].reverse().find((x) => x.exitCode === undefined)
+  const b = [...blocks].reverse().find((x) => x.exitCode === undefined && (historyId == null || x.historyId === historyId))
   if (!b) return
   b.exitCode = exitCode
   b.durationMs = durationMs
@@ -725,12 +725,12 @@ function getSession(id: string): Session {
   term.onData((data) => {
     const next = consumeTerminalInput(inputBuffers.get(id) || '', data)
     inputBuffers.set(id, next.buffer)
-    if (next.submitted) commandObserver?.(id, next.submitted)
-    // R7 直接键入路径（Enter 已把命令送进 PTY，无法撤回）：命中内置识别或自定义拦截表 → 明示警示横幅 + 一键中断，
-    // 而不是假装拦截；经面板/注入执行的命令走 runCommand/doFit 的确认闸，不会进这条路径。
-    if (next.submitted) {
-      const typedPattern = matchTerminalDangerPattern(next.submitted, dangerPatternsMirror.patterns)
-      if (typedPattern || isDangerousTerminalCommand(next.submitted)) typedDangerObserver?.(id, next.submitted, typedPattern || '内置危险命令识别')
+    const submittedList = next.all || (next.submitted ? [next.submitted] : [])
+    for (const submitted of submittedList) {
+      commandObserver?.(id, submitted)
+      // R7 直接键入路径（Enter 已把命令送进 PTY，无法撤回）：命中内置识别或自定义拦截表 → 明示警示横幅 + 一键中断
+      const typedPattern = matchTerminalDangerPattern(submitted, dangerPatternsMirror.patterns)
+      if (typedPattern || isDangerousTerminalCommand(submitted)) typedDangerObserver?.(id, submitted, typedPattern || '内置危险命令识别')
     }
     touchPtyActivity(id) // R6：用户输入也是活动
     if (suspendedSessions.delete(id)) notifySuspendChange() // R6：任意输入（含回车）即重连，摘掉挂起角标
@@ -1083,7 +1083,12 @@ function subscribeOnce(): void {
     // R7 断连韧性：断开会话收到任何数据（自动重启成功）→ 摘除断连标记
     if (lostSessions.delete(id)) notifyLostChange()
     // R4 冻结输出：冻结会话的数据只进暂存（渲染暂停），解冻一次性 write；PTY 收发/历史/块跟踪照常
-    if (freezeSet.has(id)) frozenWrites.set(id, (frozenWrites.get(id) || '') + data)
+    if (freezeSet.has(id)) {
+      const prev = frozenWrites.get(id) || ''
+      const next = prev + data
+      // 冻结期间也必须限长：长输出/后台循环会把渲染进程内存打爆
+      frozenWrites.set(id, next.length > 200_000 ? `…（冻结期间输出过长，已丢弃前段）\r\n${next.slice(-200_000)}` : next)
+    }
     else sessions.get(id)?.term.write(data)
     // R6 尾窗节流：合并 ≥32ms 再算（flushTerminalTails），exit 码仍逐 chunk
     tailPending.set(id, (tailPending.get(id) || '') + data)
@@ -1332,9 +1337,10 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   const [envValue, setEnvValue] = useState('')
   // R7 ENV 值边界：NUL/超长拒绝，换行/接近截断上限提示（与键名校验同一行内提示样式）
   const envValueCheck = validateTerminalEnvValue(envValue)
-  const [pendingCommand, setPendingCommand] = useState<{ command: string; reason: string; context?: string[] } | null>(null)
+  const [pendingCommand, setPendingCommand] = useState<{ command: string; reason: string; sessionId: string; context?: string[] } | null>(null)
   // R7 多行粘贴守卫 / 直接键入危险命令警示 / 断连韧性 / 输出响铃
   const [pendingPaste, setPendingPaste] = useState<{ sessionId: string; text: string; lines: number; firstLine: string } | null>(null)
+  const [wsImport, setWsImport] = useState<TerminalWorkspaceState | null>(null)
   const [typedDanger, setTypedDanger] = useState<{ sessionId: string; command: string; pattern: string } | null>(null)
   const [lostActive, setLostActive] = useState(lostSessions.has(active))
   const [bellOn, setBellOn] = useState(false)
@@ -1495,7 +1501,9 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       return { ...tab, commandCount: (tab.commandCount || 0) + 1, lastCommand: clean, lastActiveAt: Date.now() }
     }))
     const entry: TerminalHistoryEntry = { id: Date.now() * 100 + historyStore.length % 100, sessionId, sessionName, command: clean, cwd, ts: Date.now() }
-    runningCommands.set(sessionId, { historyId: entry.id, startedAt: entry.ts })
+    const q = runningCommands.get(sessionId) || []
+    q.push({ historyId: entry.id, startedAt: entry.ts })
+    runningCommands.set(sessionId, q)
     historyStore.unshift(entry)
     if (historyStore.length > 500) historyStore.length = 500
     setHistory([...historyStore])
@@ -1541,9 +1549,13 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       })
     }
     resultObserver = (id, exitCode) => {
-      const running = runningCommands.get(id)
+      // 一次注入多条命令时退出码按 FIFO 到达：队首匹配对应历史与命令块
+      const queue = runningCommands.get(id)
+      const running = queue?.[0]
       if (!running) return
-      runningCommands.delete(id)
+      queue!.shift()
+      if (queue!.length) runningCommands.set(id, queue!)
+      else runningCommands.delete(id)
       const durationMs = Math.max(0, Date.now() - running.startedAt)
       let doneCommand = ''
       for (let index = 0; index < historyStore.length; index++) {
@@ -1554,7 +1566,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       }
       setHistory([...historyStore])
       setTabs((list) => list.map((tab) => tab.id === id ? { ...tab, lastExitCode: exitCode, lastDurationMs: durationMs, lastActiveAt: Date.now() } : tab))
-      endTerminalBlock(id, exitCode, durationMs) // R2：块收敛 exit 码（几何延迟固化等提示行打完）
+      endTerminalBlock(id, exitCode, durationMs, running.historyId) // R2：按 historyId 收敛对应块
       // Stage2 迷你条 HUD：命令完成轻事件（监听器在 App 侧常驻；分区未挂载时为 null 自然降级）
       if (termDoneObserver) {
         termDoneObserver({ id, command: doneCommand || '命令', exitCode, durationMs, tail: (outputTails.get(id) || '').slice(-600), cwd: observedCwds.get(id) })
@@ -1580,13 +1592,15 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     }
   }, [recordCommand, soundOn, onGitPulse])
 
-  const executeCommand = useCallback((command: string): void => {
+  const executeCommand = useCallback((command: string, sessionId = active): void => {
     const clean = command.trim()
     if (!clean) return
-    recordCommand(active, clean)
-    inputBuffers.set(active, '')
-    island.ptyInput(active, clean + '\r')
-    getSession(active).term.focus()
+    // 确认框可能跨越了标签切换：必须执行到当初发起请求的会话，不能跟着当前 active 跑
+    if (!tabsRef.current.some((tab) => tab.id === sessionId)) return
+    recordCommand(sessionId, clean)
+    inputBuffers.set(sessionId, '')
+    island.ptyInput(sessionId, clean + '\r')
+    getSession(sessionId).term.focus()
     setWorkspacePanel(null)
   }, [active, recordCommand])
 
@@ -1596,8 +1610,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   const gateDangerCommand = useCallback((command: string): boolean => {
     const context = (outputTails.get(active) || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(-3)
     const custom = matchTerminalDangerPattern(command, dangerPatternsMirror.patterns)
-    if (custom) { setPendingCommand({ command, reason: `命中自定义危险命令模式：${custom}`, context }); return true }
-    if (isDangerousTerminalCommand(command)) { setPendingCommand({ command, reason: '内置危险命令识别：可能删除、覆盖或发布内容', context }); return true }
+    if (custom) { setPendingCommand({ command, reason: `命中自定义危险命令模式：${custom}`, sessionId: active, context }); return true }
+    if (isDangerousTerminalCommand(command)) { setPendingCommand({ command, reason: '内置危险命令识别：可能删除、覆盖或发布内容', sessionId: active, context }); return true }
     return false
   }, [active])
 
@@ -2263,10 +2277,17 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   }
 
   const inspectProject = async (): Promise<void> => {
-    if (!activeTab?.cwd) return
+    const cwd = activeTab?.cwd
+    if (!cwd) return
     setInspectionBusy(true)
-    try { setInspection(await island.inspectTerminalProject(activeTab.cwd)) } finally { setInspectionBusy(false) }
+    try {
+      const result = await island.inspectTerminalProject(cwd)
+      // cwd 在扫描期间变了就丢弃旧结果，避免把 A 项目的任务显示在 B 项目里
+      if (tabsRef.current.find((tab) => tab.id === active)?.cwd === cwd) setInspection(result)
+    } finally { setInspectionBusy(false) }
   }
+  // 切换目录/标签后旧的"项目任务"立即失效
+  useEffect(() => { setInspection(null) }, [activeTab?.cwd, active])
 
   const addStartupTask = (command: string, label?: string): void => {
     const clean = command.trim()
@@ -2324,6 +2345,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     const next = await island.clearTerminalSnapshots()
     workspaceCache = next
     outputTails.clear()
+    // 尚未打开过的标签里仍存着明文快照：不清掉会在切过去时"复活"
+    restoredSnapshots.clear()
     setTabs((list) => list.map((tab) => ({ ...tab, outputSnapshot: undefined, outputSavedAt: undefined })))
   }
 
@@ -2393,21 +2416,31 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
 
   const importWorkspace = async (): Promise<void> => {
     const result = await island.importTerminalWorkspace()
-    if (!result.ok || !result.state) return
-    workspaceCache = result.state
-    historyStore.splice(0, historyStore.length, ...result.state.history)
+    if (!result.ok || !result.state) {
+      if (!result.ok && !('canceled' in result && result.canceled)) setSettingsNotice(`导入失败：${result.error || '无法解析该文件'}`)
+      return
+    }
+    // 先预览，用户确认后再应用：导入文件不能立刻覆盖当前工作区
+    setWsImport(result.state)
+  }
+  const applyWorkspaceImport = (): void => {
+    const state = wsImport
+    if (!state) return
+    setWsImport(null)
+    workspaceCache = state
+    historyStore.splice(0, historyStore.length, ...state.history)
     setHistory([...historyStore])
-    setFavorites(result.state.favorites)
-    setStartupTasks(result.state.startupTasks)
-    setWorkspaceGroups(result.state.groups)
-    setEnvProfiles(result.state.envProfiles)
-    setWorkspaceSettings(result.state.settings)
-    setProjectPrefs(result.state.projectPrefs || [])
-    setShellProfile(result.state.settings.defaultProfile)
-    setDefaultCwdDraft(result.state.settings.defaultCwd || '')
-    setRecovery(result.state.sessions.length ? result.state : null)
-    setSelectedRecoverySessions(result.state.sessions.map((session) => session.id))
-    if (!result.state.sessions.length) activateSavedSessions([], undefined)
+    setFavorites(state.favorites)
+    setStartupTasks(state.startupTasks)
+    setWorkspaceGroups(state.groups)
+    setEnvProfiles(state.envProfiles)
+    setWorkspaceSettings(state.settings)
+    setProjectPrefs(state.projectPrefs || [])
+    setShellProfile(state.settings.defaultProfile)
+    setDefaultCwdDraft(state.settings.defaultCwd || '')
+    setRecovery(state.sessions.length ? state : null)
+    setSelectedRecoverySessions(state.sessions.map((session) => session.id))
+    if (!state.sessions.length) activateSavedSessions([], undefined)
   }
 
   const dropPaths = (event: React.DragEvent): void => {
@@ -2678,7 +2711,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
                 </div>}
               </div>
               <Button sm onClick={() => setPendingCommand(null)}>取消</Button>
-              <Button sm variant="danger" onClick={() => { const entry = pendingCommand; setPendingCommand(null); executeCommand(entry.command) }}>确认运行</Button>
+              <Button sm variant="danger" onClick={() => { const entry = pendingCommand; setPendingCommand(null); entry && executeCommand(entry.command, entry.sessionId) }}>确认运行</Button>
             </div>}
 
             {workspacePanel === 'tools' ? <>
@@ -3044,6 +3077,13 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
                 <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr 55px', alignItems: 'center', gap: 8 }}><span style={text.dim()}>快照保留</span><Slider min={1} max={30} value={workspaceSettings.retentionDays} onChange={(retentionDays) => setWorkspaceSettings((value) => ({ ...value, retentionDays }))} label="快照保留天数" /><span style={{ ...text.num(10), textAlign: 'right' }}>{workspaceSettings.retentionDays} 天</span></div>
                 <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr 55px', alignItems: 'center', gap: 8 }}><span style={text.dim()}>单会话上限</span><Slider min={5000} max={100000} step={5000} value={workspaceSettings.maxSnapshotChars} onChange={(maxSnapshotChars) => setWorkspaceSettings((value) => ({ ...value, maxSnapshotChars }))} label="单会话快照字符上限" /><span style={{ ...text.num(10), textAlign: 'right' }}>{Math.round(workspaceSettings.maxSnapshotChars / 1000)}k 字</span></div>
                 <div style={{ display: 'flex', gap: 6 }}><Button sm icon={ArrowDownToLine} onClick={() => { void exportWorkspace() }} title="导出标签、目录、历史与任务；自动排除输出内容和环境变量值">导出工作区</Button><Button sm icon={FolderOpen} onClick={() => { void importWorkspace() }}>导入工作区</Button><span style={{ flex: 1 }} /><Button sm variant="danger" icon={Trash2} onClick={() => { void clearSnapshots() }}>清除全部输出快照</Button></div>
+                {wsImport && (
+                  <div style={{ padding: '7px 9px', borderRadius: R.sm, background: semBg(sem.warn, 0.12), border: `0.5px solid ${semBg(sem.warn, 0.4)}`, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <span style={{ color: sem.warn, fontSize: 10, fontWeight: 700 }}>导入预览：{wsImport.sessions.length} 个会话 · {wsImport.history.length} 条历史 · {wsImport.startupTasks.length} 个启动任务</span>
+                    <span style={{ ...text.faint(), fontSize: 9.5 }}>应用后才会覆盖当前工作区；点取消保留现有现场。</span>
+                    <div style={{ display: 'flex', gap: 6 }}><Button sm variant="warn" onClick={applyWorkspaceImport}>应用导入</Button><Button sm variant="ghost" onClick={() => setWsImport(null)}>取消</Button></div>
+                  </div>
+                )}
               </>}
 
               {toolView !== 'settings' && toolView !== 'ai' && <>

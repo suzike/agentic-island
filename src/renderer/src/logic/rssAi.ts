@@ -55,11 +55,15 @@ export function parseProcess(raw?: string): { score: number; tag: string; brief:
   if (s === -1 || e === -1) return null
   try {
     const o = JSON.parse(t.slice(s, e + 1)) as Record<string, unknown>
+    // 分数缺失/非数字不能当 0 分：那会把文章直接清出并永久拉黑
+    const score = Number(o.score)
+    if (typeof o.score !== 'number' && typeof o.score !== 'string') return null
+    if (!Number.isFinite(score)) return null
     return {
-      score: Math.max(0, Math.min(100, Math.round(Number(o.score) || 0))),
+      score: Math.max(0, Math.min(100, Math.round(score))),
       tag: FEED_TAGS.includes(String(o.tag)) ? String(o.tag) : '其它',
       brief: String(o.brief || '').slice(0, 90),
-      summary: String(o.summary || '')
+      summary: String(o.summary || '').slice(0, 8000)
     }
   } catch {
     return null

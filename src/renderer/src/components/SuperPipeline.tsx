@@ -148,16 +148,27 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
   useEffect(() => {
     const providerOf = (f: SuperFactPulse): string => f.provider || 'autoloop'
     const water = (f: SuperFactPulse): number => playedSeq.current.get(providerOf(f)) || 0
-    const fresh = facts.filter((f) => f.seq > water(f) && FACT_STAGE[f.type] !== undefined)
+    const fresh = facts.filter((f) => f.seq > water(f) && Object.hasOwn(FACT_STAGE, f.type))
     if (fresh.length === 0) return
+    // 岛收起时不入队、不播动画（透明窗口里持续 setState 会拖慢整机）
+    if (!animate) {
+      for (const f of fresh) playedSeq.current.set(providerOf(f), Math.max(water(f), f.seq))
+      return
+    }
     // 首次连接不补播历史（否则一开面板炸一串动画）
     if (playedSeq.current.size === 0 && fresh.length > 1) {
       for (const f of fresh) playedSeq.current.set(providerOf(f), Math.max(water(f), f.seq))
       return
     }
     queueRef.current.push(...fresh.slice(0, 8))
+    // 高频 SSE 下队列必须有上限：只保留最近 8 条，避免无限增长/长期播放陈旧事实
+    if (queueRef.current.length > 8) queueRef.current = queueRef.current.slice(-8)
     for (const f of fresh) playedSeq.current.set(providerOf(f), Math.max(water(f), f.seq))
-  }, [facts])
+  }, [facts, animate])
+
+  useEffect(() => {
+    if (!animate) { queueRef.current = []; setPulse(null) }
+  }, [animate])
 
   useEffect(() => {
     if (pulse || queueRef.current.length === 0) return
@@ -168,7 +179,7 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
     return () => clearTimeout(t)
   }, [pulse, facts, animate])
 
-  const pulseStage = pulse ? FACT_STAGE[pulse.type] : -1
+  const pulseStage = pulse && Object.hasOwn(FACT_STAGE, pulse.type) ? FACT_STAGE[pulse.type] : -1
   const connected = pipeline.sources + pipeline.rules > 0
   // 岛收起时不渲染拓扑行（面板已移出视口，少一棵 DOM 树；只有展开态才需要）
   const visibleTracks = animate ? tracks.slice(0, 7) : []
@@ -363,7 +374,7 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <span style={{ width: 4, height: 4, borderRadius: 999, background: accent(), animation: animate ? 'pipe-breathe 2s ease-in-out infinite' : undefined, flex: 'none' }} />
           <span style={{ fontSize: 8.5, color: ink(4), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            最近事实：{FACT_LABEL[lastFact.type] || lastFact.type}
+            最近事实：{lastFact && Object.hasOwn(FACT_LABEL, lastFact.type) ? FACT_LABEL[lastFact.type] : lastFact?.type}
             {lastFact.rule ? ` · ${lastFact.rule}${lastFact.lane ? `/${lastFact.lane}` : ''}` : lastFact.source ? ` · ${lastFact.source}` : ''}
             {live ? ' · 实时流' : ''}
           </span>

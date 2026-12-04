@@ -86,9 +86,19 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
   }, [p.todos, p.activities, acceptanceFacts])
 
   const dayReviewKey = `d:${sel}`
-  const weekReviewKey = `w:${todayKey}`
+  // 周报按"本周起始日"存：按生成当天做 key 会导致隔天打开就看不到
+  const weekStartKey = (() => {
+    const d = new Date()
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7))
+    return dayKey(d.getTime())
+  })()
+  const weekReviewKey = `w:${weekStartKey}`
   const dayMd = p.reviews[dayReviewKey]
-  const weekMd = p.reviews[weekReviewKey]
+  const weekMd = p.reviews[weekReviewKey] ?? Object.keys(p.reviews)
+    .filter((k) => k.startsWith('w:'))
+    .sort().reverse()
+    .map((k) => ({ k, md: p.reviews[k] }))
+    .find(({ k }) => k.slice(2) >= weekStartKey && k.slice(2) <= todayKey)?.md
   const morningKey = `m:${todayKey}`
   const morningMd = p.reviews[morningKey]
 
@@ -106,11 +116,17 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
 
   const run = async (storeKey: string, system: string, user: string): Promise<void> => {
     if (!p.llmReady) { p.onOpenLlmSettings(); return }
+    if (busy) return // 连点/两个按钮同时点不能重复烧 AI
     setBusy(storeKey); setErr(null)
-    const res = await p.onGenerate(system, user)
-    setBusy(null)
-    if (res.ok && res.text) p.onSaveReview(storeKey, res.text.trim())
-    else setErr(res.error || '生成失败，请检查模型配置')
+    try {
+      const res = await p.onGenerate(system, user)
+      if (res.ok && res.text) p.onSaveReview(storeKey, res.text.trim())
+      else setErr(res.error || '生成失败，请检查模型配置')
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(null)
+    }
   }
 
   /** 生成按钮：busy 转圈 / 已有内容刷新 / 首次生成 */
@@ -148,7 +164,7 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
         </div>
         {err && busy === null && <div style={{ color: sem.danger, fontSize: FS.tiny }}>{err}</div>}
         {morningMd ? (
-          <div style={{ fontSize: FS.small, lineHeight: 1.65 }}><Markdown text={morningMd} /></div>
+          <div style={{ fontSize: FS.small, lineHeight: 1.65 }}><Markdown noRemoteImages text={morningMd} /></div>
         ) : (
           <div style={{ ...text.dim(), fontSize: FS.small, lineHeight: 1.6 }}>
             聚合今日日程 · {p.morning.meetings.length} 个会议 / {p.morning.todos.length} 项待办 / {p.morning.picks.length} 条精选 → 一键生成今日定调与优先级。
@@ -204,7 +220,7 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
           </div>
         ) : dayMd ? (
           <div style={{ padding: SP.md + 1, fontSize: FS.small, lineHeight: 1.6, background: fill(1), border: `0.5px solid ${hairline(0.06)}`, borderRadius: R.md }}>
-            <Markdown text={dayMd} />
+            <Markdown noRemoteImages text={dayMd} />
           </div>
         ) : (
           // 未生成时先给事实预览，让用户知道有哪些素材
@@ -242,7 +258,7 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
         </div>
         {weekMd && (
           <div style={{ padding: SP.md + 1, fontSize: FS.small, lineHeight: 1.6, background: fill(1), border: `0.5px solid ${hairline(0.06)}`, borderRadius: R.md }}>
-            <Collapsible collapsedHeight={140}><Markdown text={weekMd} /></Collapsible>
+            <Collapsible collapsedHeight={140}><Markdown noRemoteImages text={weekMd} /></Collapsible>
           </div>
         )}
       </motion.div>
