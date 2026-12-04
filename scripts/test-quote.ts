@@ -96,6 +96,8 @@ const longThread: ChatMessage[] = Array.from({ length: 65 }, (_, index) => ({ ro
 longThread[0].contextMode = 'pinned'
 const compacted = compactChatMessages(longThread, 60)
 ok(compacted.length === 60 && compacted[0].text === '消息-0' && compacted.at(-1)?.text === '消息-64', '会话存储限额优先保留较早的重要消息与最近消息')
+const allPinned: ChatMessage[] = Array.from({ length: 70 }, (_, index) => ({ role: 'agent', text: `P-${index}`, ts: index, contextMode: 'pinned' as const }))
+ok(compactChatMessages(allPinned, 60).length === 60, '置顶消息占满上限时不会突破 60 条')
 
 const localPrompt = buildAgentContextPrompt([{ role: 'user', content: '上轮约束' }, { role: 'assistant', content: '上轮结论' }], '继续实现', '先说明风险')
 ok(localPrompt.includes('岛内会话上下文') && localPrompt.includes('上轮约束') && localPrompt.includes('当前问题') && localPrompt.includes('继续实现'), '本机 Agent 显式携带岛内分支上下文和当前问题')

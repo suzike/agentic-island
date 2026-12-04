@@ -90,6 +90,8 @@ export interface SuperProvider extends EventEmitter {
   stop(): void
   /** 拉一次并广播（手动刷新/动作后调用） */
   refresh(): Promise<void>
+  /** 是否启用（懒启动边界）：未实现视为启用；停用后 refreshAll 不再发请求 */
+  enabled?(): boolean
   /** 回答一张待拍板卡片（提供方可不支持） */
   answer?(cardId: number, choice?: number, text?: string): Promise<SuperActionResult>
   /** 结案一张卡片 */
@@ -212,7 +214,7 @@ export class SuperAgentStore extends EventEmitter {
   }
 
   async refreshAll(): Promise<void> {
-    await Promise.allSettled(this.providers.map((p) => p.refresh()))
+    await Promise.allSettled(this.providers.filter((p) => p.enabled?.() !== false).map((p) => p.refresh()))
   }
 
   find(providerId: string): SuperProvider | undefined {

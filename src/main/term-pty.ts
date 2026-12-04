@@ -86,11 +86,14 @@ export function mergeTerminalEnv(base: Record<string, string | undefined>, extra
   if (!extra) return merged
   for (const [key, value] of Object.entries(extra)) {
     const upper = key.toUpperCase()
-    const existing = merged[key]
-    if (PATHLIKE_ENV_KEYS.has(upper) && typeof existing === 'string' && existing.length > 0) {
+    // Windows 环境键大小写不敏感：用户写 Path 时也要与已有 PATH 合并，不能另开一个键覆盖
+    const existingKey = Object.keys(merged).find((k) => k.toUpperCase() === upper)
+    const existing = existingKey ? merged[existingKey] : undefined
+    if (PATHLIKE_ENV_KEYS.has(upper) && existingKey && typeof existing === 'string' && existing.length > 0) {
       const parts = existing.split(';')
-      if (!parts.includes(value)) parts.push(value)
-      merged[key] = parts.join(';')
+      const seen = new Set(parts.map((p) => p.toLowerCase()))
+      if (!seen.has(value.toLowerCase())) parts.push(value)
+      merged[existingKey] = parts.join(';')
     } else {
       merged[key] = value
     }

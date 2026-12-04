@@ -22,6 +22,8 @@ import matlab from 'highlight.js/lib/languages/matlab'
 import powershell from 'highlight.js/lib/languages/powershell'
 import { island } from '../bridge'
 import { safeUrl } from '../logic/mdHtml'
+import { blockToText, isRichBlock, parseBlocks } from '../logic/chat'
+import type { Block } from '../types'
 import { accent, accentText, fill, hairline, ink, R, semBg, surface, text as typeStyle } from '../ui/tokens'
 import './AskProse.css'
 
@@ -38,13 +40,21 @@ const HL_ALIAS: Record<string, string> = {
 const WikiCtx = createContext<((title: string) => void) | null>(null)
 // 明暗：light=true 时改用深色文字（配浅色背景，Markdown 工作台明色主题用）
 const LightCtx = createContext(false)
+
+/** 富视觉块渲染器：由问答气泡注入，让本机 Agent（Claude Code / Codex）的 Markdown 回答
+ *  也能用 ```island:viz 围栏画图表/卡片。不注入的场景（笔记、资讯、复盘）里围栏按普通代码显示。 */
+export const VizCtx = createContext<((block: Block) => React.ReactNode) | null>(null)
 // 仅助手气泡启用阅读排版；同一上下文也阻止回复中的远程图片自动加载。
 const AnswerCtx = createContext(false)
+/** 导出卡模式：隐藏代码工具条、禁用展开等交互（导出图里不该出现 UI 按钮）。 */
+export const ExportModeCtx = createContext(false)
 const proseTokens = {
   ...typeStyle.body(), fontSize: 13,
   '--ask-secondary': ink(2), '--ask-accent': accentText(), '--ask-tint': semBg(accent(), .1),
   '--ask-fill': fill(2), '--ask-rule': hairline(.14), '--ask-well': surface.inset().background,
   '--ask-radius': `${R.md}px`, '--ask-mono': typeStyle.mono().fontFamily,
+  // 视觉块卡面：默认 fill(1)，悬停到 fill(2)（.answer-card 消费）
+  '--ask-card': fill(1), '--ask-card-hover': fill(2),
 } as React.CSSProperties
 
 export function AnswerProse({ children }: { children: React.ReactNode }): React.JSX.Element {
@@ -111,6 +121,7 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
 /* ---------- 围栏代码块：带一键复制 ---------- */
 export function CodeBlock({ code, language }: { code: string; language?: string }): React.JSX.Element {
   const answer = useContext(AnswerCtx)
+  const exportMode = useContext(ExportModeCtx)
   const lt = useContext(LightCtx)
   const [status, setStatus] = useState('')
   useEffect(() => {
@@ -135,11 +146,11 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
   }
   return (
     <div className={answer ? 'ask-code' : 'code-block'} style={answer ? undefined : { position: 'relative', margin: '4px 0' }}>
-      {answer && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{lang || '代码'}</span>{button}</div>}
+      {answer && !exportMode && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{lang || '代码'}</span>{button}</div>}
       <pre className="ai-scroll" tabIndex={answer ? 0 : undefined} aria-label={answer ? '代码内容' : undefined} style={answer ? undefined : { ...typeStyle.mono(11.5), margin: 0, lineHeight: 1.6, color: lt ? '#2f3b47' : ink(2), background: lt ? 'rgba(0,0,0,.05)' : surface.inset().background, padding: '8px 30px 8px 10px', borderRadius: R.sm, overflowX: 'auto' }}>
         {highlighted ? <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} /> : <code>{code}</code>}
       </pre>
-      {!answer && button}
+      {!answer && !exportMode && button}
     </div>
   )
 }
@@ -148,8 +159,9 @@ const splitRow = (line: string): string[] =>
   line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim())
 
 /* ---------- 块级解析（支持标题1-6 / 列表·任务清单·缩进 / 表格 / 引用 / 代码 / 分割线 / 图片）---------- */
-function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean }): React.JSX.Element {
+function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean; noRemoteImages?: boolean }): React.JSX.Element {
   const answer = useContext(AnswerCtx)
+  const renderViz = useContext(VizCtx)
   const lines = (text || '').replace(/\r\n?/g, '\n').split('\n')
   const out: React.JSX.Element[] = []
   let i = 0
@@ -180,7 +192,26 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
       i++
       while (i < lines.length && !end.test(lines[i])) buf.push(lines[i++])
       if (i < lines.length) i++
-      out.push(<CodeBlock key={key++} language={fence[2].trim().split(/\s/)[0]} code={buf.join('\n')} />)
+      const lang = fence[2].trim().split(/\s/)[0]
+      const code = buf.join('\n')
+      // 问答气泡里的 ```island:viz：围栏内是富块 JSON，交给注入的渲染器；
+      // 混入的基础块用 Markdown 降级（解析失败才整体按代码块显示）
+      if (answer && renderViz && /^(?:island[:\-])?viz$/i.test(lang)) {
+        const viz = parseBlocks(code)
+        if (viz?.length) {
+          out.push(
+            <div key={key++} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {viz.map((block, vi) => (
+                <div key={vi}>
+                  {isRichBlock(block.t) ? renderViz(block) : <Markdown text={blockToText(block)} />}
+                </div>
+              ))}
+            </div>
+          )
+          continue
+        }
+      }
+      out.push(<CodeBlock key={key++} language={lang} code={code} />)
       continue
     }
     if (answer && /^(?: {4}|\t)/.test(line) && line.trim()) {
@@ -226,7 +257,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light }: { text: string; onWik
     const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/)
     if (img) {
       const src = safeUrl(img[2], true)
-      if (answer && src && /^https?:/i.test(src)) {
+      if (src && /^https?:/i.test(src) && (answer || noRemoteImages)) {
         out.push(<p key={key++}><ExternalLink url={src} label={img[1] || '查看图片'} /></p>)
       } else if (src) {
         out.push(<img key={key++} src={src} alt={img[1]} loading="lazy" style={{ maxWidth: '100%', borderRadius: R.md, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />)

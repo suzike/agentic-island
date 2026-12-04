@@ -54,6 +54,8 @@ interface TodoTabProps {
   llmReady: boolean
   /** 迷你条 P3「下一步待办」定位请求：n 每次点击递增，同一项重复点击也能再次定位 */
   focusReq?: { id: number; n: number } | null
+  /** 定位处理完（或组件卸载）后通知 App 消费事件，避免每次进入待办页都重放 */
+  onFocusReqDone?: () => void
 }
 
 const inputBase: React.CSSProperties = {
@@ -83,6 +85,8 @@ const statPill = (color?: string): React.CSSProperties => ({
 const bulkBtn: React.CSSProperties = { height: 26, padding: '0 9px', borderRadius: R.sm, border: `0.5px solid ${hairline(0.09)}`, background: fill(2), color: ink(1), cursor: 'pointer', fontFamily: 'var(--font)', fontSize: FS.tiny, fontWeight: 650 }
 const detailInput: React.CSSProperties = { boxSizing: 'border-box', borderRadius: R.sm, border: `0.5px solid ${hairline(0.08)}`, background: surface.inset().background, color: ink(1), padding: '6px 8px', outline: 'none', fontFamily: 'var(--font)', fontSize: FS.tiny }
 const microBtn: React.CSSProperties = { height: 25, padding: '0 8px', borderRadius: R.sm, border: `0.5px solid ${hairline(0.07)}`, background: fill(1), color: ink(2), cursor: 'pointer', fontFamily: 'var(--font)', fontSize: FS.tiny, fontWeight: 650, display: 'inline-flex', alignItems: 'center', gap: 3 }
+/** 行内图标操作按钮（用 button 而非 span，键盘可聚焦） */
+const actIcon = (color?: string): React.CSSProperties => ({ cursor: 'pointer', color: color || ink(2), display: 'flex', border: 0, background: 'transparent', padding: 0, fontFamily: 'inherit', lineHeight: 0 })
 
 /* ---------- 进度环 ---------- */
 function ProgressRing({ pct }: { pct: number }): React.JSX.Element {
@@ -148,6 +152,32 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const [aiEstBusy, setAiEstBusy] = useState<number | null>(null) // 单任务 AI 估时中
   const [aiTagBusy, setAiTagBusy] = useState<number | null>(null) // 单任务 AI 打标签中
   const [aiSmartBusy, setAiSmartBusy] = useState<number | null>(null) // 单任务 SMART 化中
+  // 破坏性操作两段式确认：清空已完成 / 删除归档
+  const [clearDoneArm, setClearDoneArm] = useState(false)
+  const [archiveArmId, setArchiveArmId] = useState<number | null>(null)
+  const [bulkDeleteArm, setBulkDeleteArm] = useState(false)
+  const [deleteArmId, setDeleteArmId] = useState<number | null>(null)
+  useEffect(() => {
+    if (!clearDoneArm) return
+    const t = setTimeout(() => setClearDoneArm(false), 3000)
+    return () => clearTimeout(t)
+  }, [clearDoneArm])
+  useEffect(() => {
+    if (archiveArmId == null) return
+    const t = setTimeout(() => setArchiveArmId(null), 2600)
+    return () => clearTimeout(t)
+  }, [archiveArmId])
+  useEffect(() => {
+    if (!bulkDeleteArm) return
+    const t = setTimeout(() => setBulkDeleteArm(false), 3000)
+    return () => clearTimeout(t)
+  }, [bulkDeleteArm])
+  useEffect(() => {
+    if (deleteArmId == null) return
+    const t = setTimeout(() => setDeleteArmId(null), 2600)
+    return () => clearTimeout(t)
+  }, [deleteArmId])
+  useEffect(() => { setClearDoneArm(false); setArchiveArmId(null); setBulkDeleteArm(false) }, [view, selecting])
 
   // AI 面板：一段话规划 / 聚焦 / 站会 / 逾期诊断 / 周计划 / 澄清 —— 结果统一进 aiPanel
   const [aiTool, setAiTool] = useState<'plan' | 'schedule' | 'focus' | 'standup' | 'review' | 'diagnose' | 'risk' | 'week' | 'clarify' | 'merge' | null>(null)
@@ -156,7 +186,12 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const [aiPanel, setAiPanel] = useState<{ title: string; body: string } | null>(null)
   const [aiPlanItems, setAiPlanItems] = useState<Array<Pick<TodoItem, 'text'> & Partial<TodoItem>> | null>(null)
 
-  const flash = (m: string): void => { setMsg(m); setTimeout(() => setMsg(''), 2600) }
+  const msgSeq = useRef(0)
+  const flash = (m: string): void => {
+    const seq = ++msgSeq.current
+    setMsg(m)
+    setTimeout(() => { if (seq === msgSeq.current) setMsg('') }, 2600)
+  }
   const needLLM = (): boolean => {
     if (!p.llmReady) { flash('请先在设置里配置模型'); return true }
     return false
@@ -164,8 +199,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
 
   /* ---- 统计 ---- */
   const d0 = dayStart(new Date(now))
-  const active = p.todos.filter((t) => !t.done)
-  const doneToday = p.todos.filter((t) => t.done && (t.doneAt || 0) >= d0).length
+  const active = p.todos.filter((t) => !t.done && !t.archived)
+  const doneToday = p.todos.filter((t) => t.done && !t.archived && (t.doneAt || 0) >= d0).length
   const todayCnt = active.filter((t) => t.due && t.due > now && t.due < d0 + 86400000).length
   const overdue = active.filter((t) => t.due && t.due <= now).length
   const totalToday = todayCnt + overdue + doneToday
@@ -183,7 +218,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   /* ---- 全部标签 + 今日工时汇总 + 7 天趋势 ---- */
   const allTags = useMemo(() => {
     const s = new Set<string>()
-    for (const t of p.todos) for (const g of t.tags || []) s.add(g)
+    for (const t of p.todos) if (!t.archived) for (const g of t.tags || []) s.add(g)
     return [...s].sort()
   }, [p.todos])
   const todayEstimate = useMemo(
@@ -195,32 +230,49 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const archivedList = useMemo(() => p.todos.filter((t) => t.archived), [p.todos])
   const projects = useMemo(() => [...new Set(p.todos.map((t) => t.project?.trim()).filter((x): x is string => !!x))].sort(), [p.todos])
   const activeContextProject = useMemo(() => p.projects.find((x) => x.id === p.activeProjectId), [p.projects, p.activeProjectId])
-  const executionPlan = useMemo(() => buildExecutionPlan(p.todos, now, capacityMinutes), [p.todos, now, capacityMinutes])
   const projectStats = useMemo(() => projectRollups(p.todos), [p.todos])
 
   /* ---- 任务分组 ---- */
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     let list = p.todos.filter((t) => !t.archived && (view === 'done' ? t.done : !t.done))
-    // 快速筛选条
-    if (quickFilter === 'today') list = list.filter((t) => t.due && t.due < d0 + 86400000)
-    else if (quickFilter === 'week') list = list.filter((t) => t.due && t.due < d0 + 7 * 86400000)
-    else if (quickFilter === 'noDue') list = list.filter((t) => !t.due)
-    else if (quickFilter === 'high') list = list.filter((t) => (t.priority || 3) <= 2)
-    else if (quickFilter === 'tagged') list = list.filter((t) => (t.tags || []).length > 0)
+    // 快速筛选条只在"待办"视图可见：切到已完成/看板后不能继续暗中生效
+    if (view === 'active') {
+      if (quickFilter === 'today') list = list.filter((t) => t.due && t.due < d0 + 86400000)
+      else if (quickFilter === 'week') list = list.filter((t) => t.due && t.due < d0 + 7 * 86400000)
+      else if (quickFilter === 'noDue') list = list.filter((t) => !t.due)
+      else if (quickFilter === 'high') list = list.filter((t) => (t.priority || 3) <= 2)
+      else if (quickFilter === 'tagged') list = list.filter((t) => (t.tags || []).length > 0)
+    }
     // 标签筛选
     if (tagFilter) list = list.filter((t) => (t.tags || []).includes(tagFilter))
-    if (projectFilter) list = list.filter((t) => (t.project?.trim() || '未归属') === projectFilter)
+    if (view !== 'done' && projectFilter) list = list.filter((t) => (t.project?.trim() || '未归属') === projectFilter)
     if (p.activeProjectId) list = list.filter((t) => t.projectId === p.activeProjectId || (!!activeContextProject && t.project === activeContextProject.name))
     if (!q) return list
     return list.filter((t) => (t.text + (t.note || '') + (t.tags || []).join(' ') + (t.subs || []).map((s) => s.text).join(' ')).toLowerCase().includes(q))
   }, [p.todos, p.activeProjectId, activeContextProject, view, query, quickFilter, tagFilter, projectFilter, d0])
 
   const groups = useMemo(() => {
-    if (view === 'done') return [{ key: 'done', label: '已完成', items: [...filtered].sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)) }]
+    // 已完成视图清空后不能再返回一个空分组：否则 groups.length===1，空态永远不出现
+    if (view === 'done') return filtered.length ? [{ key: 'done', label: '已完成', items: [...filtered].sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)) }] : []
     if (view === 'plan') return []
     return groupTodos(filtered, now)
   }, [filtered, view, now])
+
+  // 执行队列跟随筛选：点项目卡/搜索后，"今日计划"必须真的只剩这些任务（曾点了筛选队列不变）
+  const executionPlan = useMemo(() => buildExecutionPlan(filtered, now, capacityMinutes), [filtered, now, capacityMinutes])
+
+  // 看板也跟随搜索/标签/项目筛选：搜索框在看板视图里可见，之前却完全不生效
+  const boardItems = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    let list = p.todos.filter((t) => !t.archived)
+    // 看板没有快速筛选条：不应用 quickFilter，避免"看不见的筛选"把卡片藏掉
+    if (tagFilter) list = list.filter((t) => (t.tags || []).includes(tagFilter))
+    if (projectFilter) list = list.filter((t) => (t.project?.trim() || '未归属') === projectFilter)
+    if (p.activeProjectId) list = list.filter((t) => t.projectId === p.activeProjectId || (!!activeContextProject && t.project === activeContextProject.name))
+    if (!q) return list
+    return list.filter((t) => (t.text + (t.note || '') + (t.tags || []).join(' ') + (t.subs || []).map((s) => s.text).join(' ')).toLowerCase().includes(q))
+  }, [p.todos, p.activeProjectId, activeContextProject, query, tagFilter, projectFilter])
 
   // 迷你条 P3「下一步待办」点击直达：切回活动视图、清掉会藏住该项的筛选、展开分组，
   // 再滚动定位 + 一次性透明度闪烁（transform/opacity，不新增动画类型）。
@@ -229,6 +281,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     if (!focusReq) return
     setView((v) => (v === 'done' || v === 'plan' ? 'active' : v))
     setQuery(''); setQuickFilter('all'); setProjectFilter(null); setCollapsed({}); setColCollapse({})
+    setTagFilter(null)
+    if (p.activeProjectId) p.onSelectProject(null)
     const timer = setTimeout(() => {
       const el = document.querySelector(`[data-todo-id="${focusReq.id}"]`) as HTMLElement | null
       if (!el) return
@@ -237,21 +291,30 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
       el.style.opacity = '0.35'
       setTimeout(() => { el.style.opacity = '1' }, 850)
     }, 80)
-    return () => clearTimeout(timer)
+    // 消费事件：等滚动/高亮跑起来后再清掉，否则依赖变化会立刻取消上面的 timer
+    const consume = setTimeout(() => p.onFocusReqDone?.(), 1000)
+    return () => { clearTimeout(timer); clearTimeout(consume) }
   }, [focusReq])
 
   /* ---- 提交 ---- */
+  // 新增后清掉会藏住新任务的筛选（新任务无标签/优先级3/不属于当前项目筛选，否则"已添加"但列表里看不到）
+  const revealNewTodos = (): void => {
+    setQuery(''); setTagFilter(null); setProjectFilter(null); setQuickFilter('all')
+  }
   const submit = (): void => {
     const v = text.trim()
     if (!v || busy) return
     if (aiMode) {
       setBusy(true)
       setMsg('✨ AI 正在整理…')
-      void p.onAiAdd(v).then((r) => { setBusy(false); setMsg(r); if (r.startsWith('✓')) setText('') })
+      void p.onAiAdd(v)
+        .then((r) => { setBusy(false); flash(r); if (r.startsWith('✓')) { setText(''); revealNewTodos() } })
+        .catch((err) => { setBusy(false); flash(`AI 添加失败：${err instanceof Error ? err.message : String(err)}`) })
     } else {
-      p.onAdd(v, due ? new Date(due).getTime() : undefined, priority, repeat)
-      setText(''); setDue(''); setPriority(3); setRepeat('none'); setMsg('✓ 已添加')
-      setTimeout(() => setMsg(''), 2000)
+      // datetime-local 可能被清空/手改成非法值：NaN 会让任务永远无法正确分组/提醒
+      const ts = due ? new Date(due).getTime() : undefined
+      p.onAdd(v, Number.isFinite(ts) ? ts : undefined, priority, repeat)
+      setText(''); setDue(''); setPriority(3); setRepeat('none'); flash('✓ 已添加'); revealNewTodos()
     }
   }
   const preset = (k: string): void => {
@@ -270,7 +333,10 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   }
   const breakdown = (id: number): void => {
     setBreaking(id)
-    void p.onAiBreakdown(id).then((r) => { setBreaking(null); setMsg(r); setTimeout(() => setMsg(''), 2500) })
+    void p.onAiBreakdown(id)
+      .then((r) => flash(r))
+      .catch((err) => flash(`AI 拆解失败：${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setBreaking(null))
   }
 
   // 行内编辑：进入/保存
@@ -281,7 +347,9 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const saveEdit = (): void => {
     if (!edit) return
     const v = edit.text.trim()
-    if (v) p.onEdit(edit.id, v, edit.due ? new Date(edit.due).getTime() : undefined)
+    if (!v) { setEdit(null); return }
+    const ts = edit.due ? new Date(edit.due).getTime() : undefined
+    p.onEdit(edit.id, v, Number.isFinite(ts) ? ts : undefined)
     setEdit(null)
   }
 
@@ -293,7 +361,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const commitTagDraft = (): void => {
     if (!tagDraft) return
     const t = p.todos.find((x) => x.id === tagDraft.id)
-    const v = tagDraft.text.trim().replace(/^#/, '')
+    // 标签里不能有空白：Markdown 导出/再导入会把 "深度 工作" 拆成标签 + 正文
+    const v = tagDraft.text.trim().replace(/^#/, '').replace(/\s+/g, '-')
     if (t && v && !(t.tags || []).includes(v)) p.onPatch(t.id, { tags: [...(t.tags || []), v] })
     setTagDraft(null)
   }
@@ -323,39 +392,49 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const aiEstimate = async (t: TodoItem): Promise<void> => {
     if (needLLM()) return
     setAiEstBusy(t.id)
-    const r = await p.onAI('你是时间管理专家。为下面这条任务估算完成所需分钟数，只回一个整数分钟数，不要任何其它文字。', t.text)
-    setAiEstBusy(null)
-    if (!r.ok) return flash(r.error || 'AI 估时失败')
-    const m = (r.text || '').match(/\d+/)
-    if (m) { p.onPatch(t.id, { estimate: Math.min(600, Math.max(5, Number(m[0]))) }); flash(`✓ 预估 ${m[0]} 分钟`) }
-    else flash('未能解析估时结果')
+    try {
+      const r = await p.onAI('你是时间管理专家。为下面这条任务估算完成所需分钟数，只回一个整数分钟数，不要任何其它文字。', t.text)
+      if (!r.ok) return flash(r.error || 'AI 估时失败')
+      const m = (r.text || '').match(/\d+/)
+      if (m) { p.onPatch(t.id, { estimate: Math.min(600, Math.max(5, Number(m[0]))) }); flash(`✓ 预估 ${m[0]} 分钟`) }
+      else flash('未能解析估时结果')
+    } catch (err) {
+      flash(`AI 估时失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setAiEstBusy(null) }
   }
   const aiAutoTag = async (t: TodoItem): Promise<void> => {
     if (needLLM()) return
     setAiTagBusy(t.id)
-    const r = await p.onAI(`你是任务归类助手。为任务生成 1-3 个简短中文标签（每个 2-6 字，如"工作/学习/健康/家庭/紧急"）。只回 JSON 数组，如 ["工作","会议"]。${allTags.length ? '优先复用已有标签：' + allTags.join('、') : ''}`, t.text)
-    setAiTagBusy(null)
-    if (!r.ok) return flash(r.error || 'AI 打标签失败')
-    const arr = parseJsonArray(r.text || '')
-    if (arr && arr.length) {
-      const tags = arr.map((x) => String(x).replace(/^#/, '').trim()).filter(Boolean).slice(0, 3)
-      p.onPatch(t.id, { tags: [...new Set([...(t.tags || []), ...tags])] })
-      flash(`✓ 已加标签 ${tags.join('、')}`)
-    } else flash('未能解析标签')
+    try {
+      const r = await p.onAI(`你是任务归类助手。为任务生成 1-3 个简短中文标签（每个 2-6 字，如"工作/学习/健康/家庭/紧急"）。只回 JSON 数组，如 ["工作","会议"]。${allTags.length ? '优先复用已有标签：' + allTags.join('、') : ''}`, t.text)
+      if (!r.ok) return flash(r.error || 'AI 打标签失败')
+      const arr = parseJsonArray(r.text || '')
+      if (arr && arr.length) {
+        const tags = arr.map((x) => String(x).replace(/^#/, '').trim().replace(/\s+/g, '-')).filter(Boolean).slice(0, 3)
+        p.onPatch(t.id, { tags: [...new Set([...(t.tags || []), ...tags])] })
+        flash(`✓ 已加标签 ${tags.join('、')}`)
+      } else flash('未能解析标签')
+    } catch (err) {
+      flash(`AI 打标签失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setAiTagBusy(null) }
   }
   const aiSmart = async (t: TodoItem): Promise<void> => {
     if (needLLM()) return
     setAiSmartBusy(t.id)
-    const r = await p.onAI('你是执行力教练。把任务改写得更清晰可执行（SMART：具体、可衡量、有动作动词），保持简洁一行。只回改写后的一句话，不要引号和解释。', t.text)
-    setAiSmartBusy(null)
-    if (!r.ok) return flash(r.error || 'AI 改写失败')
-    const v = stripFence(r.text || '').replace(/^["「]|["」]$/g, '').trim()
-    if (v) { p.onEdit(t.id, v, t.due); flash('✓ 已优化为可执行描述') }
-    else flash('未能解析改写结果')
+    try {
+      const r = await p.onAI('你是执行力教练。把任务改写得更清晰可执行（SMART：具体、可衡量、有动作动词），保持简洁一行。只回改写后的一句话，不要引号和解释。', t.text)
+      if (!r.ok) return flash(r.error || 'AI 改写失败')
+      const v = stripFence(r.text || '').replace(/^["「]|["」]$/g, '').trim()
+      if (v) { p.onEdit(t.id, v, t.due); flash('✓ 已优化为可执行描述') }
+      else flash('未能解析改写结果')
+    } catch (err) {
+      flash(`AI 改写失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setAiSmartBusy(null) }
   }
 
   /* ---------- AI 类：面板级（规划/排期/聚焦/站会/复盘/诊断/周计划/澄清/合并） ---------- */
   const openAi = (tool: typeof aiTool): void => {
+    if (aiBusy) { flash('正在分析中，请稍候再切换工具'); return }
     if (needLLM()) return
     setAiTool(tool); setAiInput(''); setAiPanel(null); setAiPlanItems(null)
     // 无需输入的工具直接执行
@@ -385,14 +464,14 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           const estimate = Math.min(480, Math.max(5, Number(o.estimate) || 30))
           return {
             text: String(o.text || o.title || x).trim(), due: parseDue(o.due, now), priority: normPrio(o.priority),
-            tags: Array.isArray(o.tags) ? o.tags.map(String) : undefined,
+            tags: Array.isArray(o.tags) ? o.tags.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean).slice(0, 3) : undefined,
             project: String(o.project || '').trim() || undefined,
             energy,
             estimate,
             acceptance: String(o.acceptance || '').trim() || undefined,
             blockedBy: String(o.blockedBy || '').trim() || undefined
           }
-        }).filter((x) => x.text)
+        }).filter((x) => x.text).slice(0, 15)
         setAiPlanItems(items)
       } else if (tool === 'schedule') {
         const noDue = openList.filter((t) => !t.due)
@@ -404,7 +483,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
         if (!r.ok) throw new Error(r.error)
         const arr = parseJsonArray(r.text || '')
         let n = 0
-        if (arr) for (const x of arr) {
+        if (arr) for (const x of arr.slice(0, 50)) {
           const o = x as Record<string, unknown>
           const idx = Number(o.i)
           const due = parseDue(o.due, now)
@@ -429,7 +508,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
         if (!r.ok) throw new Error(r.error)
         setAiPanel({ title: '⏰ 逾期诊断', body: r.text || '' })
       } else if (tool === 'risk') {
-        const riskInput = openList.map((t) => {
+        const riskInput = openList.slice(0, 40).map((t) => {
           const meta = [t.project && `项目:${t.project}`, t.blockedBy && `阻塞:${t.blockedBy}`, t.estimate && `估时:${t.estimate}m`, t.acceptance && `验收:${t.acceptance}`, t.status && `状态:${t.status}`].filter(Boolean).join('；')
           return `- ${t.text}${meta ? `（${meta}）` : ''}`
         }).join('\n') || '（无）'
@@ -459,6 +538,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   const adoptPlan = (): void => {
     if (!aiPlanItems || !aiPlanItems.length) return
     p.onBulkAdd(aiPlanItems)
+    revealNewTodos()
     flash(`✓ 已添加 ${aiPlanItems.length} 条任务`)
     setAiTool(null); setAiPlanItems(null)
   }
@@ -617,7 +697,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submit() }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) submit() }}
             placeholder={aiMode ? '口语描述，AI 自动拆条 + 定时间：明早9点站会每天提醒…' : '记一条待办，Enter 添加'}
             disabled={busy}
             style={{ ...inputBase, flex: 1, opacity: busy ? 0.6 : 1, padding: '4px 2px' }}
@@ -629,7 +709,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
         {/* 手动模式渐进展开：时间/优先级/重复 */}
         {!aiMode && text && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8, animation: 'ai-fadein .2s ease' }}>
-            <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} style={{ background: fill(2), border: `0.5px solid ${hairline(0.1)}`, borderRadius: R.sm, color: ink(1), colorScheme: 'dark', fontSize: 10.5, padding: '4.5px 8px', outline: 'none', fontFamily: 'ui-monospace,monospace' }} />
+            <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} style={{ background: fill(2), border: `0.5px solid ${hairline(0.1)}`, borderRadius: R.sm, color: ink(1), fontSize: 10.5, padding: '4.5px 8px', outline: 'none', fontFamily: 'ui-monospace,monospace' }} />
             <span className="hv" style={chipS(false)} onClick={() => preset('1h')}>+1小时</span>
             <span className="hv" style={chipS(false)} onClick={() => preset('tonight')}>今晚8点</span>
             <span className="hv" style={chipS(false)} onClick={() => preset('tomorrow')}>明早9点</span>
@@ -643,11 +723,11 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
             ))}
           </div>
         )}
-        {msg && <div style={{ marginTop: 7, color: msg.startsWith('✓') ? accentText() : ink(2), fontSize: 10.5 }}>{msg}</div>}
+        {msg && <div style={{ marginTop: 7, color: msg.startsWith('✓') || msg.startsWith('✨') ? accentText() : /失败|未能|无法|请先|不存在/.test(msg) ? sem.warn : ink(2), fontSize: 10.5 }}>{msg}</div>}
       </div>
 
-      {/* 视图切换 + 搜索 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+      {/* 视图切换 + 搜索：窄面板自动换行，搜索框不能被挤出面板 */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
         <Segmented
           options={[
             { key: 'plan', label: '今日计划', icon: Ico.flag },
@@ -656,20 +736,28 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
             { key: 'done', label: '已完成', icon: Ico.done }
           ]}
           value={view}
-          onChange={setView}
+          onChange={(k) => { setView(k); setTagFilter(null) }}
           style={{ flex: 'none' }}
         />
-        <div style={{ ...surface.inset(), flex: 1, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px', borderRadius: R.pill }}>
+        <div style={{ ...surface.inset(), flex: '1 1 150px', minWidth: 150, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px', borderRadius: R.pill }}>
           <Ico.search size={12} strokeWidth={2} style={{ color: ink(3), flex: 'none' }} />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索…" style={{ ...inputBase, flex: 1, fontSize: FS.small, padding: '5.5px 0' }} />
           {query && <span className="hv" onClick={() => setQuery('')} style={{ cursor: 'pointer', color: ink(3), display: 'flex' }}><Ico.close size={11} strokeWidth={2} /></span>}
         </div>
         {view === 'done' && filtered.length > 0 && (
-          <Chip onClick={p.onClearDone} style={{ flex: 'none' }}>清空</Chip>
+          <Chip
+            color={clearDoneArm ? sem.danger : undefined}
+            onClick={() => {
+              if (!clearDoneArm) { setClearDoneArm(true); flash('再点一次将永久删除全部已完成任务（不可恢复）'); return }
+              setClearDoneArm(false); p.onClearDone(); flash('✓ 已清空已完成任务')
+            }}
+            title="永久删除全部已完成任务（含已归档）"
+            style={{ flex: 'none' }}
+          >{clearDoneArm ? '确认清空' : '清空'}</Chip>
         )}
       </div>
 
-      {(view === 'active' || view === 'plan') && (projects.length > 1 || projectFilter !== null || projectStats.some((x) => x.project === '未归属')) && (
+      {(view === 'active' || view === 'plan' || view === 'board') && (projects.length > 1 || projectFilter !== null || projectStats.some((x) => x.project === '未归属')) && (
         <div className="noscrollbar" style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 1 }}>
           <Chip active={projectFilter === null} onClick={() => setProjectFilter(null)}>全部项目</Chip>
           {projectStats.map((x) => (
@@ -686,6 +774,31 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           <span style={{ flex: 1 }} />
           {overdue > 0 && <Chip icon={Ico.alarm} color={sem.warn} onClick={deferOverdue} title="顺延全部逾期任务到明早 9 点">顺延逾期 {overdue}</Chip>}
           <Chip active={selecting} onClick={() => selecting ? exitSelect() : setSelecting(true)}>{selecting ? '退出批量' : '批量'}</Chip>
+          {archivedList.length > 0 && <Chip active={showArchive} onClick={() => setShowArchive((v) => !v)} title="查看并恢复已归档任务">归档 {archivedList.length}</Chip>}
+        </div>
+      )}
+
+      {/* 归档箱：批量归档后任务从主列表消失，必须有入口查看/恢复，否则等于永久藏起来 */}
+      {view === 'active' && showArchive && (
+        <div style={{ padding: '9px 11px', ...surface.card(), display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={txt.overline()}>已归档 · {archivedList.length}</span>
+            <span style={{ flex: 1 }} />
+            <span className="hv" onClick={() => setShowArchive(false)} style={{ cursor: 'pointer', color: ink(3), fontSize: 10 }}>收起</span>
+          </div>
+          {archivedList.map((t) => (
+            <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ flex: 1, minWidth: 0, color: ink(2), fontSize: FS.small, textDecoration: t.done ? 'line-through' : 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.text}</span>
+              <button type="button" className="hv" onClick={() => p.onPatch(t.id, { archived: false })} style={microBtn}>恢复</button>
+              <button
+                type="button"
+                className="hv"
+                title={archiveArmId === t.id ? '再点一次永久删除（不可恢复）' : '永久删除（需二次确认）'}
+                onClick={() => { if (archiveArmId === t.id) { setArchiveArmId(null); p.onDelete(t.id); flash('✓ 已永久删除') } else { setArchiveArmId(t.id); flash('再点一次删除才会永久移除') } }}
+                style={{ ...microBtn, color: sem.danger }}
+              >{archiveArmId === t.id ? '确认删除' : '删除'}</button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -696,7 +809,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           <button type="button" className="hv" disabled={!selected.size} onClick={bulkDone} style={bulkBtn}>完成</button>
           <button type="button" className="hv" disabled={!selected.size} onClick={bulkTomorrow} style={bulkBtn}>明天</button>
           <button type="button" className="hv" disabled={!selected.size} onClick={bulkArchive} style={bulkBtn}>归档</button>
-          <button type="button" className="hv" disabled={!selected.size} onClick={bulkDelete} style={{ ...bulkBtn, color: sem.danger }}>删除</button>
+          <button type="button" className="hv" disabled={!selected.size} onClick={() => { if (!bulkDeleteArm) { setBulkDeleteArm(true); flash('再点一次确认删除选中任务（不可恢复）'); return } setBulkDeleteArm(false); bulkDelete() }} style={{ ...bulkBtn, color: sem.danger }}>{bulkDeleteArm ? `确认删除 ${selected.size}` : '删除'}</button>
         </div>
       )}
 
@@ -780,13 +893,13 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
       {/* 统计概览：完成率环 + 今日完成 + 逾期 + 进度分布 */}
       {view !== 'plan' && (() => {
         const t0 = dayStart(new Date(now))
-        const openN = p.todos.filter((t) => !t.done).length
-        const doneN = p.todos.filter((t) => t.done).length
+        const openN = p.todos.filter((t) => !t.done && !t.archived).length
+        const doneN = p.todos.filter((t) => t.done && !t.archived).length
         const totalN = openN + doneN
         const rate = totalN ? Math.round((doneN / totalN) * 100) : 0
-        const todayDone = p.todos.filter((t) => t.done && t.doneAt && t.doneAt >= t0).length
-        const overdue = p.todos.filter((t) => !t.done && t.due && t.due <= now).length
-        const doing = p.todos.filter((t) => (t.status || (t.done ? 'done' : 'todo')) === 'doing').length
+        const todayDone = p.todos.filter((t) => t.done && !t.archived && t.doneAt && t.doneAt >= t0).length
+        const overdue = p.todos.filter((t) => !t.done && !t.archived && t.due && t.due <= now).length
+        const doing = p.todos.filter((t) => !t.archived && (t.status || (t.done ? 'done' : 'todo')) === 'doing').length
         if (totalN === 0) return null
         return (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: `9px ${SP.md + 1}px`, ...surface.card() }}>
@@ -815,23 +928,23 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
 
       {/* 看板：三栏拖拽（精致玻璃卡片） */}
       {view === 'board' && (() => {
-        const colOf = (t: TodoItem): 'todo' | 'doing' | 'done' => t.status || (t.done ? 'done' : 'todo')
+        const colOf = (t: TodoItem): 'todo' | 'doing' | 'done' => t.done ? 'done' : t.status === 'doing' ? 'doing' : 'todo'
         const COLS: [('todo' | 'doing' | 'done'), string, string, typeof Ico.inbox][] = [
           ['todo', '待办', sem.run, Ico.inbox], ['doing', '进行中', sem.warn, Ico.shortcuts], ['done', '已完成', sem.calm, Ico.done]
         ]
         return (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'stretch', overflowX: 'auto', paddingBottom: 2 }}>
             {COLS.map(([key, label, col, ColIcon]) => {
-              const items = p.todos.filter((t) => colOf(t) === key).sort((a, b) => (a.priority || 3) - (b.priority || 3))
+              const items = boardItems.filter((t) => colOf(t) === key).sort((a, b) => (a.priority || 3) - (b.priority || 3))
               const active = dropCol === key
               return (
                 <div
                   key={key}
-                  onDragOver={(e) => { e.preventDefault(); if (dropCol !== key) setDropCol(key) }}
-                  onDragLeave={() => setDropCol((c) => (c === key ? null : c))}
-                  onDrop={() => { if (dragId != null) p.onSetStatus(dragId, key); setDragId(null); setDropCol(null) }}
+                  onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); if (dropCol !== key) setDropCol(key) }}
+                  onDragLeave={(e) => { e.stopPropagation(); setDropCol((c) => (c === key ? null : c)) }}
+                  onDrop={(e) => { e.preventDefault(); e.stopPropagation(); if (dragId != null) p.onSetStatus(dragId, key); setDragId(null); setDropCol(null) }}
                   style={{
-                    flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7, padding: 8, borderRadius: R.lg, minHeight: 180,
+                    flex: '1 0 150px', minWidth: 150, display: 'flex', flexDirection: 'column', gap: 7, padding: 8, borderRadius: R.lg, minHeight: 180,
                     background: `linear-gradient(180deg, ${semBg(col, active ? 0.2 : 0.09)}, ${semBg(col, 0.03)})`,
                     border: active ? `1.5px dashed ${semBg(col, 0.7)}` : `0.5px solid ${semBg(col, 0.2)}`,
                     boxShadow: active ? `inset 0 0 24px ${semBg(col, 0.16)}` : 'none', transition: 'all .18s'
@@ -841,7 +954,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                   {(() => { const wip = key === 'doing' && items.length > 5; const ccol = colCollapse[key]; return (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 4px' }}>
                     <span style={{ width: 20, height: 20, flex: 'none', borderRadius: 7, display: 'flex', alignItems: 'center', justifyContent: 'center', background: semBg(col, 0.2), color: col }}><ColIcon size={11} strokeWidth={2} /></span>
-                    <span style={{ flex: 1, color: col, fontSize: FS.small, fontWeight: 800 }}>{label}</span>
+                    <span style={{ flex: 1, minWidth: 0, color: col, fontSize: FS.small, fontWeight: 800, whiteSpace: 'nowrap' }}>{label}</span>
                     {wip && <span title="进行中过多，注意 WIP" style={{ color: sem.warn, fontSize: 9, display: 'inline-flex', alignItems: 'center', gap: 2 }}><Ico.approval size={9} strokeWidth={2} />WIP</span>}
                     <span style={{ flex: 'none', minWidth: 18, textAlign: 'center', padding: '1px 7px', borderRadius: R.pill, background: wip ? semBg(sem.warn, 0.3) : semBg(col, 0.2), color: wip ? sem.warn : col, fontSize: 9.5, fontWeight: 700 }}>{items.length}</span>
                     <span className="hv" onClick={() => { setAddingCol(addingCol === key ? null : key); setAddText('') }} title="添加到此栏" style={{ cursor: 'pointer', color: col, display: 'flex' }}><Ico.add size={13} strokeWidth={2.25} /></span>
@@ -852,7 +965,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                   {addingCol === key && (
                     <input
                       autoFocus value={addText} onChange={(e) => setAddText(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && addText.trim()) { p.onQuickAdd(addText.trim(), key); setAddText('') } else if (e.key === 'Escape') setAddingCol(null) }}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && addText.trim()) { p.onQuickAdd(addText.trim(), key); setAddText(''); revealNewTodos() } else if (e.key === 'Escape') setAddingCol(null) }}
                       onBlur={() => { if (!addText.trim()) setAddingCol(null) }}
                       placeholder="回车添加 · Esc 取消"
                       style={{ background: surface.inset().background, border: `0.5px solid ${semBg(col, 0.45)}`, borderRadius: R.sm, outline: 'none', color: ink(1), fontSize: 10.5, padding: '6px 9px' }}
@@ -871,7 +984,10 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                         <div
                           key={t.id}
                           data-todo-id={t.id}
-                          className="ai-card"
+                          className="ai-card board-card"
+                          tabIndex={0}
+                          role="group"
+                          aria-label={`任务：${t.text}`}
                           draggable
                           onDragStart={() => setDragId(t.id)}
                           onDragEnd={() => { setDragId(null); setDropCol(null) }}
@@ -884,11 +1000,11 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 5 }}>
                             {t.pinned && <Ico.pin size={9} strokeWidth={2} style={{ flex: 'none', color: accentText(), marginTop: 2 }} />}
                             <span style={{ flex: 1, color: ink(1), fontSize: FS.small, lineHeight: 1.45, textDecoration: key === 'done' ? 'line-through' : undefined, opacity: key === 'done' ? 0.55 : 1, display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' } as React.CSSProperties}>{t.text}</span>
-                            {/* 悬停快速推进 */}
-                            <div className="row-acts" style={{ flex: 'none', display: 'flex', gap: 6, alignItems: 'center' }}>
-                              <span className="hv" title="优先级" onClick={() => p.onCyclePriority(t.id)} style={{ cursor: 'pointer', color: pr.color, display: 'flex' }}><Ico.flag size={10} strokeWidth={2} /></span>
-                              {key !== 'done' && <span className="hv" title="标记完成" onClick={() => p.onSetStatus(t.id, 'done')} style={{ cursor: 'pointer', color: sem.calm, display: 'flex' }}><Check size={11} strokeWidth={2.5} /></span>}
-                              {key !== 'todo' && <span className="hv" title="退回待办" onClick={() => p.onSetStatus(t.id, 'todo')} style={{ cursor: 'pointer', color: ink(3), display: 'flex' }}><Undo2 size={10} strokeWidth={2} /></span>}
+                            {/* 悬停快速推进（绝对定位浮层：不占卡片正文宽度） */}
+                            <div className="row-acts" style={{ flex: 'none', gap: 6, alignItems: 'center' }}>
+                              <button type="button" className="hv" title="切换优先级" aria-label="切换优先级" onClick={() => p.onCyclePriority(t.id)} style={actIcon(pr.color)}><Ico.flag size={10} strokeWidth={2} /></button>
+                              {key !== 'done' && <button type="button" className="hv" title="标记完成" aria-label="标记完成" onClick={() => p.onSetStatus(t.id, 'done')} style={actIcon(sem.calm)}><Check size={11} strokeWidth={2.5} /></button>}
+                              {key !== 'todo' && <button type="button" className="hv" title="退回待办" aria-label="退回待办" onClick={() => p.onSetStatus(t.id, 'todo')} style={actIcon(ink(3))}><Undo2 size={10} strokeWidth={2} /></button>}
                             </div>
                           </div>
                           {subs.length > 0 && (
@@ -918,13 +1034,23 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
         )
       })()}
 
-      {/* 空态 */}
-      {view !== 'board' && view !== 'plan' && groups.length === 0 && (
-        <EmptyState
-          icon={query ? Ico.search : view === 'done' ? Ico.notes : Ico.star}
-          title={query ? '没有匹配的任务' : view === 'done' ? '还没有完成的任务' : '全部清空了，享受当下'}
-        />
-      )}
+      {/* 空态：区分"真没有" / "筛选太窄"，并给一键清筛选 */}
+      {view !== 'board' && view !== 'plan' && groups.length === 0 && (() => {
+        const hasFilter = !!(query.trim() || (view === 'active' && quickFilter !== 'all') || tagFilter || projectFilter || p.activeProjectId)
+        const title = query.trim() ? '没有匹配的任务' : view === 'done' ? '还没有完成的任务' : hasFilter ? '没有符合筛选的任务' : '全部清空了，享受当下'
+        const clear = (): void => {
+          setQuery(''); setQuickFilter('all'); setTagFilter(null); setProjectFilter(null)
+          if (p.activeProjectId) p.onSelectProject(null)
+        }
+        return (
+          <EmptyState
+            icon={query.trim() ? Ico.search : view === 'done' ? Ico.notes : Ico.star}
+            title={title}
+            desc={hasFilter && view === 'active' ? '换个筛选条件，或清空后查看全部任务。' : undefined}
+            action={hasFilter && view === 'active' ? <Button sm onClick={clear}>清空筛选</Button> : undefined}
+          />
+        )
+      })()}
 
       {/* ④ 分组任务时间线 */}
       {view !== 'board' && view !== 'plan' && groups.map((g) => (
@@ -969,11 +1095,11 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                           autoFocus
                           value={edit.text}
                           onChange={(e) => setEdit((s) => s && { ...s, text: e.target.value })}
-                          onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEdit(null) }}
+                          onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') saveEdit(); if (e.key === 'Escape') setEdit(null) }}
                           style={{ ...inputBase, fontSize: FS.body, background: surface.inset().background, border: `0.5px solid ${accent(0.7, 0.5)}`, borderRadius: R.sm, padding: '5px 8px' }}
                         />
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input type="datetime-local" value={edit.due} onChange={(e) => setEdit((s) => s && { ...s, due: e.target.value })} style={{ background: fill(2), border: `0.5px solid ${hairline(0.1)}`, borderRadius: R.sm, color: ink(1), colorScheme: 'dark', fontSize: 10, padding: '3.5px 7px', outline: 'none', fontFamily: 'ui-monospace,monospace' }} />
+                          <input type="datetime-local" value={edit.due} onChange={(e) => setEdit((s) => s && { ...s, due: e.target.value })} style={{ background: fill(2), border: `0.5px solid ${hairline(0.1)}`, borderRadius: R.sm, color: ink(1), fontSize: 10, padding: '3.5px 7px', outline: 'none', fontFamily: 'ui-monospace,monospace' }} />
                           {edit.due && <span className="hv" onClick={() => setEdit((s) => s && { ...s, due: '' })} title="清除时间" style={{ cursor: 'pointer', color: ink(3), fontSize: 10 }}>清除时间</span>}
                           <span style={{ flex: 1 }} />
                           <span className="hv" onClick={saveEdit} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3.5px 12px', borderRadius: R.pill, cursor: 'pointer', background: gradient.primary(), color: gradient.onPrimary(), fontSize: 10.5, fontWeight: 700 }}><Check size={11} strokeWidth={2.5} />保存</span>
@@ -1007,12 +1133,19 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                     )}
                   </div>
                   {/* 悬停操作 */}
-                  <div className="row-acts" style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none', marginTop: 2 }}>
-                    {!t.done && <span className="hv" title="编辑（文字/时间）" onClick={() => startEdit(t)} style={{ cursor: 'pointer', color: ink(2), display: 'flex' }}><Ico.edit size={12} strokeWidth={1.75} /></span>}
-                    {!t.done && <span className="hv" title="优先级" onClick={() => p.onCyclePriority(t.id)} style={{ cursor: 'pointer', color: pr.color, display: 'flex' }}><Ico.flag size={12} strokeWidth={1.75} /></span>}
-                    {!t.done && <span className="hv" title="顺延到明天" onClick={() => p.onTomorrow(t.id)} style={{ cursor: 'pointer', color: ink(2), display: 'flex' }}><SkipForward size={12} strokeWidth={1.75} /></span>}
-                    {!t.done && <span className="hv" title="置顶" onClick={() => p.onPin(t.id)} style={{ cursor: 'pointer', color: t.pinned ? accentText() : ink(3), display: 'flex' }}><Ico.pin size={12} strokeWidth={1.75} /></span>}
-                    <span className="hv" title="删除" onClick={() => p.onDelete(t.id)} style={{ cursor: 'pointer', color: sem.danger, display: 'flex' }}><Ico.del size={12} strokeWidth={1.75} /></span>
+                  <div className="row-acts todo-row-acts" style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 'none', marginTop: 2 }}>
+                    {!t.done && <button type="button" className="hv" title="编辑（文字/时间）" aria-label="编辑任务" onClick={() => startEdit(t)} style={actIcon()}><Ico.edit size={12} strokeWidth={1.75} /></button>}
+                    {!t.done && <button type="button" className="hv" title="切换优先级" aria-label="切换优先级" onClick={() => p.onCyclePriority(t.id)} style={actIcon(pr.color)}><Ico.flag size={12} strokeWidth={1.75} /></button>}
+                    {!t.done && <button type="button" className="hv" title="顺延到明天" aria-label="顺延到明天" onClick={() => p.onTomorrow(t.id)} style={actIcon()}><SkipForward size={12} strokeWidth={1.75} /></button>}
+                    {!t.done && <button type="button" className="hv" title="置顶" aria-label="置顶" onClick={() => p.onPin(t.id)} style={actIcon(t.pinned ? accentText() : ink(3))}><Ico.pin size={12} strokeWidth={1.75} /></button>}
+                    <button
+                      type="button"
+                      className="hv"
+                      title={deleteArmId === t.id ? '再点一次删除（不可恢复）' : '删除任务（需二次确认）'}
+                      aria-label="删除任务"
+                      onClick={() => { if (deleteArmId === t.id) { setDeleteArmId(null); p.onDelete(t.id) } else { setDeleteArmId(t.id); flash('再点一次删除这条任务（不可恢复）') } }}
+                      style={actIcon(sem.danger)}
+                    ><Ico.del size={12} strokeWidth={1.75} /></button>
                   </div>
                   <span className="hv" onClick={() => { setOpenId(isOpen ? null : t.id); setSubDraft('') }} title="详情（子任务/备注/专注）" style={{ flex: 'none', cursor: 'pointer', color: ink(3), display: 'flex', marginTop: 4, transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform .2s' }}><Ico.expand size={11} strokeWidth={2} /></span>
                 </div>
@@ -1040,7 +1173,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                         ref={subInputRef}
                         value={subDraft}
                         onChange={(e) => setSubDraft(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') addSub(t.id) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) addSub(t.id) }}
                         placeholder="添加子任务，Enter 连续添加…"
                         style={{ ...inputBase, flex: 1, fontSize: FS.small, background: surface.inset().background, border: `0.5px solid ${hairline(0.09)}`, borderRadius: R.sm, padding: '5.5px 9px' }}
                       />
@@ -1069,7 +1202,22 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                         style={{ ...detailInput, minWidth: 0 }}
                       />
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <input type="number" min={5} max={600} step={5} value={t.estimate || ''} onChange={(e) => p.onPatch(t.id, { estimate: e.target.value ? Math.max(5, Number(e.target.value)) : undefined })} placeholder="估时" style={{ ...detailInput, minWidth: 0, width: 72 }} />
+                        <input
+                          key={`est-${t.id}-${t.estimate ?? ''}`}
+                          type="number"
+                          min={5}
+                          max={600}
+                          step={5}
+                          defaultValue={t.estimate || ''}
+                          onBlur={(e) => {
+                            // 受控输入曾在输入"15"时把首字符立刻钳成 5，用户根本输不进去
+                            const raw = e.target.value.trim()
+                            const v = Number(raw)
+                            p.onPatch(t.id, { estimate: raw && Number.isFinite(v) ? Math.min(600, Math.max(5, Math.round(v))) : undefined })
+                          }}
+                          placeholder="估时"
+                          style={{ ...detailInput, minWidth: 0, width: 72 }}
+                        />
                         <span style={{ color: ink(3), fontSize: 9 }}>分钟</span>
                       </div>
                     </div>
@@ -1087,7 +1235,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                       <button type="button" className="hv" onClick={() => void aiAutoTag(t)} style={microBtn}><Ico.tag size={10} strokeWidth={2} />{aiTagBusy === t.id ? '归类中…' : 'AI 归类'}</button>
                       {(t.tags || []).map((tag) => <button key={tag} type="button" className="hv" onClick={() => toggleTag(t, tag)} title="移除标签" style={{ ...microBtn, color: accentText(0.76) }}>#{tag} ×</button>)}
                       {tagDraft?.id === t.id
-                        ? <input autoFocus value={tagDraft.text} onChange={(e) => setTagDraft({ id: t.id, text: e.target.value })} onBlur={commitTagDraft} onKeyDown={(e) => { if (e.key === 'Enter') commitTagDraft(); if (e.key === 'Escape') setTagDraft(null) }} placeholder="标签" style={{ ...detailInput, width: 80, padding: '4px 7px' }} />
+                        ? <input autoFocus value={tagDraft.text} onChange={(e) => setTagDraft({ id: t.id, text: e.target.value })} onBlur={commitTagDraft} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') commitTagDraft(); if (e.key === 'Escape') setTagDraft(null) }} placeholder="标签" style={{ ...detailInput, width: 80, padding: '4px 7px' }} />
                         : <button type="button" className="hv" onClick={() => setTagDraft({ id: t.id, text: '' })} style={microBtn}>+ 标签</button>}
                     </div>
                     {/* 备注 */}
@@ -1109,7 +1257,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                       <span className="hv" style={chipS(false)} onClick={() => p.onFocus(t)}><Ico.focus size={10} strokeWidth={2} style={{ color: sem.focus }} />专注 25 分钟</span>
                       <span className="hv" style={chipS(false)} onClick={() => p.onSnooze(t.id, 10)}>+10 分钟</span>
                       <span className="hv" style={chipS(false)} onClick={() => p.onSnooze(t.id, 60)}>+1 小时</span>
-                      <span className="hv" style={chipS(false)} onClick={() => navigator.clipboard?.writeText(t.text + (subs.length ? '\n' + subs.map((s) => `- [${s.done ? 'x' : ' '}] ${s.text}`).join('\n') : '')).catch(() => {})}><Ico.copy size={10} strokeWidth={2} />复制</span>
+                      <span className="hv" style={chipS(false)} onClick={() => copyTask(t)}><Ico.copy size={10} strokeWidth={2} />复制</span>
                     </div>
                   </div>
                 )}

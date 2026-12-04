@@ -843,9 +843,18 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
                     saved={savedNames.includes(r.name)}
                     schedule={savedNames.includes(r.name) ? liveSchedules.find(s => s.name === r.name) : undefined}
                     onChange={next => {
-                      if (next.name !== r.name && side.verifyConfigs && Object.hasOwn(side.verifyConfigs, r.name)) {
-                        const { [r.name]: cfg, ...rest } = side.verifyConfigs
-                        setPendingSide({ ...side, verifyConfigs: { ...rest, [next.name]: cfg } })
+                      if (next.name !== r.name) {
+                        const migrate = <T,>(obj: Record<string, T> | undefined): Record<string, T> | undefined => {
+                          if (!obj || !Object.hasOwn(obj, r.name)) return obj
+                          const { [r.name]: value, ...rest } = obj
+                          return { ...rest, [next.name]: value }
+                        }
+                        const verifyConfigs = migrate(side.verifyConfigs)
+                        const ruleSettings = migrate(side.ruleSettings)
+                        const trust = migrate(side.trust)
+                        if (verifyConfigs !== side.verifyConfigs || ruleSettings !== side.ruleSettings || trust !== side.trust) {
+                          setPendingSide({ ...side, ...(verifyConfigs ? { verifyConfigs } : {}), ...(ruleSettings ? { ruleSettings } : {}), ...(trust ? { trust } : {}) })
+                        }
                       }
                       patch(d => ({ ...d, rules: d.rules.map((x, j) => j === i ? next : x) }))
                     }}

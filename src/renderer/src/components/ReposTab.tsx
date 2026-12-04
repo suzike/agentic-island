@@ -78,17 +78,28 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
     setErr('已取消加载，可重试')
   }
 
+  const localBusyRef = useRef(false)
   const refreshLocal = useCallback(async (onlyPath?: string): Promise<void> => {
-    // R8-1：指定 path 时只重查该仓库（终端命令完成脉冲；其余仓库保持现值不闪）
-    if (onlyPath) {
-      const match = reposRef.current.find((r) => r.path.toLowerCase() === onlyPath.toLowerCase() || onlyPath.toLowerCase().startsWith(r.path.toLowerCase().replace(/[\\/]+$/, '')))
-      if (!match) return
-      const s = await island.gitStatus(match.path).catch(() => ({ ok: false }) as GitInfo)
-      setStatus((cur) => ({ ...cur, [match.path]: s }))
-      return
-    }
-    const results = await Promise.all(reposRef.current.map((r) => island.gitStatus(r.path).then((s) => [r.path, s] as const).catch(() => [r.path, { ok: false }] as const)))
-    setStatus(Object.fromEntries(results))
+    // 30s 轮询 + 终端脉冲 + 手动刷新可能重叠：在途时直接跳过，避免 git 进程堆积
+    if (localBusyRef.current) return
+    localBusyRef.current = true
+    try {
+      // R8-1：指定 path 时只重查该仓库（终端命令完成脉冲；其余仓库保持现值不闪）
+      if (onlyPath) {
+        const norm = (p: string): string => p.replace(/[\\/]+$/, '').toLowerCase()
+        const key = norm(onlyPath)
+        const match = reposRef.current.find((r) => {
+          const root = norm(r.path)
+          return key === root || key.startsWith(root + '\\') || key.startsWith(root + '/')
+        })
+        if (!match) return
+        const s = await island.gitStatus(match.path).catch(() => ({ ok: false }) as GitInfo)
+        setStatus((cur) => ({ ...cur, [match.path]: s }))
+        return
+      }
+      const results = await Promise.all(reposRef.current.map((r) => island.gitStatus(r.path).then((s) => [r.path, s] as const).catch(() => [r.path, { ok: false }] as const)))
+      setStatus(Object.fromEntries(results))
+    } finally { localBusyRef.current = false }
   }, [])
   useEffect(() => { if (view === 'local') { void refreshLocal(); const t = setInterval(() => void refreshLocal(), 30000); return () => clearInterval(t) } }, [view, refreshLocal, repos.length])
   // R8-1 终端命令完成 → 该 cwd 的 git 重查（仅在本地视图可见时；节流在 App 侧）
@@ -146,6 +157,18 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
     setLoading(true); setErr('')
     island.githubMyRepos(t).then((r) => { setLoading(false); if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []); onSetToken(t) } else setErr(r.error || '连接失败') })
   }
+  // 已保存 Token 时进入分区/重启后自动恢复连接（组件卸载会清空本地 state，之前必须手动重连）
+  useEffect(() => {
+    if (!githubToken || myUser) return
+    setTokenInput(githubToken)
+    setLoading(true)
+    island.githubMyRepos(githubToken)
+      .then((r) => { if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []) } })
+      .catch(() => { /* 失败保持未连接，用户可以手动重试 */ })
+      .finally(() => setLoading(false))
+    // myUser 变化后不再重复触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [githubToken])
   const explain = async (repo: GitHubRepo): Promise<void> => {
     if (!llmReady) { setErr('请先配置问答模型'); return }
     setAiBusy(repo.fullName)

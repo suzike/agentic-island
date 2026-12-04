@@ -220,8 +220,8 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
           armed={freezeArmed}
           busy={!!busy.freeze}
           onToggleArm={() => setFreezeArmed((v) => !v)}
-          onFreeze={() => runAction('freeze', () => island.superFreezeSet(true))}
-          onThaw={() => runAction('freeze', () => island.superFreezeSet(false))}
+          onFreeze={() => { setFreezeArmed(false); runAction('freeze', () => island.superFreezeSet(true)) }}
+          onThaw={() => { setFreezeArmed(false); runAction('freeze', () => island.superFreezeSet(false)) }}
         />
       </div>
 

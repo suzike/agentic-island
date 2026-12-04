@@ -50,7 +50,9 @@ export function buildAnthropicRequestBody(
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: cfg.model,
-    max_tokens: deep ? 3000 : 900,
+    // 900 是早期为思考型模型定的值，长文润色/生成会被截断（用户 1851 字只剩 1/4）；
+    // max_tokens 只是上限，按实际输出计费，提高不会增加成本，只避免半截输出。
+    max_tokens: deep ? 8000 : 2500,
     system,
     messages: [...history, { role: 'user', content: anthropicContent(user) }]
   }
@@ -154,7 +156,7 @@ export function buildChatRequestBody(
   const body: Record<string, unknown> = { model: cfg.model, messages }
   if (isKimiRequest(cfg)) {
     // Kimi 新模型对 temperature 有固定约束；省略后由服务端选择与思考模式匹配的值。
-    body.max_completion_tokens = deep ? 3000 : 900
+    body.max_completion_tokens = deep ? 8000 : 2500
     if (isKimiCodeRequest(cfg)) {
       // Kimi Code 的 K3/K2.7 需要保持 thinking 开启；K3 再用 effort 映射岛内快/深模式。
       body.thinking = { type: 'enabled' }
@@ -164,15 +166,15 @@ export function buildChatRequestBody(
     // 深度模式实测：`reasoning_effort: 'max'` 是负优化——模型把推理写到 18000+ 字仍不产出正文，
     // 即便给到 8000 预算也被推理占满（finish_reason=length、content 空串）。
     // 不开 effort（服务端默认强度）在 12000 预算下 25 秒给出完整回答，比 max 更快也更可靠。
-    body.max_tokens = deep ? 8000 : 900
+    body.max_tokens = deep ? 8000 : 2500
     body.thinking = { type: deep ? 'enabled' : 'disabled' }
     // 关闭 thinking 时 900 预算足够（实测 4.5 秒 / 完整回答）；开启时不接受自定义采样参数
     if (!deep) body.temperature = 0.4
   } else if (isOpenAiReasoningRequest(cfg)) {
-    body.max_completion_tokens = deep ? 3000 : 900
+    body.max_completion_tokens = deep ? 8000 : 2500
     body.reasoning_effort = deep && /^gpt-5\.6(?:-|$)/i.test(cfg.model) ? 'max' : deep ? 'high' : 'low'
   } else {
-    body.max_tokens = deep ? 3000 : 900
+    body.max_tokens = deep ? 8000 : 2500
     body.temperature = deep ? 0.6 : 0.4
   }
   return body

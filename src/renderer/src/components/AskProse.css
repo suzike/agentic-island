@@ -10,6 +10,9 @@
 }
 .ask-prose > * { margin: 0; }
 .ask-prose > * + * { margin-block-start: .65em; }
+/* 视觉块前后留出杂志式呼吸：比普通段落更宽，图表/表格不与正文贴在一起 */
+.ask-prose > * + [data-block],
+.ask-prose > [data-block] + * { margin-block-start: 1.1em; }
 .ask-prose :where(h1, h2, h3, h4, h5, h6) {
   line-height: 1.38;
   letter-spacing: -.018em;
@@ -28,6 +31,23 @@
 .ask-prose blockquote { border-inline-start: 2px solid var(--ask-accent); padding-inline-start: .85em; color: var(--ask-secondary); }
 .ask-prose hr { border: 0; border-block-start: .5px solid var(--ask-rule); }
 .ask-prose tbody tr:hover td { background: color-mix(in oklch, var(--ask-accent) 5%, transparent); }
+/* 导出卡：正文比气泡略大（1080px 宽输出后更适合手机阅读）；静态图没有横向滚动，代码行折行 */
+.export-card .ask-prose { font-size: 14px !important; }
+.export-card .ask-prose pre { white-space: pre-wrap !important; overflow-wrap: anywhere; }
+/* 视觉块：卡片/图例悬停只换填充（不做位移/阴影动画，透明置顶窗口的性能纪律） */
+.answer-card { background: var(--ask-card); border-radius: 10px; transition: background .18s ease; }
+.answer-card:hover { background: var(--ask-card-hover); }
+/* 双栏卡片：宽面板两张并排；奇数张时最后一张跨满整行（3 张不出现 2+1 的空洞） */
+[data-block="cards"] { container-type: inline-size; }
+@container (min-width: 440px) {
+  [data-block="cards"] .answer-card:last-child:nth-child(odd) { grid-column: span 2; }
+}
+.answer-row { border-radius: 8px; transition: background .15s ease; }
+.answer-row:hover { background: var(--ask-card); }
+.answer-chart { cursor: crosshair; }
+.answer-chart text { user-select: none; }
+.answer-sort { cursor: pointer; user-select: none; }
+.answer-sort:hover { color: var(--ask-secondary) !important; }
 .ask-math-block { overflow-x: auto; padding: 2px 0; }
 .ask-math-block .katex { font-size: 1.04em; }
 .ask-math-block .katex-display { margin: .35em 0; }

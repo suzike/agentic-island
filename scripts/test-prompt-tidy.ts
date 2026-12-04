@@ -11,7 +11,7 @@ const ok = (cond: boolean, msg: string): void => { n++; console.log((cond ? 'PAS
   const raw = '> 你是专家\n\n\n> 规则一\n代码:\n```\nconst a = 1,  \nb = 2\n```\n\n\n\n结尾'
   const out = tidyPromptText(raw)
   ok(!out.includes('>'), '去行首引用符')
-  ok(!out.includes('  \n') && !/\s+$/.test(out), '去行尾空白')
+  ok(out.split('\n').filter((l) => !/^\s*(const|b =)/.test(l)).every((l) => !/\s+$/.test(l)), '代码块外去行尾空白（代码内原样保留）')
   ok(!out.includes('\n\n\n'), '空行压缩到 1')
   ok(out.includes('const a = 1,') , '代码块内半角逗号不动（不受全角化影响）')
   ok(out.includes('结尾'), '首尾空行去除')
@@ -21,6 +21,9 @@ const ok = (cond: boolean, msg: string): void => { n++; console.log((cond ? 'PAS
   const out = tidyPromptText('你是专家,请审查,这份代码')
   ok(out.includes('你是专家，请审查，这份代码'), '中文语境半角逗号转全角')
   ok(tidyPromptText('版本 1.2.3').includes('1.2.3'), '数字间句点不动')
+  ok(tidyPromptText('1. 先做 X').includes('1. 先做 X'), '有序列表标记不被改成句号')
+  ok(tidyPromptText('1,000 tokens').includes('1,000 tokens'), '千分位逗号不被改成全角')
+  ok(tidyPromptText('See the API. Then run.').includes('See the API. Then run.'), '英文句末点不被改成中文句号')
 }
 // 密钥检测：五类样式
 {
@@ -39,7 +42,8 @@ const ok = (cond: boolean, msg: string): void => { n++; console.log((cond ? 'PAS
     prompts: [{ id: 'p', title: 'T', body: 'B', groupId: 'g' }, { title: '', body: '无标题也收' }]
   }))
   ok(!!pack && pack.groups.length === 1 && pack.prompts.length === 2, 'pack 解析：1 组 2 条')
-  ok(!!pack && pack.prompts[0].groupId === null, '导入时拉平层级防 id 冲突')
+  ok(!!pack && pack.groups[0].parentId === null, '导入时拉平层级防 id 冲突')
+  ok(!!pack && pack.prompts[0].groupId === pack.groups[0].id, '导入包保留提示词与分组的关联')
   ok(parsePromptPack('not json') === null, '坏 JSON 返回 null')
   ok(parsePromptPack('{"a":1}') === null, '无 prompts 字段返回 null')
 }

@@ -863,6 +863,7 @@ async function run(): Promise<void> {
       now
     })
     ok(q.map((x) => x.kind).join() === 'danger,ask,plan,ask,waiting,waiting', '宪法排序：危险 > 老龄ask > 计划 > 新ask > 等待')
+    ok(q.find((x) => x.requestId === 'd1')?.danger === true && q.find((x) => x.requestId === 'd1')?.requestId === 'd1', '前台审批携带 requestId 并标记真实危险')
     // notice 不进队列：模拟 App 的映射（只收 kind==='ask'）+ 断言 notice 即使混入也不计
     const asks = [askEntry('a', 1)]
     const noticeEntry = { id: 'n1', provider: 'autoloop', cardId: 2, title: '早报已生成', kind: 'notice' }

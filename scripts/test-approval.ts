@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import type { BridgeEvent } from '../src/shared/protocol.ts'
 import { matchApprovalRule, DEFAULT_APPROVAL_POLICY } from '../src/main/approval-policy.ts'
-import { setApprovalPolicy, getApprovalPolicy, approvalSessionAllow, clearSessionAllows, approvalAudit, policyAutoDecision } from '../src/main/approval-policy.ts'
+import { setApprovalPolicy, getApprovalPolicy, approvalSessionAllow, clearSessionAllows, approvalAudit, policyAutoDecision, APPROVAL_DANGER_RE } from '../src/main/approval-policy.ts'
 import { AgentsStore } from '../src/main/agents-store.ts'
 
 const ok = (cond: unknown, msg: string): void => {
@@ -25,6 +25,9 @@ setApprovalPolicy({ enabled: true, rules: ['git status', 'npm run test'] })
 ok(getApprovalPolicy().enabled === true && getApprovalPolicy().rules.length === 2, '策略设置生效（规则去空白后入缓存）')
 clearSessionAllows('a1')
 ok(policyAutoDecision('a1', 'git status -sb')?.scope === 'rule', '命中规则 → rule 审计')
+ok(policyAutoDecision('a1', 'npm run test && rm -rf build') === null, '规则命中但含危险命令 → 不自动放行')
+ok(APPROVAL_DANGER_RE.test('rm notes.txt') && APPROVAL_DANGER_RE.test('find . -name x -delete') && APPROVAL_DANGER_RE.test('git restore .'), '危险词表覆盖裸 rm / find -delete / git restore .')
+ok(!APPROVAL_DANGER_RE.test('npm test 2>/dev/null') && !APPROVAL_DANGER_RE.test('git push --force-with-lease'), '危险词表不误伤 /dev/null 与 --force-with-lease')
 // 会话放行：精确命令
 approvalSessionAllow('a1', 'npm run build')
 const auditLenBefore = approvalAudit().length
@@ -63,6 +66,15 @@ clearSessionAllows('claude-code:s1')
   const agent = store.snapshot().agents.find((a) => a.id === 'claude-code:s1')
   ok(agent?.status === 'running' && (agent?.detail || '').includes('已按策略自动放行'), '卡片显示策略放行提示')
   ok(!agent?.requestId, '策略放行不产生待审批 requestId')
+
+  // 计划审阅不能被审批规则自动放行：即使计划正文包含规则词也必须阻塞
+  const pPlan = store.handlePermission(ev({ command: '计划：先跑 git status 再动手', isPlan: true }))
+  const planCard = store.snapshot().agents.find((a) => a.id === 'claude-code:s1')
+  ok(planCard?.status === 'needs_approval' && !!planCard.requestId && planCard.isPlan === true, '计划正文含规则词仍进入人工审阅')
+  store.decide(planCard!.requestId!, 'deny', '方案范围太大')
+  await pPlan
+  const planAfter = store.snapshot().agents.find((a) => a.id === 'claude-code:s1')
+  ok(planAfter?.plan?.decision === 'deny' && planAfter?.plan?.reason === '方案范围太大', '计划裁决与理由留档')
 
   // 3) 会话放行流程：先阻塞 → 会话放行 + 裁决 → 同命令再次到来不再阻塞
   clearSessionAllows('claude-code:s1')

@@ -1,7 +1,7 @@
 // Agents 分区 v3 —— 设计系统重做：ui/tokens 层级表面 + lucide 语义图标 + framer-motion 入场。
 // 审批 / 计划审阅 / 等待回复 / 变更小结的交互逻辑保持不变。
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowUpRight, Check, ClipboardList, Clock, Copy, History, Hourglass, Radar, X } from 'lucide-react'
 import type { AgentVM } from '../types'
@@ -16,7 +16,7 @@ interface AgentsTabProps {
   armed: Record<string, boolean>
   autoAllowSafe: boolean
   onToggleAutoAllow: () => void
-  onDecide: (a: AgentVM, d: 'allow' | 'deny') => void
+  onDecide: (a: AgentVM, d: 'allow' | 'deny', reason?: string) => void
   /** 本会话放行：同一会话内相同命令不再询问（主进程策略），并放行当前请求 */
   onSessionAllow: (a: AgentVM) => void
   onJump: (a: AgentVM) => void
@@ -145,6 +145,24 @@ function AgentCard({
   waitSecs
 }: { a: AgentVM } & Omit<AgentsTabProps, 'agents'>): React.JSX.Element {
   const [showTrail, setShowTrail] = useState(false)
+  // 拒绝理由：以前所有入口都只传 deny，CLI 收到的是泛化拒绝，无法据此调整
+  const [denyOpen, setDenyOpen] = useState(false)
+  const [denyText, setDenyText] = useState('')
+  useEffect(() => { setDenyOpen(false); setDenyText('') }, [a.requestId])
+  const denyBox = denyOpen && (
+    <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
+      <input
+        value={denyText}
+        onChange={(e) => setDenyText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { onDecide(a, 'deny', denyText.trim() || undefined); setDenyOpen(false); setDenyText('') } }}
+        placeholder="拒绝理由（回传给 Agent 用于调整；可留空）"
+        autoFocus
+        style={{ flex: 1, minWidth: 0, background: 'transparent', border: `0.5px solid ${hairline(0.12)}`, borderRadius: R.sm, padding: '6px 8px', color: ink(1), fontSize: FS.tiny, outline: 'none', fontFamily: 'inherit' }}
+      />
+      <Button sm variant="danger" onClick={() => { onDecide(a, 'deny', denyText.trim() || undefined); setDenyOpen(false); setDenyText('') }}>发送并拒绝</Button>
+      <Button sm variant="ghost" onClick={() => { setDenyOpen(false); setDenyText('') }}>取消</Button>
+    </div>
+  )
   const decided = a.status === 'running' && (a.detail.includes('已允许') || a.detail.includes('已拒绝'))
   const showApproval = a.status === 'needs_approval' && !!a.requestId
   const risk = riskOf(a.command)
@@ -209,7 +227,7 @@ function AgentCard({
       ) : a.detail.length > 90 || a.detail.includes('\n') ? (
         <div style={{ color: ink(2) }}>
           <Collapsible collapsedHeight={72}>
-            <Markdown text={a.detail} />
+            <Markdown noRemoteImages text={a.detail} />
           </Collapsible>
         </div>
       ) : (
@@ -240,13 +258,14 @@ function AgentCard({
           {/* 计划全文：Markdown 渲染 + 默认折叠（长计划不再撑爆面板） */}
           <div style={{ ...surface.inset(), padding: '8px 10px', marginBottom: 9 }}>
             <Collapsible collapsedHeight={140}>
-              <Markdown text={a.command || '(计划内容为空)'} />
+              <Markdown noRemoteImages text={a.command || '(计划内容为空)'} />
             </Collapsible>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <Button variant="primary" onClick={() => onDecide(a, 'allow')} style={{ flex: 1 }}>批准计划</Button>
-            <Button variant="ghost" onClick={() => onDecide(a, 'deny')} style={{ flex: 1 }}>继续规划</Button>
+            <Button variant="ghost" onClick={() => setDenyOpen(true)} style={{ flex: 1 }}>拒绝并说明</Button>
           </div>
+          {denyBox}
           <div style={{ ...text.faint(), fontSize: 9.5, marginTop: 8 }}>
             快捷键：<b style={{ color: ink(2) }}>Y</b> 批准 · <b style={{ color: ink(2) }}>N</b> 继续规划
           </div>
@@ -319,8 +338,9 @@ function AgentCard({
             >
               {risk.level === 'danger' ? (isArmed ? '确认执行 · 再点一次' : '允许（需确认）') : '允许 Allow'}
             </button>
-            <Button variant="ghost" onClick={() => onDecide(a, 'deny')} style={{ flex: 1 }}>拒绝 Deny</Button>
+            <Button variant="ghost" onClick={() => setDenyOpen(true)} style={{ flex: 1 }}>拒绝并说明</Button>
           </div>
+          {denyBox}
           {a.command && (
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
               <Button variant="ghost" sm onClick={() => onSessionAllow(a)} title="本会话内相同命令不再询问（记入策略审计流水）">本会话放行此命令</Button>

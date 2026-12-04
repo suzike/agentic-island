@@ -3,6 +3,7 @@
 // 视觉层已重做至设计系统（ui/tokens + ui/components + lucide 语义图标）；功能逻辑零改动。
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import { ChevronDown, ChevronUp, X } from 'lucide-react'
 import type { RunLog, ShortcutDef, ShortcutStep, StepKind } from '../logic/shortcuts'
@@ -38,6 +39,8 @@ interface Props {
   onSetAutomations: (list: AutomationRule[]) => void
   /** R4 终端直发：把工作流的脚本步骤按顺序投递到终端分区当前会话（岛侧切分区+PTY 注入） */
   onRunInTerminal?: (commands: string[]) => void
+  /** 运行/编辑浮层打开时上报，保持窗口可点击并让 Esc 优先关浮层（与便签同机制） */
+  onOverlayChange?: (open: boolean) => void
 }
 
 interface AgentLive { text: string; tools: { label: string; detail?: string }[] }
@@ -75,10 +78,28 @@ const KIND_META: Record<StepKind, { label: string; icon: LucideIcon }> = {
   confirm: { label: '确认', icon: Ico.approval }
 }
 const baseName = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || p
-/** 工作流里的脚本步骤（按顺序）；换行折成 `; ` 让 PowerShell 单行执行 */
-const shellCommandsOf = (def: ShortcutDef): string[] =>
-  def.steps.filter((s): s is Extract<ShortcutStep, { kind: 'shell' }> => s.kind === 'shell')
-    .map((s) => s.cmd.trim()).filter(Boolean).map((cmd) => cmd.replace(/\r?\n/g, '; '))
+/** 终端直发的脚本步骤：解析 %repo%/%date%/%time%；残留 %prev%/%input%/%clip% 时标记不可直发。
+ *  不能把带占位符的原始命令直接投进终端（曾把 `git -C "%repo%"` 原样发过去），也不能只发部分步骤。 */
+const shellCommandsOf = (def: ShortcutDef, repo = ''): { cmds: string[]; unresolved: boolean } => {
+  const now = new Date()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  let unresolved = false
+  const cmds: string[] = []
+  for (const s of def.steps) {
+    if (s.kind !== 'shell') continue
+    let cmd = s.cmd.trim()
+    if (!cmd) continue
+    // 终端直发没有 per-step cwd / 仓库选择能力：这些命令不能假装能直发
+    if (s.cwd?.trim()) { unresolved = true; continue }
+    if (/%repo%/.test(cmd) && !repo) { unresolved = true; continue }
+    cmd = cmd.replace(/%repo%/g, () => repo).replace(/%date%/g, () => date).replace(/%time%/g, () => time)
+    if (/%[a-zA-Z]+%/.test(cmd)) { unresolved = true; continue }
+    cmds.push(cmd.replace(/\r?\n/g, '; '))
+  }
+  return { cmds, unresolved }
+}
 const defaultStep = (kind: StepKind): ShortcutStep => {
   if (kind === 'shell') return { kind, cmd: '' }
   if (kind === 'open') return { kind, target: 'https://' }
@@ -103,8 +124,54 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
   const [genText, setGenText] = useState('')
   const [genBusy, setGenBusy] = useState(false)
   const [genErr, setGenErr] = useState('')
-  // 本地 Agent 流式事件分发（runId → sink）
+  // 删除指令二次确认 / 终端直发确认
+  const [delArmId, setDelArmId] = useState<string | null>(null)
+  const [termPending, setTermPending] = useState<{ name: string; cmds: string[] } | null>(null)
+  // 编辑器放弃修改二次确认（AI 生成的指令被误点关闭时不能静默丢）
+  const [discardArm, setDiscardArm] = useState(false)
+  const editBaseline = useRef('')
+  useEffect(() => {
+    if (edit) editBaseline.current = JSON.stringify(edit)
+    setDiscardArm(false)
+    // 只在切换到另一条指令时重置基线；同一条编辑中的变化保持 dirty 判断
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edit?.id])
+  useEffect(() => {
+    if (!discardArm) return
+    const t = setTimeout(() => setDiscardArm(false), 3000)
+    return () => clearTimeout(t)
+  }, [discardArm])
+  useEffect(() => {
+    if (!delArmId) return
+    const t = setTimeout(() => setDelArmId(null), 2600)
+    return () => clearTimeout(t)
+  }, [delArmId])
+  // 浮层打开状态上报 App：保证收起面板时浮层仍可点击，Esc 也不会误收起岛
+  const overlayOpen = !!run || !!edit
+  const overlayCb = useRef(p.onOverlayChange); overlayCb.current = p.onOverlayChange
+  useEffect(() => {
+    overlayCb.current?.(overlayOpen)
+    return () => { overlayCb.current?.(false) }
+  }, [overlayOpen])
+  useEffect(() => {
+    if (!overlayOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      if (run?.active) return // 运行中禁止 Esc 关闭：后台继续跑却看不见更危险
+      e.stopPropagation()
+      if (run) setRun(null)
+      else if (edit) {
+        if (JSON.stringify(edit) !== editBaseline.current && !discardArm) { setDiscardArm(true); return }
+        setDiscardArm(false)
+        setEdit(null)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [overlayOpen, run, edit, discardArm])
+  // 本地 Agent 流式事件分发（runId → sink）；当前运行的 agent 供「停止」按钮取消
   const agentSinks = useRef(new Map<string, (ev: { kind: string; text?: string; name?: string; detail?: string }) => void>())
+  const agentRunRef = useRef<{ engine: 'claude' | 'codex'; runId: string } | null>(null)
   useEffect(() => island.onAgentCliEvent(({ runId, ev }) => agentSinks.current.get(runId)?.(ev)), [])
   const presetMigrated = useRef(false)
   useEffect(() => {
@@ -122,25 +189,45 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
     let list = p.shortcuts
     if (group) list = list.filter((s) => s.group === group)
     const q = query.trim().toLowerCase()
-    if (q) list = list.filter((s) => (s.name + (s.desc || '') + s.group).toLowerCase().includes(q))
+    if (q) list = list.filter((s) => (s.name + (s.desc || '') + s.group + JSON.stringify(s.steps)).toLowerCase().includes(q))
     return [...list].sort((a, b) => b.runCount - a.runCount || a.name.localeCompare(b.name))
   }, [p.shortcuts, group, query])
 
   const runAgent = (engine: 'claude' | 'codex', prompt: string, cwd: string | undefined, onEvent?: (ev: { kind: string; text?: string; name?: string; detail?: string }) => void): Promise<{ ok: boolean; text?: string; error?: string }> =>
     new Promise((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (r: { ok: boolean; text?: string; error?: string }): void => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        resolve(r)
+      }
       void island.agentCliStream(engine, prompt, cwd).then((r) => {
-        if (!r.ok || !r.runId) { resolve({ ok: false, error: r.error }); return }
+        if (!r.ok || !r.runId) { finish({ ok: false, error: r.error }); return }
         const runId = r.runId
+        agentRunRef.current = { engine, runId }
+        const doneAgent = (res: { ok: boolean; text?: string; error?: string }): void => {
+          if (agentRunRef.current?.runId === runId) agentRunRef.current = null
+          finish(res)
+        }
+        // Agent 进程崩溃/永远不 returned 终止事件时，不能让运行浮层永久卡在"运行中"
+        timer = setTimeout(() => {
+          agentSinks.current.delete(runId)
+          try { island.agentCliCancel(engine, runId) } catch { /* 主进程可能已退出 */ }
+          onEvent?.({ kind: 'status', text: 'Agent 超时未返回' })
+          doneAgent({ ok: false, error: 'Agent 执行超时（15 分钟未收到结束事件）' })
+        }, 15 * 60_000)
         let text = ''
         agentSinks.current.set(runId, (ev) => {
           if (ev.kind === 'text') { text += ev.text || ''; onEvent?.(ev) }
           else if (ev.kind === 'tool' || ev.kind === 'status') onEvent?.(ev)
           else if (ev.kind === 'result' || ev.kind === 'error') {
             agentSinks.current.delete(runId)
-            resolve(ev.kind === 'result' ? { ok: true, text: (text || ev.text || '').trim() } : { ok: false, error: ev.text })
+            doneAgent(ev.kind === 'result' ? { ok: true, text: (text || ev.text || '').trim() } : { ok: false, error: ev.text })
           }
         })
-      })
+      }).catch((err) => finish({ ok: false, error: err instanceof Error ? err.message : String(err) }))
     })
 
   const runIt = async (def: ShortcutDef): Promise<void> => {
@@ -163,7 +250,8 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
       askRepo: () => new Promise((res) => setRun((r) => r && { ...r, repoPick: { resolve: res } })),
       askConfirm: (msg) => new Promise((res) => setRun((r) => r && { ...r, confirm: { msg, resolve: res } })),
       onLog: (l) => { logs.push(l); setRun((r) => r && { ...r, logs: [...logs] }) },
-      onAgentLive: (live) => setRun((r) => r && { ...r, agentLive: live })
+      // Agent 可能连续输出几十分钟：只保留尾部文本与最近工具，避免每个 delta 都把整段 Markdown 重渲染
+      onAgentLive: (live) => setRun((r) => r && { ...r, agentLive: live ? { text: live.text.slice(-6000), tools: live.tools.slice(-20) } : null })
     })
     setRun((r) => r && { ...r, active: false, confirm: undefined, input: undefined, repoPick: undefined, agentLive: null })
     p.onChange(p.shortcuts.map((s) => (s.id === def.id ? { ...s, runCount: s.runCount + 1, lastRun: Date.now() } : s)))
@@ -173,7 +261,8 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
       shortcutName: def.name,
       projectId: project?.id,
       repoPath: runtimeDef.repoPath,
-      status: ok ? 'succeeded' : logs.some((l) => l.error === '已取消') ? 'cancelled' : 'failed',
+      // 仓库选择取消时没有任何日志：同样算"已取消"而不是"失败"
+      status: ok ? 'succeeded' : logs.length === 0 || logs.some((l) => l.error === '已取消') ? 'cancelled' : 'failed',
       startedAt,
       finishedAt: Date.now(),
       stepCount: def.steps.length,
@@ -182,24 +271,53 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
     })
   }
 
+  const autoHandledRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!p.autoRunId) return
+    if (!p.autoRunId) { autoHandledRef.current = null; return }
+    if (autoHandledRef.current === p.autoRunId) return
+    // 手动运行还没结束：保持 autoRunId 不消费，等 run.active 变 false 后本 effect 再跑
+    if (run?.active) return
+    autoHandledRef.current = p.autoRunId
     const def = p.shortcuts.find((s) => s.id === p.autoRunId)
-    p.onAutoRunDone()
-    if (def) void runIt(def)
+    if (!def) { p.onAutoRunDone(); return }
+    // 跑完再通知父层消费下一个队列项；提前清空会让下一条被覆盖/丢弃
+    void runIt(def).finally(() => p.onAutoRunDone())
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.autoRunId])
+  }, [p.autoRunId, run?.active])
 
   const restorePresets = (): void => {
     const missing = PRESET_SHORTCUTS.filter((pre) => !p.shortcuts.some((s) => s.id === pre.id))
     if (missing.length) p.onChange([...p.shortcuts, ...missing])
   }
-  const duplicate = (s: ShortcutDef): void => p.onChange([...p.shortcuts, { ...s, id: 'c' + Date.now(), name: s.name + ' 副本', builtin: false, runCount: 0, lastRun: undefined }])
-  const newShortcut = (): void => setEdit({ id: 'c' + Date.now(), icon: '⚡', name: '', group: '自定义', desc: '', steps: [defaultStep('ai')], runCount: 0 })
+  const newId = (): string => 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
+  const duplicate = (s: ShortcutDef): void => p.onChange([...p.shortcuts, { ...s, id: newId(), name: s.name + ' 副本', builtin: false, runCount: 0, lastRun: undefined }])
+  const newShortcut = (): void => setEdit({ id: newId(), icon: '⚡', name: '', group: '自定义', desc: '', steps: [defaultStep('ai')], runCount: 0 })
+  const editInvalid = !!edit && edit.steps.some((s) =>
+    s.kind === 'shell' ? !s.cmd.trim()
+      : s.kind === 'open' ? !s.target.trim()
+        : s.kind === 'ai' ? !(s.system.trim() || s.prompt.trim())
+          : s.kind === 'agent' ? !s.prompt.trim()
+            : s.kind === 'island' ? !s.args.trim()
+              : s.kind === 'input' ? !s.label.trim()
+                : s.kind === 'confirm' ? !s.message.trim()
+                  : false
+  )
+  const editDirty = !!edit && JSON.stringify(edit) !== editBaseline.current
+  const tryCloseEdit = (): void => {
+    if (!edit) return
+    if (editDirty && !discardArm) { setDiscardArm(true); return }
+    setDiscardArm(false); setEdit(null)
+  }
   const saveEdit = (): void => {
-    if (!edit || !edit.name.trim() || !edit.steps.length) return
-    const exists = p.shortcuts.some((s) => s.id === edit.id)
-    p.onChange(exists ? p.shortcuts.map((s) => (s.id === edit.id ? edit : s)) : [...p.shortcuts, edit])
+    if (!edit || !edit.name.trim() || !edit.steps.length || editInvalid) return
+    const cleaned: ShortcutDef = {
+      ...edit,
+      icon: Array.from(edit.icon.trim()).slice(0, 2).join('') || '⚡',
+      name: edit.name.trim().slice(0, 24),
+      desc: (edit.desc || '').trim().slice(0, 60)
+    }
+    const exists = p.shortcuts.some((s) => s.id === cleaned.id)
+    p.onChange(exists ? p.shortcuts.map((s) => (s.id === cleaned.id ? cleaned : s)) : [...p.shortcuts, cleaned])
     setEdit(null)
   }
   const patchStep = (i: number, patch: Record<string, unknown>): void =>
@@ -218,16 +336,22 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
     const t = genText.trim(); if (!t || genBusy) return
     if (!p.llmReady) { setGenErr('请先在设置里配置问答模型'); return }
     setGenBusy(true); setGenErr('')
-    const r = await p.onAI(GEN_SYSTEM, t)
-    setGenBusy(false)
-    if (!r.ok || !r.text) { setGenErr(r.error || '生成失败'); return }
-    const def = parseGenerated(r.text)
-    if (!def) { setGenErr('AI 返回的格式没解析出来，换个说法再试'); return }
-    setGenOpen(false); setGenText(''); setEdit(def) // 进编辑器让用户过目/微调再保存
+    try {
+      const r = await p.onAI(GEN_SYSTEM, t)
+      if (!r.ok || !r.text) { setGenErr(r.error || '生成失败'); return }
+      const def = parseGenerated(r.text)
+      if (!def) { setGenErr('AI 返回的格式没解析出来，换个说法再试'); return }
+      setGenOpen(false); setGenText(''); setEdit(def) // 进编辑器让用户过目/微调再保存
+    } catch (err) {
+      setGenErr(`生成失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setGenBusy(false)
+    }
   }
 
   const runPct = run ? (run.steps > 0 ? Math.min(100, Math.round((run.logs.length / run.steps) * 100)) : 0) : 0
   const runFailed = run ? run.logs.some((l) => l.error) : false
+  const activeRepoPath = p.projects.find((x) => x.id === p.activeProjectId)?.repoPath || ''
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md - 2 }}>
@@ -319,6 +443,23 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
         )}
       </div>
 
+      {/* 终端直发确认：脚本会直接进真实终端执行，必须先展示命令再发送 */}
+      {termPending && (
+        <div style={{ padding: 9, ...surface.card(), border: `0.5px solid ${semBg(sem.warn, 0.45)}`, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: sem.warn, fontSize: FS.small, fontWeight: 700 }}>
+            <Ico.term size={12} strokeWidth={2} />终端直发 ·《{termPending.name}》
+          </div>
+          <div style={{ ...text.faint(), fontSize: FS.tiny, lineHeight: 1.5 }}>
+            将把 {termPending.cmds.length} 条脚本按顺序发送到终端分区当前会话；AI / Agent 步骤不参与。请确认命令无误：
+          </div>
+          <pre className="ai-scroll" style={{ margin: 0, maxHeight: 110, overflowY: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-word', padding: '7px 9px', ...surface.inset(), borderRadius: R.sm, ...text.mono(9.5), color: ink(1) }}>{termPending.cmds.join('\n---\n')}</pre>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button sm variant="warn" icon={Ico.play} onClick={() => { p.onRunInTerminal?.(termPending.cmds); setTermPending(null) }}>发送到终端</Button>
+            <Button sm variant="ghost" onClick={() => setTermPending(null)}>取消</Button>
+          </div>
+        </div>
+      )}
+
       {filtered.length === 0 && (
         <EmptyState icon={Ico.shortcuts} title="没有匹配的指令" />
       )}
@@ -327,8 +468,9 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
       <motion.div variants={staggerContainer} initial={false} animate="animate" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: SP.sm }}>
         {filtered.map((s) => {
           const meta = GROUP_META[s.group] || GROUP_META['自定义']
+          const term = p.onRunInTerminal ? shellCommandsOf(s, s.repoPath || activeRepoPath) : null
           return (
-          <motion.div key={s.id} variants={staggerItem} className="ai-card" onClick={() => void runIt(s)} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '11px 12px', ...surface.card(), background: `linear-gradient(90deg, oklch(0.72 0.1 ${meta.hue} / .55) 0, oklch(0.72 0.1 ${meta.hue} / .55) 2.5px, ${fill(2)} 2.5px)`, cursor: 'pointer' }}>
+          <motion.div key={s.id} variants={staggerItem} className="ai-card shortcut-card" tabIndex={0} role="button" aria-label={`运行指令：${s.name}`} onClick={() => void runIt(s)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void runIt(s) } }} style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 6, padding: '11px 12px', ...surface.card(), background: `linear-gradient(90deg, oklch(0.72 0.1 ${meta.hue} / .55) 0, oklch(0.72 0.1 ${meta.hue} / .55) 2.5px, ${fill(2)} 2.5px)`, cursor: 'pointer' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ width: 24, height: 24, borderRadius: R.sm, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none', fontSize: 13, background: tintSurface(String(meta.hue), .72, true), color: hueAccent(String(meta.hue), .12) }}>{s.icon}</span>
               <span style={{ flex: 1, minWidth: 0, ...text.subtitle(), fontSize: FS.body, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
@@ -336,16 +478,24 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
               {needsRepo(s) && <span title="需要选目标仓库" style={{ display: 'inline-flex', color: ink(3) }}><Ico.repos size={11} strokeWidth={2} /></span>}
             </div>
             {s.desc && <div style={{ ...text.faint(), fontSize: 10.5, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{s.desc}</div>}
-            <div className="row-acts" style={{ display: 'flex', alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
-              <span style={text.faint()}>{s.steps.length} 步{s.runCount > 0 ? ` · ${s.runCount} 次` : ''}</span>
-              <span style={{ flex: 1 }} />
-              {p.onRunInTerminal && shellCommandsOf(s).length > 0 && (
-                <IconButton icon={Ico.term} title="在终端执行：脚本步骤按顺序发送到终端分区当前会话（AI/Agent 步骤不参与）" onClick={() => { const cmds = shellCommandsOf(s); if (cmds.length) p.onRunInTerminal?.(cmds) }} size={22} color={sem.calm} />
+            <div style={{ ...text.faint(), minHeight: 13 }}>{s.steps.length} 步{s.runCount > 0 ? ` · ${s.runCount} 次` : ''}</div>
+            <div className="row-acts shortcut-acts" style={{ alignItems: 'center', gap: 6 }} onClick={(e) => e.stopPropagation()}>
+              {p.onRunInTerminal && term && term.cmds.length > 0 && !term.unresolved && (
+                <IconButton icon={Ico.term} title="在终端执行：脚本步骤按顺序发送到终端分区当前会话（AI/Agent 步骤不参与；发送前需确认）" onClick={() => setTermPending({ name: s.name, cmds: term.cmds })} size={22} color={sem.calm} />
               )}
               <IconButton icon={Ico.play} title="运行" onClick={() => void runIt(s)} size={22} color={sem.calm} />
               <IconButton icon={Ico.edit} title="编辑" onClick={() => setEdit({ ...s, steps: s.steps.map((x) => ({ ...x })) })} size={22} />
               <IconButton icon={Ico.copy} title="复制一份" onClick={() => duplicate(s)} size={22} />
-              <IconButton icon={Ico.del} title="删除" onClick={() => p.onChange(p.shortcuts.filter((x) => x.id !== s.id))} size={22} color={sem.danger} />
+              <IconButton
+                icon={Ico.del}
+                title={delArmId === s.id ? '再点一次彻底删除（不可恢复）' : '删除指令（需二次确认）'}
+                onClick={() => {
+                  if (delArmId === s.id) { setDelArmId(null); p.onChange(p.shortcuts.filter((x) => x.id !== s.id)) }
+                  else setDelArmId(s.id)
+                }}
+                size={22}
+                color={delArmId === s.id ? sem.warn : sem.danger}
+              />
             </div>
           </motion.div>
           )
@@ -353,7 +503,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
       </motion.div>
 
       {/* 运行浮层 */}
-      {run && (
+      {run && createPortal(
         <div data-solid onMouseDown={() => { if (!run.active) setRun(null) }} style={{ position: 'fixed', inset: 0, zIndex: 226, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .55)', backdropFilter: 'blur(4px)', animation: 'ai-fadein .15s ease' }}>
           <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(580px, 90vw)', maxHeight: '80vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...surface.overlay(), borderRadius: R.xl }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '12px 15px', borderBottom: `0.5px solid ${hairline(0.08)}` }}>
@@ -364,6 +514,14 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
                     <span style={{ width: 6, height: 6, borderRadius: 999, background: sem.run, boxShadow: `0 0 7px ${sem.run}`, animation: 'ai-dotpulse 1.2s ease-in-out infinite' }} />运行中 · {run.logs.length}/{run.steps}
                   </span>
                 : <IconButton icon={Ico.close} onClick={() => setRun(null)} size={24} />}
+              {run.active && run.agentLive && agentRunRef.current && (
+                <Button sm variant="warn" onClick={() => {
+                  const a = agentRunRef.current
+                  if (!a) return
+                  try { island.agentCliCancel(a.engine, a.runId) } catch { /* 主进程可能已退出 */ }
+                  agentRunRef.current = null
+                }}>停止 Agent</Button>
+              )}
             </div>
             {/* 运行进度条 */}
             <div style={{ height: 3, background: fill(3), flex: 'none' }}>
@@ -446,7 +604,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
                     <Ico.keyboard size={12} strokeWidth={2} />{run.input.label}
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>
-                    <Input autoFocus value={inputDraft} onChange={setInputDraft} onKeyDown={(e) => { if (e.key === 'Enter' && inputDraft.trim()) { const ip = run.input; setRun((r) => r && { ...r, input: undefined }); setInputDraft(''); ip?.resolve(inputDraft.trim()) } }} style={{ flex: 1 }} />
+                    <Input autoFocus value={inputDraft} onChange={setInputDraft} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && inputDraft.trim()) { const ip = run.input; setRun((r) => r && { ...r, input: undefined }); setInputDraft(''); ip?.resolve(inputDraft.trim()) } }} style={{ flex: 1 }} />
                     <Button sm variant="primary" onClick={() => { if (!inputDraft.trim()) return; const ip = run.input; setRun((r) => r && { ...r, input: undefined }); setInputDraft(''); ip?.resolve(inputDraft.trim()) }}>继续</Button>
                     <Button sm variant="ghost" onClick={() => { const ip = run.input; setRun((r) => r && { ...r, input: undefined }); setInputDraft(''); ip?.resolve(null) }}>取消</Button>
                   </div>
@@ -460,17 +618,18 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
               )}
             </div>
           </motion.div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* 编辑器浮层 */}
-      {edit && (
-        <div data-solid onMouseDown={() => setEdit(null)} style={{ position: 'fixed', inset: 0, zIndex: 225, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .55)', backdropFilter: 'blur(4px)', animation: 'ai-fadein .15s ease' }}>
+      {edit && createPortal(
+        <div data-solid style={{ position: 'fixed', inset: 0, zIndex: 225, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .55)', backdropFilter: 'blur(4px)', animation: 'ai-fadein .15s ease' }}>
           <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(600px, 92vw)', maxHeight: '86vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...surface.overlay(), borderRadius: R.xl }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 15px', borderBottom: `0.5px solid ${hairline(0.08)}` }}>
               <Ico.shortcuts size={15} strokeWidth={2} style={{ color: accentText(), flex: 'none' }} />
               <span style={{ flex: 1, ...text.subtitle() }}>{p.shortcuts.some((s) => s.id === edit.id) ? '编辑指令' : '新建指令'}</span>
-              <IconButton icon={Ico.close} onClick={() => setEdit(null)} size={24} />
+              <IconButton icon={Ico.close} onClick={tryCloseEdit} size={24} />
             </div>
             <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', padding: '12px 15px', display: 'flex', flexDirection: 'column', gap: 9 }}>
               <div style={{ display: 'flex', gap: 6 }}>
@@ -561,14 +720,17 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
                 })}
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 8, padding: '11px 15px', borderTop: `0.5px solid ${hairline(0.08)}` }}>
-              <Button variant="ghost" icon={Ico.play} onClick={() => { if (edit.name.trim() && edit.steps.length) void runIt(edit) }} title="不保存，直接试跑一遍">测试运行</Button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 15px', borderTop: `0.5px solid ${hairline(0.08)}` }}>
+              <Button variant="ghost" icon={Ico.play} onClick={() => { if (edit.name.trim() && edit.steps.length && !editInvalid) void runIt(edit) }} title="不保存，直接试跑一遍">测试运行</Button>
+              {editInvalid && <span style={{ color: sem.warn, fontSize: FS.tiny }}>有步骤缺少必填内容</span>}
+              {discardArm && <span style={{ color: sem.warn, fontSize: FS.tiny }}>有未保存修改，再点一次「放弃修改」</span>}
               <span style={{ flex: 1 }} />
-              <Button variant="ghost" onClick={() => setEdit(null)}>取消</Button>
-              <Button variant="primary" onClick={saveEdit} disabled={!edit.name.trim() || !edit.steps.length}>保存指令</Button>
+              <Button variant="ghost" onClick={tryCloseEdit}>{discardArm ? '放弃修改' : '取消'}</Button>
+              <Button variant="primary" onClick={saveEdit} disabled={!edit.name.trim() || !edit.steps.length || editInvalid}>保存指令</Button>
             </div>
           </motion.div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )
@@ -579,8 +741,10 @@ function AutomationsEditor({ automations, onChange, shortcuts }: { automations: 
   const [open, setOpen] = useState(automations.some((r) => r.enabled))
   const patch = (id: string, next: Partial<AutomationRule>): void => onChange(automations.map((r) => (r.id === id ? { ...r, ...next } : r)))
   const add = (): void => {
-    const id = 'auto-' + Date.now()
-    onChange([...automations, { id, name: '自动化任务 ' + (automations.length + 1), enabled: true, trigger: { kind: 'daily', time: '09:30' }, action: { kind: 'shortcut', shortcutId: shortcuts[0]?.id || '' } }])
+    const id = 'auto-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+    // 没有任何指令时"运行工作流"是空引用，默认改成写待办，至少触发时有可见结果
+    const action: AutomationRule['action'] = shortcuts.length ? { kind: 'shortcut', shortcutId: shortcuts[0].id } : { kind: 'todo', text: '自动化任务' }
+    onChange([...automations, { id, name: '自动化任务 ' + (automations.length + 1), enabled: true, trigger: { kind: 'daily', time: '09:30' }, action }])
     setOpen(true)
   }
   const selectStyle = { background: fill(1), border: `0.5px solid ${hairline(0.15)}`, borderRadius: R.sm, color: ink(1), fontSize: FS.small, padding: '5px 7px', outline: 'none', minWidth: 0 } as React.CSSProperties
@@ -617,10 +781,10 @@ function AutomationsEditor({ automations, onChange, shortcuts }: { automations: 
                   <option value="meeting-end">会议结束后</option>
                 </select>
                 {rule.trigger.kind === 'daily' && (
-                  <input type="time" value={rule.trigger.time} onChange={(e) => patch(rule.id, { trigger: { kind: 'daily', time: e.target.value } })} style={selectStyle} title="每日触发时间" />
+                  <input type="time" value={rule.trigger.time} onChange={(e) => patch(rule.id, { trigger: { kind: 'daily', time: e.target.value || '09:30' } })} style={selectStyle} title="每日触发时间" />
                 )}
                 {rule.trigger.kind === 'meeting-start' && (
-                  <input type="number" min={1} max={120} value={rule.trigger.leadMin} onChange={(e) => patch(rule.id, { trigger: { kind: 'meeting-start', leadMin: Number(e.target.value) || 5 } })} style={{ ...selectStyle, width: 62 }} title="提前分钟数（1-120）" />
+                  <input type="number" min={1} max={120} value={rule.trigger.leadMin} onChange={(e) => patch(rule.id, { trigger: { kind: 'meeting-start', leadMin: Math.min(120, Math.max(1, Number(e.target.value) || 5)) } })} style={{ ...selectStyle, width: 62 }} title="提前分钟数（1-120）" />
                 )}
                 <span style={{ ...text.faint(), fontSize: 9, flex: 'none' }} title="当前触发时机">{automationTriggerLabel(rule.trigger)}</span>
                 <input value={rule.name} onChange={(e) => patch(rule.id, { name: e.target.value })} placeholder="任务名" style={{ ...selectStyle, width: 110 }} />
@@ -629,12 +793,13 @@ function AutomationsEditor({ automations, onChange, shortcuts }: { automations: 
                   const next = kind === 'shortcut' ? { kind, shortcutId: shortcuts[0]?.id || '' } : { kind, text: '' }
                   patch(rule.id, { action: next } as Partial<AutomationRule>)
                 }} style={selectStyle}>
-                  <option value="shortcut">运行工作流</option>
+                  <option value="shortcut" disabled={shortcuts.length === 0}>运行工作流</option>
                   <option value="todo">写待办</option>
                   <option value="note">存便签</option>
                 </select>
                 {rule.action.kind === 'shortcut' ? (
                   <select value={target} onChange={(e) => patch(rule.id, { action: { kind: 'shortcut', shortcutId: e.target.value } })} style={{ ...selectStyle, flex: 1, minWidth: 140 }}>
+                    {target && !shortcuts.some((s2) => s2.id === target) && <option value={target}>（工作流已删除，请重选）</option>}
                     {shortcuts.map((s2) => <option key={s2.id} value={s2.id}>{s2.icon} {s2.name}</option>)}
                   </select>
                 ) : (

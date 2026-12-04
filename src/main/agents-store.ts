@@ -173,9 +173,12 @@ export class AgentsStore extends EventEmitter {
   /** 处理一条 permission 事件：先过审批策略（命中即自动放行并记审计），否则登记挂起请求阻塞等待裁决 */
   handlePermission(e: BridgeEvent): Promise<DecisionResult> {
     const agentId = agentKey(e)
-    // 策略放行：命中「本会话放行」或用户规则 → 不阻塞，卡片短暂提示后回到运行态
-    const auto = this.policyHooks?.autoDecision?.(agentId, e.command) ?? null
+    // 计划审阅不能被审批规则自动放行（计划正文只是一个字符串，子串匹配会把计划当命令）
+    const auto = e.isPlan ? null : this.policyHooks?.autoDecision?.(agentId, e.command) ?? null
     if (auto) {
+      const current = this.agents.get(agentId)
+      // 会话里已有一张挂起审批卡时，自动放行的第二个请求不能把它的 requestId 清空
+      if (current?.status === 'needs_approval' && current.requestId) return Promise.resolve({ decision: 'allow' })
       this.upsertAgent(e, {
         status: 'running',
         detail: `已按策略自动放行 · ${auto.scope === 'session' ? '本会话放行' : `规则「${auto.rule}」`} · ${auto.command.slice(0, 120)}`,
@@ -260,10 +263,15 @@ export class AgentsStore extends EventEmitter {
 
     const agent = this.agents.get(p.agentId)
     if (agent && agent.requestId === requestId) {
+      // 先把计划裁决写回，再决定是否顶上下一条排队请求（不能因为 promote 提前 return 丢掉留档）
+      const decided = p.isPlan && agent.plan
+        ? { ...agent, plan: { ...agent.plan, decision, reason: reason?.slice(0, 1000) }, updatedAt: Date.now() }
+        : agent
+      this.agents.set(p.agentId, decided)
       // 卡片正在展示本条：先让排队中的下一条顶上（保持待审批），没有才回到运行态
       if (this.promoteNext(p.agentId)) return
       this.agents.set(p.agentId, {
-        ...agent,
+        ...decided,
         status: 'running',
         detail:
           decision === 'deny'
@@ -273,10 +281,6 @@ export class AgentsStore extends EventEmitter {
             : '已允许，继续执行中…',
         command: undefined,
         requestId: undefined,
-        // 计划裁决留档：验收台据此区分"批过再改"与"打回了却仍有改动"
-        plan: p.isPlan && agent.plan
-          ? { ...agent.plan, decision, reason: reason?.slice(0, 1000) }
-          : agent.plan,
         updatedAt: Date.now()
       })
       this.emit('change')

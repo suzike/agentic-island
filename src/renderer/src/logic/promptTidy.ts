@@ -23,16 +23,26 @@ export function detectSecrets(text: string): SecretHit[] {
 /** 一键排版（保守清洁档）：只清格式噪音，绝不改语义 */
 export function tidyPromptText(raw: string): string {
   let lines = raw.replace(/\r\n?/g, '\n').split('\n')
-  // ① 去聊天工具污染：行首引用符、聊天窗口的软换行残留
-  lines = lines.map((l) => l.replace(/^\s*(?:>\s?|#\s*$)/, '').replace(/[ \t]+$/g, ''))
-  // ② 行首代码围栏统一为三反引号
-  lines = lines.map((l) => (/^\s*(`{4,}|~{3,})/.test(l) ? l.replace(/^\s*`{4,}/, '```').replace(/^\s*~{3,}/, '```') : l))
-  // ③ 全半角标点统一：中文语境把半角逗号句号变全角（代码块内不动）
+  // 围栏状态先扫一遍：代码块内的 quote 行 / 纯 # 行 / 多反引号必须原样保留
   let inCode = false
+  lines = lines.map((l) => {
+    if (/^\s*(`{3,}|~{3,})/.test(l)) { inCode = !inCode; return l.replace(/^\s*`{4,}/, '```').replace(/^\s*~{3,}/, '```') }
+    if (inCode) return l
+    // ① 去聊天工具污染：行首引用符、聊天窗口的软换行残留
+    return l.replace(/^\s*(?:>\s?|#\s*$)/, '').replace(/[ \t]+$/g, '')
+  })
+  // ② 标点统一：中文语境把半角逗号句号变全角（代码块内不动）
+  inCode = false
   lines = lines.map((l) => {
     if (/^\s*```/.test(l)) { inCode = !inCode; return l }
     if (inCode) return l
-    return l.replace(/([A-Za-z0-9_\u4e00-\u9fa5）】」])[,](?=[A-Za-z0-9_\u4e00-\u9fa5（【「])/g, '$1，').replace(/([A-Za-z0-9_\u4e00-\u9fa5）】」])\.(?=[^0-9A-Za-z.])/g, '$1。')
+    // 有序列表标记（1. / 1)）与数字千分位不能被标点规则改写
+    if (/^\s*\d+[.)]\s/.test(l)) return l
+    return l
+      .replace(/([\u4e00-\u9fa5）】」]),/g, '$1，')
+      .replace(/,(?=[\u4e00-\u9fa5（【「])/g, '，')
+      // 只把"中文语境"下的句末点变句号：英文句子、版本号/小数不动
+      .replace(/([\u4e00-\u9fa5）】」])\.(?![0-9A-Za-z.])/g, '$1。')
   })
   // ④ 连续空行压缩到 1 行、首尾去空行、去纯空白行残留
   const out: string[] = []
@@ -52,24 +62,36 @@ export function parsePromptPack(text: string): { groups: PromptGroup[]; prompts:
   try { data = JSON.parse(text) } catch { return null }
   const pack = data as Partial<PromptPack> & { prompts?: unknown }
   if (!pack || typeof pack !== 'object' || !Array.isArray((pack as { prompts?: unknown }).prompts)) return null
-  const groups: PromptGroup[] = Array.isArray(pack.groups) ? pack.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string').map((g, i) => ({
-    id: `imp-${Date.now()}-g${i}`,
-    name: String(g.name).slice(0, 80),
-    parentId: typeof g.parentId === 'string' ? null : null, // 导入时拉平层级防 id 冲突
-    order: i
-  })) : []
-  const prompts: Prompt[] = (pack.prompts || []).filter((p) => p && typeof (p as { title?: unknown; body?: unknown }).body === 'string').map((p, i) => ({
-    id: `imp-${Date.now()}-p${i}`,
-    title: String((p as { title?: unknown }).title || '未命名').slice(0, 80),
-    body: String((p as { body?: unknown }).body).slice(0, 30000),
-    groupId: null,
-    order: i,
-    kind: 'snippet',
-    tags: [],
-    useCount: 0,
-    createdAt: Date.now(),
-    updatedAt: Date.now()
-  }))
+  const now = Date.now()
+  const groupIdMap = new Map<string, string>()
+  const groups: PromptGroup[] = Array.isArray(pack.groups) ? pack.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string').map((g, i) => {
+    const id = `imp-${now}-g${i}`
+    groupIdMap.set(String(g.id), id)
+    return {
+      id,
+      name: String(g.name).slice(0, 80),
+      parentId: null, // 导入时拉平层级防 id 冲突
+      order: i
+    }
+  }) : []
+  const prompts: Prompt[] = (pack.prompts || []).filter((p) => p && typeof (p as { title?: unknown; body?: unknown }).body === 'string').map((p, i) => {
+    const src = p as unknown as Record<string, unknown>
+    const rawKind = String(src.kind || '')
+    const kind = rawKind === 'method' || rawKind === 'automation' || rawKind === 'command' || rawKind === 'analysis' ? rawKind : 'snippet'
+    return {
+      id: `imp-${now}-p${i}`,
+      title: String(src.title || '未命名').slice(0, 80),
+      body: String(src.body).slice(0, 30000),
+      groupId: typeof src.groupId === 'string' ? groupIdMap.get(src.groupId) ?? null : null,
+      order: i,
+      kind,
+      tags: Array.isArray(src.tags) ? src.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()).slice(0, 12) : [],
+      summary: typeof src.summary === 'string' ? src.summary.slice(0, 500) : undefined,
+      useCount: 0,
+      createdAt: now,
+      updatedAt: now
+    } as Prompt
+  })
   return { groups, prompts }
 }
 
@@ -100,7 +122,7 @@ export interface CsvImportReport { items: Prompt[]; added: number; skipped: numb
 /** CSV 导入幂等计划：对每行算 promptDupKey——
  *  库里已存在（未回收）→ 跳过；在回收站里 → 跳过（用户明确删过，不复活）；
  *  本批已出现过 → 跳过；空正文 → 跳过。全部计入 skipped，结果汇报 {added, skipped}。 */
-export function planPromptsCsvImport(rows: { title: string; body: string }[], library: Prompt[], now = Date.now()): CsvImportReport {
+export function planPromptsCsvImport(rows: { title: string; body: string; tags?: string[]; summary?: string }[], library: Prompt[], now = Date.now()): CsvImportReport {
   const live = new Set(library.filter((p) => !p.trashed).map((p) => promptDupKey(p.title, p.body)))
   const trashed = new Set(library.filter((p) => p.trashed).map((p) => promptDupKey(p.title, p.body)))
   const seen = new Set<string>()
@@ -112,16 +134,20 @@ export function planPromptsCsvImport(rows: { title: string; body: string }[], li
     seen.add(key)
     items.push({
       id: `csv-${now}-${items.length}`, title: r.title, body: r.body, groupId: null,
-      order: items.length, kind: 'snippet', tags: [], useCount: 0, createdAt: now, updatedAt: now,
+      order: items.length, kind: 'snippet',
+      tags: (r.tags || []).filter((t) => typeof t === 'string' && !!t.trim()).slice(0, 12),
+      summary: r.summary?.trim() ? r.summary.trim().slice(0, 500) : undefined,
+      useCount: 0, createdAt: now, updatedAt: now,
       source: { kind: 'import' }
     })
   }
   return { items, added: items.length, skipped }
 }
 
-/** 解析 prompts.chat 的 prompts.csv（act,prompt[,contributor] 两三列；引号转义） */
-export function parsePromptsCsv(text: string): { title: string; body: string }[] {
-  const rows: { title: string; body: string }[] = []
+/** 解析 prompts.chat 的 prompts.csv（act,prompt[,contributor] 两三列；引号转义）。
+ *  同时兼容本应用导出的 title,body,tags,summary 四列。 */
+export function parsePromptsCsv(text: string): { title: string; body: string; tags?: string[]; summary?: string }[] {
+  const rows: { title: string; body: string; tags?: string[]; summary?: string }[] = []
   const lines: string[][] = []
   let cur: string[] = []
   let field = ''
@@ -140,10 +166,19 @@ export function parsePromptsCsv(text: string): { title: string; body: string }[]
     else field += c
   }
   if (field || cur.length) { cur.push(field); lines.push(cur) }
+  const header = (lines[0] || []).map((h) => h.trim().toLowerCase())
+  const idx = (...names: string[]): number => header.findIndex((h) => names.includes(h))
+  const ti = idx('title', 'act') >= 0 ? idx('title', 'act') : 0
+  const bi = idx('body', 'prompt') >= 0 ? idx('body', 'prompt') : 1
+  const gi = idx('tags')
+  const si = idx('summary')
   for (const cols of lines.slice(1)) {
-    const act = (cols[0] || '').trim()
-    const prompt = (cols[1] || '').trim()
-    if (act && prompt) rows.push({ title: act.slice(0, 80), body: prompt.slice(0, 30000) })
+    const title = (cols[ti] || '').trim()
+    const body = (cols[bi] || '').trim()
+    if (!title || !body) continue
+    const tags = gi >= 0 ? (cols[gi] || '').split(/[\s,，]+/).map((t) => t.trim()).filter(Boolean) : undefined
+    const summary = si >= 0 ? (cols[si] || '').trim() : undefined
+    rows.push({ title: title.slice(0, 80), body: body.slice(0, 30000), tags, summary })
   }
   return rows
 }

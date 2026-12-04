@@ -64,7 +64,7 @@ const demoState = {
     { role: 'user', text: '请基于当前代码和发布门禁，判断 v0.6.10 是否可以发布。', contextMode: 'pinned', ts: now - 120_000 },
     {
       role: 'agent',
-      blocks: [{ t: 'think', text: '先核对会话分支、上下文注入、多模型讨论和知识库写入，再检查供应商协议、配置迁移与发布门禁。' }, { t: 'h', text: '发布判断' }, { t: 'p', text: '功能面已形成完整会话闭环，当前进入发布验证阶段。必须以类型检查、41 项离线测试、三端构建、真实 Electron 可视检查和 NSIS 安装验证全部通过作为放行条件。' }, { t: 'ul', items: ['分支 Fork、切换、合并和重要上下文持久化', '气泡内追问、分析附着和异步分支隔离', 'DeepSeek/Kimi/Claude 请求协议与配置迁移', '安装包、自动更新清单和 SHA-256 一致'] }],
+      blocks: [{ t: 'think', text: '先核对会话分支、上下文注入、多模型讨论和知识库写入，再检查供应商协议、配置迁移与发布门禁。' }, { t: 'h', text: '发布判断' }, { t: 'p', text: '功能面已形成完整会话闭环，当前进入发布验证阶段。必须以类型检查、111 项离线测试、三端构建、真实 Electron 可视检查和 NSIS 安装验证全部通过作为放行条件。' }, { t: 'stats', stats: [{ label: '离线测试', value: '111', unit: '项', tone: 'success' }, { label: '构建耗时', value: '9.2', unit: 's', tone: 'info' }, { label: '对比度硬失败', value: '0', tone: 'success' }] }, { t: 'cards', title: '放行条件', cards: [{ title: '类型检查与构建', text: 'typecheck + 三端生产构建全部通过', icon: 'check', tone: 'success' }, { title: '离线回归', text: '111 个测试脚本顺序执行', icon: 'list', tone: 'info' }, { title: '真实安装', text: 'NSIS 安装、启动、卸载验证', icon: 'shield', tone: 'warn' }] }, { t: 'ul', items: ['分支 Fork、切换、合并和重要上下文持久化', '气泡内追问、分析附着和异步分支隔离', 'DeepSeek/Kimi/Claude 请求协议与配置迁移', '安装包、自动更新清单和 SHA-256 一致'] }],
       variants: [
         { id: 'deepseek-demo', label: 'DeepSeek · deepseek-v4-pro', blocks: [{ t: 'p', text: '建议按发布门禁逐项签收，任何一项失败都不创建标签。' }] },
         { id: 'kimi-demo', label: 'Kimi · kimi-k2.6', blocks: [{ t: 'p', text: '重点复核旧配置迁移与分支持久化，避免升级后丢失上下文。' }] }
@@ -250,6 +250,24 @@ try {
       return true
     })()`)
     if (!switched) throw new Error(`No main tab found for ${tab}`)
+    // 问答首图要展示回答开头（指标/卡片组），把消息列表滚回顶部
+    if (tab === '问答') {
+      await evaluate(`(() => {
+        const message = document.querySelector('[data-message-index="1"]')
+        if (!message) return false
+        let node = message.parentElement
+        while (node) {
+          const style = getComputedStyle(node)
+          if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
+            node.scrollTop = 0
+            return true
+          }
+          node = node.parentElement
+        }
+        message.scrollIntoView({ block: 'start', behavior: 'instant' })
+        return true
+      })()`)
+    }
     await sleep(tab === '终端' ? 1_000 : 450)
     const active = await evaluate(`(() => {
       const tab = document.querySelector('[role="tab"][aria-selected="true"]')

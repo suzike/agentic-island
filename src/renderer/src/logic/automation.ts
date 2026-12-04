@@ -47,13 +47,22 @@ export function automationTriggerLabel(trigger: AutomationTrigger): string {
 export function normalizeAutomationRules(input: unknown): AutomationRule[] {
   if (!Array.isArray(input)) return []
   const out: AutomationRule[] = []
+  const seen = new Set<string>()
   for (const raw of input) {
     if (!raw || typeof raw !== 'object') continue
     const item = raw as Record<string, unknown>
-    const id = typeof item.id === 'string' ? item.id : ''
-    const action = item.action as AutomationRule['action'] | undefined
-    if (!id || !action || typeof action !== 'object' || typeof action.kind !== 'string') continue
-    if (action.kind !== 'shortcut' && action.kind !== 'todo' && action.kind !== 'note') continue
+    const rawId = typeof item.id === 'string' ? item.id : ''
+    if (!rawId || !item.action || typeof item.action !== 'object') continue
+    const a = item.action as Record<string, unknown>
+    let action: AutomationRule['action']
+    if (a.kind === 'shortcut') {
+      const shortcutId = typeof a.shortcutId === 'string' ? a.shortcutId : ''
+      if (!shortcutId) continue
+      action = { kind: 'shortcut', shortcutId }
+    } else if (a.kind === 'todo' || a.kind === 'note') {
+      // 缺 text 的旧数据补空串，由执行侧给出明确提示而不是运行期 undefined.slice 崩溃
+      action = { kind: a.kind, text: typeof a.text === 'string' ? a.text : '' }
+    } else continue
     let trigger: AutomationTrigger
     const t = item.trigger as Record<string, unknown> | undefined
     if (t && typeof t === 'object' && typeof t.kind === 'string') {
@@ -70,6 +79,9 @@ export function normalizeAutomationRules(input: unknown): AutomationRule[] {
     const firedKeys = Array.isArray(item.firedKeys)
       ? item.firedKeys.filter((k): k is string => typeof k === 'string').slice(-100)
       : undefined
+    let id = rawId
+    while (seen.has(id)) id = `${id}-${out.length}`
+    seen.add(id)
     out.push({
       id,
       name: typeof item.name === 'string' ? item.name : '自动化任务',

@@ -61,7 +61,7 @@ const fmtHM = (ts: number): string => `${pad(new Date(ts).getHours())}:${pad(new
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const dayKey = (ts: number): string => {
   const d = new Date(ts)
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 const dayLabel = (ts: number): string => {
   const d = new Date(ts)
@@ -131,7 +131,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
   const watchMap = useMemo(() => watchMatches(p.items, p.watches), [p.items, p.watches])
   const trend = useMemo(() => intelligenceTrend(p.items, 7), [p.items])
   const activeProject = useMemo(() => p.projects.find((project) => project.id === p.activeProjectId), [p.projects, p.activeProjectId])
-  const unprocessed = p.items.filter((i) => !i.processed).length
+  const unprocessed = p.items.filter((i) => !i.processed && !i.procError).length
 
   // 今日热点 TOP3（精选内按分）
   const top3 = useMemo(() => picks.filter((i) => i.pubDate >= todayTs && i.score !== undefined).sort((a, b) => b.score! - a.score!).slice(0, 3), [picks, todayTs])
@@ -189,7 +189,10 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
     if (dailyBusy) return
     setDailyBusy(true)
     setDailyErr('')
-    void p.onDaily().then((md) => { setDailyBusy(false); if (md.startsWith('✗')) setDailyErr(md) })
+    void p.onDaily()
+      .then((md) => { if (md.startsWith('✗')) setDailyErr(md) })
+      .catch((err) => setDailyErr(`生成失败：${err instanceof Error ? err.message : String(err)}`))
+      .finally(() => setDailyBusy(false))
   }
 
   const toggleExpand = (it: FeedItem): void => {
@@ -215,15 +218,19 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
     const selected = p.items.filter((item) => selectedIds.has(item.id))
     if (selected.length < 2 || synthesisBusy) return
     setSynthesisBusy(true)
-    const result = await p.onSynthesize(selected)
-    setSynthesisBusy(false)
-    setSynthesis(result)
+    try {
+      setSynthesis(await p.onSynthesize(selected))
+    } catch (err) {
+      setSynthesis(`✗ 综合失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setSynthesisBusy(false)
+    }
   }
 
   /* ---- 图文日报渲染：hero 导语 + 编号要点卡（来源 + → 定位精选）+ 展望；旧纯文本日报兜底 ---- */
   const renderDaily = (stored: string, rich: boolean): React.JSX.Element => {
     const report = parseDaily(stored)
-    if (!report) return <div style={{ padding: 12, ...surface.card() }}><Markdown text={stored} /></div>
+    if (!report) return <div style={{ padding: 12, ...surface.card() }}><Markdown noRemoteImages text={stored} /></div>
     const d = new Date()
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -329,6 +336,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
         </div>
         {open && (
           <div style={{ padding: '0 12px 11px 44px', display: 'flex', flexDirection: 'column', gap: 8, animation: 'ai-fadein .2s ease' }}>
+            {it.procError && <div style={{ color: sem.warn, fontSize: FS.tiny, lineHeight: 1.5 }}>AI 评分失败：{it.procError}（条目已保留，可重试）</div>}
             {it.summary ? (
               <div style={{ padding: '9px 11px', borderRadius: R.md, background: semBg(accent(), 0.07), border: `0.5px solid ${accent(0.65, 0.22)}` }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 5, color: accentText(0.88), fontSize: 10, fontWeight: 800, marginBottom: 5 }}>
@@ -336,7 +344,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
                 </div>
                 <div style={{ fontSize: FS.small }}>
                   <Collapsible collapsedHeight={220}>
-                    <Markdown text={it.summary} />
+                    <Markdown noRemoteImages text={it.summary} />
                   </Collapsible>
                 </div>
               </div>
@@ -358,6 +366,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
               <Chip icon={Copy} onClick={() => navigator.clipboard?.writeText(`${it.title}\n${it.link}`).catch(() => {})}>复制链接</Chip>
               <Chip icon={Crosshair} color={sem.run} active={tracking} onClick={() => p.onPatchItem(it.id, { signalStatus: tracking ? undefined : 'tracking', projectIds: p.activeProjectId ? [...new Set([...(it.projectIds || []), p.activeProjectId])] : it.projectIds })}>{tracking ? '跟踪中' : '跟踪信号'}</Chip>
               <Chip icon={ListTodo} color={sem.calm} onClick={() => p.onItemToTodo(it)}>转待办</Chip>
+              {it.procError && <Chip icon={RefreshCw} color={sem.warn} onClick={() => { p.onPatchItem(it.id, { procError: undefined }); setTimeout(() => p.onProcessNow(), 80) }}>重试评分</Chip>}
               <Chip icon={Library} onClick={() => p.onSaveArtifact(it.title, `${it.summary || it.brief || it.desc || ''}\n\n来源：[${it.sourceName}](${it.link})`, it.id, 'signal')}>存项目情报</Chip>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -441,7 +450,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
             <span style={{ flex: 1 }} />
             <Button sm variant="ghost" icon={Library} onClick={() => p.onSaveArtifact(`${activeProject?.name || '未归属'} · 多源情报简报`, synthesis, [...selectedIds].join(','), 'brief')}>保存简报</Button>
           </div>
-          <Collapsible collapsedHeight={260}><Markdown text={synthesis} /></Collapsible>
+          <Collapsible collapsedHeight={260}><Markdown noRemoteImages text={synthesis} /></Collapsible>
         </div>
       )}
 

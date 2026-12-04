@@ -70,6 +70,15 @@ ok(migrated[0].trigger.kind === 'daily' && (migrated[0].trigger as { time: strin
 ok(migrated[1].trigger.kind === 'agent-end', '归一化：事件触发器原样保留')
 ok(migrated.every((r) => r.enabled), '归一化：enabled 缺省为启用')
 ok(normalizeAutomationRules('nonsense').length === 0 && normalizeAutomationRules(undefined).length === 0, '归一化：非数组输入返回空列表')
+// 缺 text / 缺 shortcutId / 重复 id 的规则要收敛到可执行或丢弃
+const hardened = normalizeAutomationRules([
+  { id: 'dup', trigger: { kind: 'agent-end' }, action: { kind: 'todo' } },
+  { id: 'dup', trigger: { kind: 'agent-end' }, action: { kind: 'note', text: 'x' } },
+  { id: 'no-target', trigger: { kind: 'agent-end' }, action: { kind: 'shortcut' } }
+])
+ok(hardened.length === 2 && hardened[0].action.kind === 'todo' && hardened[0].action.text === '', '归一化：缺 text 补空串')
+ok(hardened[1].id !== 'dup', '归一化：重复 id 自动改名')
+ok(!hardened.some((r) => r.id === 'no-target'), '归一化：缺 shortcutId 的运行工作流规则被丢弃')
 
 // ── 触发器文案 ──
 ok(automationTriggerLabel({ kind: 'daily', time: '09:30' }) === '每日 09:30', '文案：每日定时')

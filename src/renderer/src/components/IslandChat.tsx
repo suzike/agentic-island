@@ -3,12 +3,14 @@
 // 消息时间戳、悬停浮现复制（用户/AI 均可）。
 // v3：视觉层重做至 ui/tokens 设计系统（层级表面 + 语义色 + lucide 图标 + framer-motion 入场），交互零改动。
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
 import type { AnswerAnalysis, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
-import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
-import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
+import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown, VizCtx } from './Markdown'
+import { RichBlock } from './AnswerBlocks'
+import { ExportCardStudio } from './ExportCard'
+import { answerBlocks, blocksToText, conversationContextStats, isRichBlock, streamBlocks } from '../logic/chat'
 import { slashFilterQuery } from '../../../shared/agent-slash'
 import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodDefinition, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
 import { readAttachment, downscaleDataUrl, selectLocalFiles } from '../logic/files'
@@ -117,50 +119,112 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
       )}
       {live.think && <AnswerProse><ThinkBlock text={live.think} live collapsed={thinkCollapsed} /></AnswerProse>}
       {live.steps.length > 0 && <StepsTimeline steps={live.steps} />}
-      {live.text && <AnswerProse><Markdown text={live.text} /></AnswerProse>}
+      {live.text && <AgentLiveText text={live.text} />}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ display: 'inline-block', width: 7, height: 12, borderRadius: 2, background: sem.run, animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
         <span style={{ ...text.faint(), fontSize: 9 }}>{live.engine === 'llm' ? '云端模型生成中 · 可随时停止' : `${live.engine === 'claude' ? 'Claude Code' : 'Codex'} 执行中 · 需审批的操作会弹到 Agents 分区`}</span>
         <span style={{ flex: 1 }} />
-        <span
+        <button
+          type="button"
           className="hv"
           onClick={() => { if (live.engine === 'llm') island.llmCancel(live.runId || ''); else island.agentCliCancel(live.engine, live.runId) }}
-          style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', borderRadius: R.pill, background: semBg(sem.danger, 0.18), color: sem.danger, fontSize: 9.5, fontWeight: 700 }}
+          title="停止生成"
+          style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', border: 'none', borderRadius: R.pill, background: semBg(sem.danger, 0.18), color: sem.danger, fontSize: 9.5, fontWeight: 700, fontFamily: 'inherit' }}
         >
           <Square size={9} strokeWidth={2} fill="currentColor" />停止
-        </span>
+        </button>
       </div>
     </>
   )
 }
 
-/** AI 回答正文：思考过程（可折叠）+ h/p/ul/code/note 富文本块。主气泡与就地追问子线程共用。 */
-function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element | null {
+/** AI 回答正文：思考过程（可折叠）+ 基础富文本块 + 按内容自适应的视觉块。主气泡与就地追问子线程共用。 */
+function AnswerBodyImpl({ blocks }: { blocks?: Block[] }): React.JSX.Element | null {
   const body = useMemo(() => answerBlocks(blocks || []), [blocks])
   if (!body.length) return null
   const thinkText = body.filter((b) => b.t === 'think').map((b) => b.text || '').filter(Boolean).join('\n\n')
   return (
     <AnswerProse>
-      {thinkText && <ThinkBlock text={thinkText} />}
-      {body.filter((b) => b.t !== 'think').map((b, bi) => {
-        if (b.t === 'steps')
-          return (
-            <div key={bi} style={{ opacity: 0.85 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: accentText(0.78, 0.85), fontSize: FS.tiny, fontWeight: 600, marginBottom: 3 }}>
-                <Wrench size={10.5} strokeWidth={1.75} style={{ flex: 'none' }} />
-                执行过程 · {(b.steps || []).length} 步
-              </div>
-              <Collapsible collapsedHeight={44}>
-                <StepsTimeline steps={(b.steps || []).map((s) => ({ ...s, done: true }))} />
-              </Collapsible>
-            </div>
-          )
-        if (b.t === 'h') return <h2 key={bi}><Inline text={b.text || ''} /></h2>
-        if (b.t === 'p') return <Markdown key={bi} text={b.text || ''} />
-        if (b.t === 'ul') return <ul key={bi}>{b.items?.map((item, j) => <li key={j}><Inline text={item} /></li>)}</ul>
-        if (b.t === 'code') return <CodeBlock key={bi} code={b.text || ''} />
-        return <aside key={bi} className="ask-note" aria-label="提示"><Info size={15} aria-hidden /><div><Inline text={b.text || ''} /></div></aside>
-      })}
+      <VizCtx.Provider value={renderVizBlock}>
+        {thinkText && <ThinkBlock text={thinkText} />}
+        {body.filter((b) => b.t !== 'think').map((b, bi) => (
+          isRichBlock(b.t)
+            ? <RichBlock key={bi} block={b} />
+            : <BasicBlock key={bi} block={b} />
+        ))}
+      </VizCtx.Provider>
+    </AnswerProse>
+  )
+}
+// 长会话里每次输入/流式刷新都会重渲染整个气泡树：正文按 blocks 引用 memo，避免重复解析富块
+const AnswerBody = memo(AnswerBodyImpl)
+const renderVizBlock = (block: Block): React.ReactNode => <RichBlock block={block} />
+
+/** 基础文本块：主气泡与流式预览共用（视觉块走 AnswerBlocks 的 RichBlock）。 */
+function BasicBlock({ block: b }: { block: Block }): React.JSX.Element | null {
+  if (b.t === 'steps') {
+    return (
+      <div style={{ opacity: 0.85 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: accentText(0.78, 0.85), fontSize: FS.tiny, fontWeight: 600, marginBottom: 3 }}>
+          <Wrench size={10.5} strokeWidth={1.75} style={{ flex: 'none' }} />
+          执行过程 · {(b.steps || []).length} 步
+        </div>
+        <Collapsible collapsedHeight={44}>
+          <StepsTimeline steps={(b.steps || []).map((s) => ({ ...s, done: true }))} />
+        </Collapsible>
+      </div>
+    )
+  }
+  if (b.t === 'h') return <h2><Inline text={b.text || ''} /></h2>
+  if (b.t === 'p') return <Markdown text={b.text || ''} />
+  if (b.t === 'ul') return <ul>{b.items?.map((item, j) => <li key={j}><Inline text={item} /></li>)}</ul>
+  if (b.t === 'code') return <CodeBlock code={b.text || ''} />
+  // note 与 callout 统一成引文式提示（历史回答里的 note 也一起换，避免同一气泡里两种提示样式）
+  if (b.t === 'note') return <RichBlock block={{ t: 'callout', tone: 'info', text: b.text || '' }} />
+  return null
+}
+
+/** 流式正文骨架：协议 JSON 只渲染已经闭合的块，未闭合的尾部用骨架占位，绝不把半截 JSON 糊进气泡。 */
+function StreamSkeleton(): React.JSX.Element {
+  return (
+    <div role="status" aria-live="polite" aria-label="生成中" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+      {[0.68, 0.94, 0.46].map((width, i) => (
+        <div
+          key={i}
+          style={{
+            height: 9, width: `${width * 100}%`, borderRadius: R.pill, background: fill(2),
+            animation: `ai-dotpulse 1.4s ease-in-out ${i * 0.12}s infinite`
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+/** 流式正文：云端模型走协议增量解析；本机 Agent 的 Markdown 照旧，但同样支持 island:viz 围栏。 */
+function AgentLiveText({ text }: { text: string }): React.JSX.Element {
+  const stream = useMemo(() => streamBlocks(text), [text])
+  // 直接以 streamBlocks 的判定为准：它已容忍短前置说明（"好的，以下是…"），不要再另用严格正则把协议态挡回去
+  const protocol = stream.blocks.length > 0 || stream.pending
+  if (protocol) {
+    return (
+      <AnswerProse>
+        <VizCtx.Provider value={renderVizBlock}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+            {stream.blocks.filter((b) => b.t !== 'think').map((b, i) => (
+              isRichBlock(b.t) ? <RichBlock key={i} block={b} /> : <BasicBlock key={i} block={b} />
+            ))}
+          </div>
+        </VizCtx.Provider>
+        {stream.pending && <StreamSkeleton />}
+      </AnswerProse>
+    )
+  }
+  return (
+    <AnswerProse>
+      <VizCtx.Provider value={renderVizBlock}>
+        <Markdown text={text} />
+      </VizCtx.Provider>
     </AnswerProse>
   )
 }
@@ -344,14 +408,19 @@ const pickFiles = (accept: string, onAttach: ChatProps['onAttach']): void => {
 /** 发送按钮：主题渐变圆角块 + 上箭头，可发/不可发两态（主输入区与就地追问共用） */
 function SendBtn({ size, active, onSend, title }: { size: number; active: boolean; onSend: () => void; title: string }): React.JSX.Element {
   return (
-    <div
+    <button
+      type="button"
       className="hv"
       onClick={onSend}
+      disabled={!active}
       title={title}
+      aria-label={title}
       style={{
         width: size,
         height: size,
         flex: 'none',
+        border: 'none',
+        fontFamily: 'inherit',
         borderRadius: size >= 32 ? R.md : R.md - 3,
         display: 'flex',
         alignItems: 'center',
@@ -364,7 +433,7 @@ function SendBtn({ size, active, onSend, title }: { size: number; active: boolea
       }}
     >
       <ArrowUp size={size >= 32 ? 14 : 12} strokeWidth={2.25} />
-    </div>
+    </button>
   )
 }
 
@@ -381,6 +450,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [panel, setPanel] = useState<'branches' | 'context' | 'council' | null>(null)
   const [advanceIdx, setAdvanceIdx] = useState<number | null>(null)
   const [messageMenuIdx, setMessageMenuIdx] = useState<number | null>(null)
+  const [exportIdx, setExportIdx] = useState<number | null>(null)
   const [pendingForkIdx, setPendingForkIdx] = useState<number | null>(null)
   const [editIdx, setEditIdx] = useState<number | null>(null)
   const [editText, setEditText] = useState('')
@@ -557,13 +627,17 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   }
 
   // 新消息自动滚到底部；但用户往上读长回答时不能被流式更新拽回底部。
-  // 只有"本来就在底部附近"或"刚发出新问题"才跟随。
+  // 只有"本来就在底部附近"或"刚发出新问题"才跟随（发送时会同时插入 typing 占位，不能看最后一条的 role）。
   const lastMsg = p.messages[p.messages.length - 1]
   const stickBottomRef = useRef(true)
+  const lastUserTsRef = useRef<number | undefined>(undefined)
   useEffect(() => {
     const el = boxRef.current
     if (!el) return
-    if (lastMsg?.role === 'user' || stickBottomRef.current) el.scrollTop = el.scrollHeight
+    const lastUserTs = [...p.messages].reverse().find((m) => m.role === 'user')?.ts
+    const newUser = lastUserTs !== lastUserTsRef.current
+    if (newUser) lastUserTsRef.current = lastUserTs
+    if (newUser || stickBottomRef.current) el.scrollTop = el.scrollHeight
   }, [p.messages.length, lastMsg?.typing, lastMsg?.live?.text.length, lastMsg?.live?.think.length, lastMsg?.live?.steps.length])
   const scrollToBottom = (): void => {
     const el = boxRef.current
@@ -684,7 +758,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                   value={rename}
                   onChange={(event) => setRename(event.target.value)}
                   onBlur={() => p.onRenameBranch?.(rename)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') { p.onRenameBranch?.(rename); event.currentTarget.blur() } }}
+                  onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { p.onRenameBranch?.(rename); event.currentTarget.blur() } }}
                   style={{ flex: 1, minWidth: 0, background: fill(1), border: 'none', outline: 'none', borderRadius: R.sm, color: ink(1), padding: '5px 8px', fontSize: FS.small, fontWeight: 600, fontFamily: 'var(--font)' }}
                   title="重命名当前分支"
                 />
@@ -784,7 +858,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
         >
           {p.messages.map((m, mi) =>
             m.role === 'user' ? (
-              <motion.div key={mi} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-end', maxWidth: '86%', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
+              <motion.div key={m.typing || m.live ? `${m.role}-pending-${mi}` : `${m.role}-${m.ts ?? mi}`} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-end', maxWidth: '86%', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
                 {(m.quotes?.length ?? 0) > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%', alignItems: 'stretch' }}>
                     {m.quotes!.map((q) => (
@@ -862,7 +936,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                 {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
               </motion.div>
             ) : (
-              <motion.div key={mi} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-start', maxWidth: '92%', display: 'flex', gap: 8 }}>
+              <motion.div key={m.typing || m.live ? `${m.role}-pending-${mi}` : `${m.role}-${m.ts ?? mi}`} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-start', maxWidth: '92%', display: 'flex', gap: 8 }}>
                 <div style={{ width: 20, height: 20, flex: 'none', borderRadius: 6, background: gradient.brand(), color: gradient.onPrimary(), boxShadow: `0 2px 8px ${accent(0.7, 0.35)}, inset 0 1px 0 rgba(255,255,255,0.3)`, display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>
                   <Sparkles size={11} strokeWidth={2} />
                 </div>
@@ -984,6 +1058,8 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                           else setPendingDeleteIdx(mi)
                         }}><X size={11} />{pendingDeleteIdx === mi ? '确认删除这一轮' : '删除这一轮'}</Button>
                       )}
+                      <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>分享</span>
+                      <Button variant="ghost" sm disabled={!blocksToText(m.blocks || []).trim()} onClick={() => { setExportIdx(mi); setMessageMenuIdx(null) }}><ImageIcon size={11} />导出卡片</Button>
                       <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>沉淀与复用</span>
                       {p.onSaveKnowledge && <Button variant="ghost" sm disabled={knowledgeBusy} onClick={() => { void saveKnowledge('message', mi); setMessageMenuIdx(null) }}><Library size={11} />保存到知识库</Button>}
                       {/* 存为提示词：门控——仅 assistant 最终回复气泡（非 typing/live）且正文非空；走 saveAskReplyPrompt 同语义 */}
@@ -994,6 +1070,10 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                     </motion.div>
                   )}
                   {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
+                  {exportIdx === mi && (() => {
+                    const question = [...p.messages.slice(0, mi)].reverse().find((item) => item.role === 'user' && item.text?.trim())?.text?.trim() || ''
+                    return <ExportCardStudio blocks={m.blocks || []} title={question.slice(0, 90)} onClose={() => setExportIdx(null)} />
+                  })()}
                   {advanceIdx === mi && p.onAdvance && (() => {
                     const question = [...p.messages.slice(0, mi)].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text || ''
                     const catalog = p.analysisMethods || ANALYSIS_METHODS
@@ -1054,6 +1134,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                           value={fuText}
                           onChange={(e) => setFuText(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return
                             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendFollowUp() }
                             else if (e.key === 'Escape') { setFuIdx(null); setFuText('') }
                           }}
@@ -1228,6 +1309,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
             onFocus={() => setComposerFocused(true)}
             onBlur={() => setComposerFocused(false)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (picks.length) {
                 const pick = picks[Math.min(slashIdx, picks.length - 1)]
                 if (e.key === 'ArrowDown') { e.preventDefault(); setSlashIdx((i) => Math.min(i + 1, picks.length - 1)); return }
@@ -1300,6 +1382,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
               value={sel.note}
               onChange={(e) => setSel((s) => (s ? { ...s, note: e.target.value } : s))}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); confirmQuote() }
                 else if (e.key === 'Escape') setSel(null)
               }}

@@ -2,6 +2,7 @@
 // 支持手动新建/编辑（Markdown）、按标签/日期筛选、AI 语义搜索。瀑布流双栏布局。
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
   BarChart3, Bookmark, Bold, Braces, Calendar, CalendarDays, CalendarRange, Check, ChevronLeft,
@@ -17,7 +18,7 @@ import { Button, Chip, EmptyState, IconButton, Input, Segmented } from '../ui/co
 import { fadeScaleIn, overlayPop } from '../ui/motion'
 import { accentText, accent, fill, FS, hairline, hueAccent, ink, R, sem, semBg, solidInk, SP, surface, text, tintSurface } from '../ui/tokens'
 import type { StickyNote } from '../types'
-import { NOTE_COLORS, colorOf } from '../logic/noteAi'
+import { NOTE_COLORS, colorOf, noteTextLength } from '../logic/noteAi'
 import { imageToCompactDataUrl, selectLocalFiles } from '../logic/files'
 import { buildGraph } from '../logic/noteLinks'
 import { escHtml, mdToHtml } from '../logic/mdHtml'
@@ -61,9 +62,14 @@ interface NotesTabProps {
   onBatchTrash: (ids: number[]) => void
   /** 通用 AI（单便签增强 / 周回顾 / 问便签 / 合并） */
   onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string }>
+  /** 全屏浮层（阅读/闪卡/放映/海报）打开状态：用于保持窗口可点击，避免岛收起后浮层"看得见点不到" */
+  onOverlayChange?: (open: boolean) => void
   /** 提取行动项 → 一键进待办 */
   onQuickTodo: (text: string) => void
 }
+
+/** fixed 浮层必须 portal 到 body：面板外层有 transform，fixed 会被捕获成相对面板定位（预览又小又裁头） */
+const toBody = (node: React.ReactNode): React.ReactPortal => createPortal(node, document.body)
 
 /** 单便签 AI 增强动作 */
 const NOTE_AI: { key: string; Icon: LucideIcon; label: string; hint: string }[] = [
@@ -91,20 +97,43 @@ const NOTE_TOOLS: { key: string; Icon: LucideIcon; label: string; hint: string }
   { key: 'linkall', Icon: Network, label: '批量建双链', hint: 'AI 扫描全库找隐含关联，自动补 [[双链]]' }
 ]
 
+/** 逐行遍历并标记是否在代码围栏内：代码示例里的 `- [ ]` 不是任务，不能抽取/删除 */
+const outsideFence = (md: string, visit: (line: string, index: number, inFence: boolean) => void): void => {
+  let fence: string | null = null
+  md.split('\n').forEach((line, index) => {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)
+    if (marker) {
+      if (!fence) fence = marker[1][0]
+      else if (marker[1][0] === fence) fence = null
+      visit(line, index, true)
+      return
+    }
+    visit(line, index, !!fence)
+  })
+}
 /** 从 Markdown 提取任务行（卡上直接勾选用） */
 const extractTasks = (md: string): { line: number; done: boolean; text: string }[] => {
   const out: { line: number; done: boolean; text: string }[] = []
-  md.split('\n').forEach((l, i) => {
-    const m = l.match(/^\s*- \[( |x)\]\s*(.+)/)
-    if (m) out.push({ line: i, done: m[1] === 'x', text: m[2].slice(0, 40) })
+  outsideFence(md, (line, index, inFence) => {
+    if (inFence) return
+    const m = line.match(/^\s*- \[( |x|X)\]\s*(.+)/)
+    if (m) out.push({ line: index, done: m[1].toLowerCase() === 'x', text: m[2].slice(0, 40) })
   })
   return out
 }
-/** 卡片正文里去掉任务行：任务由下方可勾选清单单独承载，避免同一份清单渲染两次 */
-const withoutTaskLines = (md: string): string =>
-  md.split('\n').filter((line) => !/^\s*- \[( |x)\]\s*/.test(line)).join('\n')
+/** 卡片正文里去掉任务行（仅围栏外）：任务由下方可勾选清单单独承载 */
+const withoutTaskLines = (md: string): string => {
+  const keep: string[] = []
+  outsideFence(md, (line, index, inFence) => {
+    if (!inFence && /^\s*- \[[ xX]\]\s*/.test(line)) return
+    keep.push(line)
+  })
+  return keep.join('\n')
+}
 /** 提取正文里第一张图（画廊形态用） */
 const firstImage = (md: string): string | null => md.match(/!\[[^\]]*\]\(([^)]+)\)/)?.[1] || null
+/** AI 输入正文：内嵌图片（base64 dataURL）换成占位，几十万字符的 dataURL 会撑爆请求与输出预算 */
+const aiText = (md: string): string => md.replace(/!\[([^\]]*)\]\(data:[^)]*\)/gi, '![$1]（内嵌图片已省略）')
 const dayKey = (ts: number): string => { const d = new Date(ts); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}` }
 
 const fmtDate = (ts: number): string => {
@@ -123,6 +152,7 @@ const dayLabel = (ts: number): string => {
 /** 卡片配色：中性纸面 + 3px 色相边。保留便签颜色的识别性，但不再让整张卡变成彩色块。 */
 const cardStyle = (h: number, pinned?: boolean): React.CSSProperties => ({
   ...surface.card(),
+  position: 'relative',
   breakInside: 'avoid',
   marginBottom: SP.sm + 1,
   padding: `${SP.md - 1}px ${SP.md}px`,
@@ -146,11 +176,19 @@ const chip = (_h: number): React.CSSProperties => ({
   whiteSpace: 'nowrap'
 })
 
-/** 行内操作小图标（row-acts 悬停浮现） */
+/** 行内操作小图标（row-acts 悬停浮现）：用 button 而非 span，键盘可聚焦/可回车触发 */
 const Act = ({ icon: Icon, title, onClick, color, busy }: { icon: LucideIcon; title: string; onClick: (e: React.MouseEvent) => void; color?: string; busy?: boolean }): React.JSX.Element => (
-  <span className="hv" title={title} onClick={onClick} style={{ cursor: 'pointer', color: busy ? ink(4) : color || ink(2), display: 'inline-flex', alignItems: 'center', padding: 1 }}>
+  <button
+    type="button"
+    className="hv"
+    title={title}
+    aria-label={title}
+    disabled={busy}
+    onClick={(e) => { e.stopPropagation(); onClick(e) }}
+    style={{ cursor: busy ? 'default' : 'pointer', color: busy ? ink(4) : color || ink(2), display: 'inline-flex', alignItems: 'center', padding: 1, background: 'transparent', border: 'none', fontFamily: 'inherit', lineHeight: 0 }}
+  >
     <Icon size={12.5} strokeWidth={1.9} />
-  </span>
+  </button>
 )
 
 const inputBase: React.CSSProperties = {
@@ -185,6 +223,35 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [genMsg, setGenMsg] = useState('')
   const [editId, setEditId] = useState<number | null>(null)
   const [draft, setDraft] = useState<StickyNote | null>(null)
+  // 标签输入用原始文本：逐键归一化会让空格无法输入（"会议 纪要" 会并成一个标签）
+  const [tagText, setTagText] = useState('')
+  const [escArmed, setEscArmed] = useState(false)
+  // 彻底删除两段式确认：第一次点击进入待确认，2.5s 内再点才真的删（不可恢复）
+  const [purgeArmId, setPurgeArmId] = useState<number | null>(null)
+  useEffect(() => {
+    if (purgeArmId == null) return
+    const timer = setTimeout(() => setPurgeArmId(null), 2500)
+    return () => clearTimeout(timer)
+  }, [purgeArmId])
+  // 卸载（切分区）时把未保存草稿写回；取消/放弃时置 true 跳过
+  const discardRef = useRef(false)
+  const draftRef = useRef(draft); draftRef.current = draft
+  const editIdRef = useRef(editId); editIdRef.current = editId
+  const tagTextRef = useRef(tagText); tagTextRef.current = tagText
+  const pRef = useRef(p); pRef.current = p
+  useEffect(() => {
+    return () => {
+      const current = draftRef.current
+      if (!current || discardRef.current || editIdRef.current !== current.id) return
+      const tags = [...new Set(tagTextRef.current.split(/[\s,，、]+/).filter(Boolean))].slice(0, 4)
+      pRef.current.onPatch(current.id, { title: current.title.trim() || '未命名便签', emoji: current.emoji, md: current.md, tags, color: current.color })
+    }
+  }, [])
+  useEffect(() => {
+    if (!escArmed) return
+    const timer = setTimeout(() => setEscArmed(false), 2200)
+    return () => clearTimeout(timer)
+  }, [escArmed])
   const [preview, setPreview] = useState(false)
   const [tplOpen, setTplOpen] = useState(false)
   const [graphOpen, setGraphOpen] = useState(false)
@@ -198,6 +265,9 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [showTrash, setShowTrash] = useState(false)
+  // 分页渲染：几百条便签一次性挂载时每次筛选/输入都重渲染整页，先显示 120 条，按需展开
+  const [visibleCount, setVisibleCount] = useState(120)
+  const keepExpandedRef = useRef(false)
   // AI 增强：单便签 AI 菜单 / 忙碌标记；周回顾 / 问便签 / 合并
   const [aiMenuId, setAiMenuId] = useState<number | null>(null)
   const [noteAiBusy, setNoteAiBusy] = useState('')
@@ -205,6 +275,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [askOpen, setAskOpen] = useState(false)
   const [askQ, setAskQ] = useState('')
   const [askA, setAskA] = useState('')
+  const [askBusy, setAskBusy] = useState(false)
   const [mergeBusy, setMergeBusy] = useState(false)
   // 功能补全：阅读浮层 / 近7天 / 无标签筛选
   const [readNote, setReadNote] = useState<StickyNote | null>(null)
@@ -221,6 +292,8 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [showOpen, setShowOpen] = useState(false)
   const [showIdx, setShowIdx] = useState(0)
   const [showAuto, setShowAuto] = useState(true)
+  // 手动翻页后重置自动播放计时（否则刚点完下一张，1 秒后又被自动翻走）
+  const [showTick, setShowTick] = useState(0)
   const [statsOpen, setStatsOpen] = useState(false)
   const [laterOnly, setLaterOnly] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -239,51 +312,71 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     if (!showOpen || !showAuto) return
     const t = setInterval(() => setShowIdx((i) => i + 1), 8000)
     return () => clearInterval(t)
-  }, [showOpen, showAuto])
+  }, [showOpen, showAuto, showTick])
 
   // ===== 灵感追加：直接追加 / AI 增强追加 =====
   const stamp = (): string => { const d = new Date(); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
   const appendRaw = (n: StickyNote): void => {
+    if (n.locked) { flash('便签已锁定，先解锁再追加'); return }
     const t = appendText.trim(); if (!t) return
-    p.onUpdate({ ...n, md: `${n.md.trimEnd()}\n\n---\n💡 **${stamp()} 追加**：${t}`, updatedAt: Date.now() })
+    p.onPatch(n.id, (cur) => ({ md: `${cur.md.trimEnd()}\n\n---\n💡 **${stamp()} 追加**：${t}` }))
     setAppendText(''); setAppendId(null); flash('✓ 已追加')
   }
   const appendAi = async (n: StickyNote): Promise<void> => {
+    if (n.locked) { flash('便签已锁定，先解锁再使用 AI 改写'); return }
     const t = appendText.trim(); if (!t || appendBusy) return
     setAppendBusy(true)
-    const r = await p.onAI(
-      '用户在给一条已有便签追加新灵感碎片。把碎片扩写成 2-4 句成型的想法（承接便签主题、补充具体化），只输出扩写结果。',
-      `便签《${n.title}》：\n${n.md.slice(0, 1500)}\n\n新碎片：${t}`
-    )
-    setAppendBusy(false)
-    if (r.ok && r.text) {
-      const text = r.text.trim()
-      p.onPatch(n.id, (cur) => ({ md: `${cur.md.trimEnd()}\n\n---\n💡 **${stamp()} 追加**（✨增强）：\n\n${text}` }))
-      setAppendText(''); setAppendId(null); flash('✓ AI 已增强并追加')
-    } else flash(r.error || '增强失败')
+    try {
+      const r = await p.onAI(
+        '用户在给一条已有便签追加新灵感碎片。把碎片扩写成 2-4 句成型的想法（承接便签主题、补充具体化），只输出扩写结果。',
+        `便签《${n.title}》：\n${aiText(n.md).slice(0, 1500)}\n\n新碎片：${t}`
+      )
+      if (r.ok && r.text) {
+        const text = r.text.trim()
+        p.onPatch(n.id, (cur) => ({ md: `${cur.md.trimEnd()}\n\n---\n💡 **${stamp()} 追加**（✨增强）：\n\n${text}` }))
+        setAppendText(''); setAppendId(null); flash('✓ AI 已增强并追加')
+      } else flash(r.error || '增强失败')
+    } catch (err) {
+      flash(`增强失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setAppendBusy(false) }
   }
   // 速记收集箱：回车即存碎片便签
   const quickCapture = (): void => {
     const t = inbox.trim(); if (!t) return
     const now = Date.now()
-    p.onAddNote({ id: now, emoji: '💡', title: t.slice(0, 14), md: t, color: 'amber', tags: ['碎片'], createdAt: now, updatedAt: now })
+    const n: StickyNote = { id: now, emoji: '💡', title: Array.from(t).slice(0, 14).join(''), md: t, color: 'amber', tags: ['碎片'], createdAt: now, updatedAt: now }
+    p.onAddNote(n)
     setInbox(''); flash('✓ 已入收集箱')
+    revealNote(n)
   }
   // 今日日记：已有则打开编辑，没有则从模板创建
   const openDiary = (): void => {
     const d = new Date()
     const title = `日记 ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     const exist = p.notes.find((n) => !n.trashed && n.title === title)
-    if (exist) { startEdit(exist); return }
+    if (exist) { revealNote(exist); startEdit(exist); return }
     const now = Date.now()
     const n: StickyNote = { id: now, emoji: '📔', title, md: '## 今天\n\n## 想法\n\n## 感恩\n- \n', color: 'emerald', tags: ['日记'], createdAt: now, updatedAt: now }
-    p.onAddNote(n); setEditId(n.id); setDraft({ ...n }); setPreview(false)
+    flushDraft()
+    discardRef.current = false
+    setEscArmed(false)
+    p.onAddNote(n); setEditId(n.id); setDraft({ ...n }); setTagText(n.tags.join(' ')); setPreview(false)
+    revealNote(n)
   }
-  // 卡上任务直接勾选：改写 md 里第 line 行的 [ ]/[x]
+  // 卡上任务直接勾选：改写 md 里第 line 行的 [ ]/[x]（支持大写 X，基于最新正文避免覆盖并发修改）
   const toggleTask = (n: StickyNote, line: number): void => {
-    const lines = n.md.split('\n')
-    lines[line] = lines[line].includes('- [ ]') ? lines[line].replace('- [ ]', '- [x]') : lines[line].replace('- [x]', '- [ ]')
-    p.onUpdate({ ...n, md: lines.join('\n'), updatedAt: Date.now() })
+    if (n.locked) { flash('便签已锁定，先解锁再勾选任务'); return }
+    const targetLine = n.md.split('\n')[line] || ''
+    p.onPatch(n.id, (cur) => {
+      const lines = cur.md.split('\n')
+      // AI 可能在渲染后插入了摘要/译文导致行号偏移：优先按原行内容定位，避免勾错任务
+      const idx = lines[line] === targetLine ? line : targetLine ? lines.indexOf(targetLine) : -1
+      if (idx < 0 || idx >= lines.length) return {}
+      lines[idx] = /- \[ \]/.test(lines[idx])
+        ? lines[idx].replace('- [ ]', '- [x]')
+        : lines[idx].replace(/- \[[xX]\]/, '- [ ]')
+      return { md: lines.join('\n') }
+    })
   }
   // 合集成文：当前标签下全部便签装订成一篇文档进工作台
   const bindCollection = (): void => {
@@ -291,13 +384,18 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     if (!list.length) return
     const md = list.map((n) => `# ${n.emoji} ${n.title}\n\n${n.md}`).join('\n\n---\n\n')
     const now = Date.now()
-    p.onOpenStudio({ id: now, emoji: '📚', title: `合集 · ${tagFilter}`, md, color: 'violet', tags: [tagFilter], createdAt: now, updatedAt: now })
+    // id=null：这是新文档，工作台保存时走新增分支（曾用 Date.now() 伪造 id，结果永远落不进便签库）
+    p.onOpenStudio({ id: null as unknown as number, emoji: '📚', title: `合集 · ${tagFilter}`, md, color: 'violet', tags: [tagFilter], createdAt: now, updatedAt: now })
   }
   // 金句海报：AI 提金句 → canvas 渲染
   const makePoster = async (n: StickyNote): Promise<void> => {
-    const r = await p.onAI('从下面的内容里选出最有力量的一句金句（≤40 字），只输出这一句，不带引号。', n.md.slice(0, 3000))
-    if (r.ok && r.text) setPoster({ note: n, quote: r.text.trim().split('\n')[0].slice(0, 60) })
-    else flash(r.error || '提取金句失败')
+    try {
+      const r = await p.onAI('从下面的内容里选出最有力量的一句金句（≤40 字），只输出这一句，不带引号。', aiText(n.md).slice(0, 3000))
+      if (r.ok && r.text) setPoster({ note: n, quote: r.text.trim().split('\n')[0].slice(0, 60) })
+      else flash(r.error || '提取金句失败')
+    } catch (err) {
+      flash(`提取金句失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
   const renderPoster = (): string => {
     if (!poster) return ''
@@ -337,17 +435,24 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         const r = await p.onAI('你是灵感教练。基于用户最近记录的主题，出一个能激发深入思考的引导问题（一句话），再给一句为什么值得想。格式：**问题**\n为什么值得想。', `近期主题：${topics || '（还没有便签）'}`)
         if (r.ok && r.text) setToolOut(r.text.trim())
       } else if (key === 'batchtag') {
-        const untagged = live.filter((n) => n.tags.length === 0).slice(0, 10)
+        const untagged = live.filter((n) => n.tags.length === 0 && !n.locked).slice(0, 10)
         if (!untagged.length) { flash('没有无标签的便签'); return }
-        const body = untagged.map((n) => `${n.id}｜${n.title}｜${n.md.slice(0, 150)}`).join('\n')
+        const body = untagged.map((n) => `${n.id}｜${n.title}｜${aiText(n.md).slice(0, 150)}`).join('\n')
         const r = await p.onAI('为每条便签生成 1-3 个中文标签（≤4字）。只输出 JSON 数组：[{"id":数字,"tags":["a","b"]}]', body)
         if (r.ok && r.text) {
           try {
-            const arr = JSON.parse(r.text.replace(/^```(json)?\s*|\s*```$/g, '')) as { id: number; tags: string[] }[]
+            const arr = JSON.parse(r.text.replace(/^```(json)?\s*|\s*```$/g, '')) as { id: number; tags: unknown }[]
             let cnt = 0
-            arr.forEach((x) => { if (untagged.some((u) => u.id === x.id) && Array.isArray(x.tags)) { p.onPatch(x.id, { tags: x.tags.slice(0, 3) }); cnt++ } })
+            arr.forEach((x) => {
+              if (!untagged.some((u) => u.id === x.id) || !Array.isArray(x.tags)) return
+              // 只接受字符串标签：对象/数字曾直接写进 notes.tags，渲染时 React 白屏
+              const clean = (x.tags as unknown[]).filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean).slice(0, 3)
+              if (!clean.length) return
+              p.onPatch(x.id, (cur) => ({ tags: [...new Set([...cur.tags, ...clean])].slice(0, 4) }))
+              cnt++
+            })
             flash(`✓ 已为 ${cnt} 条便签打标签`)
-          } catch { setToolOut(r.text.trim()) }
+          } catch { flash('AI 返回格式无法解析，未写入任何便签'); setToolOut(r.text.trim()) }
         }
       } else if (key === 'collide') {
         if (live.length < 2) { flash('便签太少，攒一攒再碰'); return }
@@ -359,46 +464,59 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           const now = Date.now()
           p.onAddNote({ id: now, emoji: '🔮', title: `碰撞：${a.title.slice(0, 6)} × ${b.title.slice(0, 6)}`, md: r.text.trim() + `\n\n> 源自 [[${a.title}]] × [[${b.title}]]`, color: 'violet', tags: ['碰撞'], createdAt: now, updatedAt: now })
           flash('✓ 新点子已存为便签')
+          showNewest()
         }
       } else if (key === 'insight') {
-        const body = live.slice(0, 40).map((n) => `${n.title}｜${n.tags.join(',')}｜${n.md.length}字`).join('\n')
+        const body = live.slice(0, 40).map((n) => `${n.title}｜${n.tags.join(',')}｜${noteTextLength(n.md)}字`).join('\n')
         const r = await p.onAI('你是知识管理顾问。基于便签清单（标题|标签|字数）输出「创作洞察」：## 你在想什么（主题分布）## 思考习惯（长短/频率特征）## 盲区与建议（2-3 条）。Markdown，具体不空泛。', body || '（空）')
         if (r.ok && r.text) setToolOut(r.text.trim())
       } else if (key === 'weekplan') {
         const recent = live.filter((n) => n.createdAt > Date.now() - 7 * 86400_000).slice(0, 15)
         if (!recent.length) { flash('近 7 天没有便签'); return }
-        const r = await p.onAI('从便签里提取本周可执行的行动项（≤6 条），每行一条，不要序号符号，只输出行动项。', recent.map((n) => `《${n.title}》${n.md.slice(0, 300)}`).join('\n\n'))
+        const r = await p.onAI('从便签里提取本周可执行的行动项（≤6 条），每行一条，不要序号符号，只输出行动项。', recent.map((n) => `《${n.title}》${aiText(n.md).slice(0, 300)}`).join('\n\n'))
         if (r.ok && r.text) {
-          const items = r.text.trim().split('\n').map((l) => l.replace(/^[-*•\d.\s[\]x]+/, '').trim()).filter(Boolean).slice(0, 6)
+          const items = r.text.trim().split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim()).filter(Boolean).slice(0, 6)
           items.forEach((t) => p.onQuickTodo(t))
           flash(`✓ ${items.length} 条已进待办`)
         }
       } else if (key === 'health') {
-        const body = live.slice(0, 40).map((n) => `${n.id}｜${n.title}｜${n.md.length}字｜${Math.round((Date.now() - n.updatedAt) / 86400_000)}天未更新`).join('\n')
+        const body = live.slice(0, 40).map((n) => `${n.id}｜${n.title}｜${noteTextLength(n.md)}字｜${Math.round((Date.now() - n.updatedAt) / 86400_000)}天未更新`).join('\n')
         const r = await p.onAI('你是便签库管家。基于清单（id|标题|字数|多久没更新）给出体检报告：## 建议清理（太短/疑似重复/太久）## 建议深化（有潜力但太薄）## 一句总评。提到便签用《标题》。Markdown。', body || '（空）')
         if (r.ok && r.text) setToolOut(r.text.trim())
       } else if (key === 'linkall') {
-        const pool = live.slice(0, 25)
+        const pool = live.filter((n) => !n.locked).slice(0, 25)
         const r = await p.onAI('从标题清单里找出 2-4 对主题相关的便签。只输出 JSON：[{"a":"标题1","b":"标题2"}]，标题必须一字不差照抄。没有就输出 []', pool.map((n) => n.title).join('\n'))
         if (r.ok && r.text) {
           try {
-            const pairs = JSON.parse(r.text.replace(/^```(json)?\s*|\s*```$/g, '')) as { a: string; b: string }[]
+            const pairs = JSON.parse(r.text.replace(/^```(json)?\s*|\s*```$/g, '')) as { a: unknown; b: unknown }[]
             let cnt = 0
-            pairs.slice(0, 4).forEach(({ a, b }) => {
-              const na = pool.find((n) => n.title.trim() === a?.trim()); const nb = pool.find((n) => n.title.trim() === b?.trim())
-              if (na && nb && !na.md.includes(`[[${nb.title}]]`)) { p.onPatch(na.id, (cur) => ({ md: `${cur.md.trimEnd()}\n\n> 🔗 相关：[[${nb.title}]]` })); cnt++ }
+            const seen = new Set<string>()
+            pairs.slice(0, 6).forEach(({ a, b }) => {
+              const at = typeof a === 'string' ? a.trim() : ''
+              const bt = typeof b === 'string' ? b.trim() : ''
+              if (!at || !bt || at === bt) return
+              const pairKey = `${at}|${bt}`
+              if (seen.has(pairKey)) return
+              seen.add(pairKey)
+              const na = pool.find((n) => n.title.trim() === at); const nb = pool.find((n) => n.title.trim() === bt)
+              if (na && nb && !na.md.includes(`[[${nb.title}]]`)) {
+                p.onPatch(na.id, (cur) => (cur.md.includes(`[[${nb.title}]]`) ? {} : { md: `${cur.md.trimEnd()}\n\n> 🔗 相关：[[${nb.title}]]` }))
+                cnt++
+              }
             })
             flash(cnt ? `✓ 已补 ${cnt} 条双链（看关系图）` : '没找到值得建链的关联')
-          } catch { setToolOut(r.text.trim()) }
+          } catch { flash('AI 返回格式无法解析，未写入任何便签'); setToolOut(r.text.trim()) }
         }
       } else if (key === 'topic') {
         const q = topicQ.trim(); if (!q) { flash('先输入要追踪的主题'); return }
         const hits = live.filter((n) => (n.title + n.md + n.tags.join('')).toLowerCase().includes(q.toLowerCase())).slice(0, 12)
         if (!hits.length) { flash('没有该主题的便签'); return }
-        const body = hits.map((n) => `[${new Date(n.createdAt).toLocaleDateString('zh-CN')}]《${n.title}》${n.md.slice(0, 300)}`).join('\n\n')
+        const body = hits.map((n) => `[${new Date(n.createdAt).toLocaleDateString('zh-CN')}]《${n.title}》${aiText(n.md).slice(0, 300)}`).join('\n\n')
         const r = await p.onAI('梳理用户对某主题的想法演进：按时间线总结观点如何变化/深化，最后给「下一步值得想的问题」。Markdown，含日期。', `主题：${q}\n\n${body}`)
         if (r.ok && r.text) setToolOut(r.text.trim())
       }
+    } catch (err) {
+      flash(`工具箱执行失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { setToolBusy('') }
   }
 
@@ -409,80 +527,193 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       const result = runNotePowerAction(id, p.notes)
       if (result.kind === 'updates' && result.updates) {
         result.updates.forEach(p.onUpdate)
-        flash(`✓ ${result.title} · ${result.updates.length} 条`)
+        flash(result.updates.length ? `✓ ${result.title} · ${result.updates.length} 条` : `✓ ${result.title} · 没有需要改动的便签`)
       } else if (result.kind === 'document' && result.content) {
         const now2 = Date.now()
         p.onAddNote({ id: now2, emoji: '📚', title: result.title, md: result.content, color: 'sky', tags: ['索引'], createdAt: now2, updatedAt: now2 })
         flash(`✓ 已生成《${result.title}》`)
+        showNewest()
       } else if (result.kind === 'export' && result.content && result.ext) {
         const saved = await island.saveText(result.content, result.title, result.ext)
-        flash(saved.ok ? `✓ 已导出 ${result.ext.toUpperCase()}` : '已取消导出')
+        if (saved.ok) flash(`✓ 已导出 ${result.ext.toUpperCase()}`)
+        else flash(saved.error ? `导出失败：${saved.error}` : '已取消导出')
       } else if (result.content) {
         setPowerOut({ title: result.title, content: result.content })
       }
+    } catch (err) {
+      flash(`整理失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { setPowerBusy('') }
   }
 
-  // 阅读浮层打开时捕获 Esc（capture 阶段拦下，避免触发岛的全局 Esc 收起）
+  // 全屏浮层：上报给 App 保持窗口可点击；Esc 统一关闭（capture 阶段拦住，避免触发岛收起）
+  const overlayOpen = !!(readNote || flashOpen || showOpen || poster)
+  const overlayChangeRef = useRef(p.onOverlayChange); overlayChangeRef.current = p.onOverlayChange
   useEffect(() => {
-    if (!readNote) return
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); setReadNote(null) } }
+    overlayChangeRef.current?.(overlayOpen)
+    return () => { overlayChangeRef.current?.(false) }
+  }, [overlayOpen])
+  useEffect(() => {
+    if (!overlayOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      if (readNote) setReadNote(null)
+      else if (flashOpen) setFlashOpen(false)
+      else if (showOpen) setShowOpen(false)
+      else if (poster) setPoster(null)
+    }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [readNote])
+  }, [overlayOpen, readNote, flashOpen, showOpen, poster])
 
-  const flash = (m: string): void => { setClipMsg(m); setTimeout(() => setClipMsg(''), 2600) }
+  const clipMsgSeq = useRef(0)
+  const flash = (m: string): void => {
+    const seq = ++clipMsgSeq.current
+    setClipMsg(m)
+    setTimeout(() => { if (seq === clipMsgSeq.current) setClipMsg('') }, 2600)
+  }
 
   // ===== 单便签 AI 增强：按动作组 prompt → 结果落回便签 =====
+  // 用固定标记替换旧段/旧行，避免重复点击叠出多个摘要、译文、深挖、相关、金句
+  const upsertLine = (md: string, marker: string, line: string): string => {
+    const lines = md.split('\n')
+    const idx = lines.findIndex((l) => l.startsWith(marker))
+    if (idx === -1) return `${line}\n\n${md}`
+    lines[idx] = line
+    return lines.join('\n')
+  }
+  const upsertSection = (md: string, marker: string, content: string): string => {
+    const lines = md.split('\n')
+    const idx = lines.findIndex((l) => l.startsWith(marker))
+    if (idx === -1) return `${md.trimEnd()}\n\n${content}`
+    let end = idx + 1
+    while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end++
+    return [...lines.slice(0, idx), ...content.split('\n'), ...lines.slice(end)].join('\n')
+  }
+
   const runNoteAi = async (n: StickyNote, key: string): Promise<void> => {
     if (noteAiBusy) return
+    if (n.locked) { flash('便签已锁定，先解锁再使用 AI 改写'); return }
     setNoteAiBusy(`${n.id}:${key}`)
     setAiMenuId(null)
     const done = (): void => setNoteAiBusy('')
-    const strip = (t: string): string => t.trim().replace(/^```(?:markdown|md|json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
+    // 剥掉“以下是…”前缀行与首尾围栏：模型爱加说明，别污染正文
+    const strip = (t: string): string => {
+      let out = t.trim()
+      out = out.replace(/^(?:好的|以下是|这是|整理后)[^\n]{0,40}[：:]\s*\n+/i, '')
+      out = out.replace(/^```(?:markdown|md|json|text)?\s*\n?/i, '').replace(/\n?```\s*$/i, '')
+      return out.trim()
+    }
+    // 改写类动作的防丢保护：输出明显短于输入时拒绝回写（曾把 6000 字润成 600 字）
+    const tooShort = (input: string, output: string): boolean => input.length > 600 && output.length < input.length * 0.55
     try {
       if (key === 'summary') {
-        const r = await p.onAI('为下面的便签写 2-3 句中文摘要，只输出摘要文字。', n.md.slice(0, 4000))
-        if (r.ok && r.text) { const text = strip(r.text); p.onPatch(n.id, (cur) => ({ md: `> 📄 **摘要**：${text.replace(/\n+/g, ' ')}\n\n${cur.md}` })); flash('✓ 已插入摘要') } else flash(r.error || '生成失败')
-      } else if (key === 'tags') {
-        const r = await p.onAI('为下面的便签生成 2-4 个中文标签（每个 ≤4 字），逗号分隔，只输出标签。', `${n.title}\n${n.md.slice(0, 2000)}`)
-        if (r.ok && r.text) { const fresh = strip(r.text); const mergeTags = (cur: StickyNote): string[] => [...new Set([...cur.tags, ...fresh.split(/[,，、\s]+/).filter(Boolean)])].slice(0, 4); const tags = mergeTags(n); p.onPatch(n.id, (cur) => ({ tags: mergeTags(cur) })); flash('✓ 标签：' + tags.join(' / ')) } else flash(r.error || '生成失败')
-      } else if (key === 'polish') {
-        const r = await p.onAI('把下面的便签正文改写得更通顺、清晰、有条理，保持原意与 Markdown 结构，只输出结果。', n.md.slice(0, 6000))
-        if (r.ok && r.text) { p.onPatch(n.id, { md: strip(r.text) }); flash('✓ 已润色') } else flash(r.error || '润色失败')
-      } else if (key === 'continue') {
-        const r = await p.onAI('顺着下面的便签内容自然地继续写一小段（3-6 句），风格一致，只输出续写部分。', n.md.slice(-3000))
-        if (r.ok && r.text) { const text = strip(r.text); p.onPatch(n.id, (cur) => ({ md: cur.md.trimEnd() + '\n\n' + text })); flash('✓ 已续写') } else flash(r.error || '续写失败')
-      } else if (key === 'translate') {
-        const r = await p.onAI('翻译下面的内容：中文→英文，英文→中文，保留 Markdown 结构，只输出译文。', n.md.slice(0, 4000))
-        if (r.ok && r.text) { const text = strip(r.text); p.onPatch(n.id, (cur) => ({ md: cur.md.trimEnd() + '\n\n## 🌐 译文\n\n' + text })); flash('✓ 已追加译文') } else flash(r.error || '翻译失败')
-      } else if (key === 'todos') {
-        const r = await p.onAI('从下面的便签里提取可执行的行动项（没有就输出"无"）。每行一条，不要序号/符号，只输出行动项。', n.md.slice(0, 4000))
+        const r = await p.onAI('为下面的便签写 2-3 句中文摘要，只输出摘要文字。', aiText(n.md).slice(0, 8000))
         if (r.ok && r.text) {
-          const items = strip(r.text).split('\n').map((l) => l.replace(/^[-*•\d.\s[\]x]+/, '').trim()).filter((l) => l && l !== '无').slice(0, 8)
-          if (!items.length) { flash('没有提取到行动项') } else { items.forEach((t) => p.onQuickTodo(t)); flash(`✓ ${items.length} 条已加入待办`) }
+          const line = `> 📄 **摘要**：${strip(r.text).replace(/\n+/g, ' ').slice(0, 300)}`
+          p.onPatch(n.id, (cur) => ({ md: upsertLine(cur.md, '> 📄 **摘要**', line) }))
+          flash('✓ 已插入摘要')
+        } else flash(r.error || '生成失败')
+      } else if (key === 'tags') {
+        const r = await p.onAI('为下面的便签生成 2-4 个中文标签（每个 ≤4 字），逗号分隔，只输出标签。', `${n.title}\n${aiText(n.md).slice(0, 4000)}`)
+        if (r.ok && r.text) {
+          const fresh = strip(r.text).split(/[,，、\s]+/).filter(Boolean)
+          if (n.tags.length >= 4) flash('已有 4 个标签，未添加（先删一个再试）')
+          else {
+            const merged = [...new Set([...n.tags, ...fresh])].slice(0, 4)
+            p.onPatch(n.id, (cur) => ({ tags: [...new Set([...cur.tags, ...fresh])].slice(0, 4) }))
+            flash('✓ 标签：' + merged.join(' / '))
+          }
+        } else flash(r.error || '生成失败')
+      } else if (key === 'polish') {
+        if (aiText(n.md).length > 12000) { flash('原文超过 12000 字，整篇润色可能截断；请分段处理或改用 Markdown 工作台'); return }
+        const r = await p.onAI('把下面的便签正文改写得更通顺、清晰、有条理，保持原意与 Markdown 结构；必须完整输出全部内容，不得摘要或省略段落。只输出结果。', aiText(n.md).slice(0, 12000))
+        if (r.ok && r.text) {
+          const out = strip(r.text)
+          if (!out) flash('AI 没有返回润色结果，已保留原文')
+          else if (tooShort(n.md, out)) flash('AI 输出明显短于原文，已保留原文（可重试或分段润色）')
+          else { p.onPatch(n.id, { md: out }); flash('✓ 已润色') }
+        } else flash(r.error || '润色失败')
+      } else if (key === 'continue') {
+        const r = await p.onAI('顺着下面的便签内容自然地继续写一小段（3-6 句），风格一致，只输出续写部分。', aiText(n.md).slice(-6000))
+        if (r.ok && r.text) {
+          const text = strip(r.text)
+          if (!text) flash('AI 没有返回续写内容，已保留原文')
+          else {
+            p.onPatch(n.id, (cur) => ({ md: `${cur.md.trimEnd()}\n\n${text}` }))
+            flash('✓ 已续写')
+          }
+        } else flash(r.error || '续写失败')
+      } else if (key === 'translate') {
+        const r = await p.onAI('翻译下面的内容：中文→英文，英文→中文，保留 Markdown 结构，完整输出全部译文。只输出译文。', aiText(n.md).slice(0, 12000))
+        if (r.ok && r.text) {
+          const text = strip(r.text)
+          if (!text) flash('AI 没有返回译文，已保留原文')
+          else {
+            p.onPatch(n.id, (cur) => ({ md: upsertSection(cur.md, '## 🌐 译文', `## 🌐 译文\n\n${text}`) }))
+            flash(aiText(n.md).length > 12000 ? '✓ 已追加译文（原文超 12000 字，仅翻译前 12000 字）' : '✓ 已追加译文')
+          }
+        } else flash(r.error || '翻译失败')
+      } else if (key === 'todos') {
+        const r = await p.onAI('从下面的便签里提取可执行的行动项（没有就只输出"无"）。每行一条，不要序号/符号，只输出行动项。', aiText(n.md).slice(0, 8000))
+        if (r.ok && r.text) {
+          // 只剥“列表符号 + 空格”，不能剥裸数字（"10 分钟冥想" 曾被改成 "分钟冥想"）
+          const items = [...new Set(strip(r.text).split('\n')
+            .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim())
+            .filter((l) => l && !/^(无|没有|暂无|none)/i.test(l)))]
+            .slice(0, 8)
+          if (!items.length) flash('没有提取到行动项')
+          else { items.forEach((t) => p.onQuickTodo(t)); flash(`✓ ${items.length} 条已加入待办`) }
         } else flash(r.error || '提取失败')
       } else if (key === 'title') {
-        const r = await p.onAI('为下面的便签起一个简洁有力的标题（≤16 字）和一个贴切的 emoji。输出格式：emoji|标题，只输出这一行。', n.md.slice(0, 2000))
-        if (r.ok && r.text) { const [em, ...rest] = strip(r.text).split('|'); const t = rest.join('|').trim(); p.onPatch(n.id, { emoji: (em || '').trim().slice(0, 4) || n.emoji, title: t || n.title }); flash('✓ 已更新标题') } else flash(r.error || '生成失败')
+        const r = await p.onAI('为下面的便签起一个简洁有力的标题（≤16 字）和一个贴切的 emoji。输出格式：emoji|标题，只输出这一行。', aiText(n.md).slice(0, 4000))
+        if (r.ok && r.text) {
+          const [head, ...rest] = strip(r.text).split('|')
+          const tail = rest.join('|').trim()
+          const isEmoji = (s: string): boolean => /^\p{Extended_Pictographic}/u.test(s.trim())
+          const emoji = isEmoji(head) ? Array.from(head.trim()).slice(0, 2).join('') : isEmoji(tail) ? Array.from(tail).slice(0, 2).join('') : n.emoji
+          const title = isEmoji(head) ? tail : isEmoji(tail) ? head.trim() : (tail || head.trim())
+          if (!title) flash('AI 未返回有效标题')
+          else { p.onPatch(n.id, { emoji, title: title.slice(0, 40) }); flash('✓ 已更新标题') }
+        } else flash(r.error || '生成失败')
       } else if (key === 'quotes') {
-        const r = await p.onAI('从下面的内容里提炼 1-3 句最有价值的金句（原句或轻度改写），每句一行，只输出金句。', n.md.slice(0, 4000))
-        if (r.ok && r.text) { const qs = strip(r.text).split('\n').filter(Boolean).map((l) => `> ❝ ${l.replace(/^[->\s❝"]+/, '')}`).join('\n'); p.onPatch(n.id, (cur) => ({ md: cur.md.trimEnd() + '\n\n' + qs })); flash('✓ 已提炼金句') } else flash(r.error || '提炼失败')
+        const r = await p.onAI('从下面的内容里提炼 1-3 句最有价值的金句（原句或轻度改写），每句一行，只输出金句。', aiText(n.md).slice(0, 8000))
+        if (r.ok && r.text) {
+          const qs = strip(r.text).split('\n').filter(Boolean).slice(0, 3).map((l) => `> ❝ ${l.replace(/^[->\s❝"]+/, '')}`).join('\n')
+          if (!qs) flash('AI 没有返回金句，已保留原文')
+          else {
+            p.onPatch(n.id, (cur) => ({ md: upsertSection(cur.md, '## ❝ 金句', `## ❝ 金句\n\n${qs}`) }))
+            flash('✓ 已提炼金句')
+          }
+        } else flash(r.error || '提炼失败')
       } else if (key === 'dig') {
-        const r = await p.onAI('针对下面的想法，提出 3 个能推动它往下走的追问（具体、尖锐、可回答），输出 Markdown 有序列表，只输出列表。', n.md.slice(0, 3000))
-        if (r.ok && r.text) { const text = strip(r.text); p.onPatch(n.id, (cur) => ({ md: cur.md.trimEnd() + '\n\n## 🌱 深挖\n' + text })); flash('✓ 已生成深挖三问') } else flash(r.error || '生成失败')
+        const r = await p.onAI('针对下面的想法，提出 3 个能推动它往下走的追问（具体、尖锐、可回答），输出 Markdown 有序列表，只输出列表。', aiText(n.md).slice(0, 6000))
+        if (r.ok && r.text) {
+          const text = strip(r.text)
+          if (!text) flash('AI 没有返回追问，已保留原文')
+          else {
+            p.onPatch(n.id, (cur) => ({ md: upsertSection(cur.md, '## 🌱 深挖', `## 🌱 深挖\n\n${text}`) }))
+            flash('✓ 已生成深挖三问')
+          }
+        } else flash(r.error || '生成失败')
       } else if (key === 'poster') {
         await makePoster(n)
       } else if (key === 'similar') {
-        const others = p.notes.filter((x) => !x.trashed && x.id !== n.id).slice(0, 40)
+        const others = p.notes.filter((x) => !x.trashed && x.id !== n.id).slice(0, 80)
         if (!others.length) { flash('没有其它便签可关联'); done(); return }
         const list = others.map((x) => `- ${x.title}`).join('\n')
-        const r = await p.onAI('从候选便签标题里挑出与目标便签最相关的 1-3 个，只输出标题本身，每行一个，一字不差地照抄候选里的标题。没有相关的就输出"无"。', `目标便签：${n.title}\n${n.md.slice(0, 1500)}\n\n候选：\n${list}`)
+        const r = await p.onAI('从候选便签标题里挑出与目标便签最相关的 1-3 个，只输出标题本身，每行一个，一字不差地照抄候选里的标题。没有相关的就输出"无"。', `目标便签：${n.title}\n${aiText(n.md).slice(0, 2000)}\n\n候选：\n${list}`)
         if (r.ok && r.text) {
           const titles = strip(r.text).split('\n').map((l) => l.replace(/^[-*\s]+/, '').trim()).filter((t) => t && t !== '无' && others.some((x) => x.title.trim() === t)).slice(0, 3)
-          if (!titles.length) { flash('没找到相关便签') } else { p.onPatch(n.id, (cur) => ({ md: cur.md.trimEnd() + '\n\n## 🔗 相关\n' + titles.map((t) => `- [[${t}]]`).join('\n') })); flash(`✓ 已关联 ${titles.length} 条（看关系图）`) }
+          if (!titles.length) flash('没找到相关便签')
+          else {
+            p.onPatch(n.id, (cur) => ({ md: upsertSection(cur.md, '## 🔗 相关', `## 🔗 相关\n${titles.map((t) => `- [[${t}]]`).join('\n')}`) }))
+            flash(`✓ 已关联 ${titles.length} 条（候选为最近 ${others.length} 条）`)
+          }
         } else flash(r.error || '查找失败')
       }
+    } catch (err) {
+      flash(`AI 处理失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { done() }
   }
 
@@ -492,47 +723,75 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     const recent = p.notes.filter((n) => !n.trashed && n.createdAt > Date.now() - 7 * 86400_000)
     if (recent.length < 2) { flash('近 7 天便签太少，攒一攒再来'); return }
     setWeekBusy(true)
-    const body = recent.slice(0, 25).map((n) => `【${n.title}】${n.md.slice(0, 400)}`).join('\n\n')
-    const r = await p.onAI('下面是用户近一周的灵感便签。写一篇「本周灵感回顾」：## 本周主线（2-3 句）、## 值得深挖的想法（要点）、## 下周行动建议（要点）。简体中文 Markdown，只输出正文。', body.slice(0, 12000))
-    setWeekBusy(false)
-    if (r.ok && r.text) {
-      const now = Date.now(); const d = new Date()
-      p.onAddNote({ id: now, emoji: '🗂', title: `本周灵感回顾 ${d.getMonth() + 1}/${d.getDate()}`, md: r.text.trim(), color: 'violet', tags: ['周回顾'], createdAt: now, updatedAt: now })
-      flash('✓ 周回顾已生成（置顶查看）')
-    } else flash(r.error || '生成失败')
+    const body = recent.slice(0, 25).map((n) => `【${n.title}】${aiText(n.md).slice(0, 400)}`).join('\n\n')
+    try {
+      const r = await p.onAI('下面是用户近一周的灵感便签。写一篇「本周灵感回顾」：## 本周主线（2-3 句）、## 值得深挖的想法（要点）、## 下周行动建议（要点）。简体中文 Markdown，只输出正文。', body.slice(0, 12000))
+      if (r.ok && r.text) {
+        const now = Date.now(); const d = new Date()
+        const title = `本周灵感回顾 ${d.getMonth() + 1}/${d.getDate()}`
+        const existing = p.notes.find((n) => !n.trashed && n.title === title)
+        if (existing) {
+          if (existing.locked) { flash('今天的周回顾已锁定，未覆盖（解锁后可重新生成）'); return }
+          p.onPatch(existing.id, { md: r.text.trim(), updatedAt: now })
+          flash('✓ 今天的周回顾已更新')
+        } else {
+          p.onAddNote({ id: now, emoji: '🗂', title, md: r.text.trim(), color: 'violet', tags: ['周回顾'], createdAt: now, updatedAt: now, pinned: true })
+          flash('✓ 周回顾已生成并置顶')
+        }
+      } else flash(r.error || '生成失败')
+    } catch (err) {
+      flash(`生成失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setWeekBusy(false) }
   }
   const askNotes = async (): Promise<void> => {
-    const q = askQ.trim(); if (!q) return
+    const q = askQ.trim(); if (!q || askBusy) return
+    setAskBusy(true)
     setAskA('思考中…')
-    const pool = p.notes.filter((n) => !n.trashed)
-    const kw = q.toLowerCase()
-    const ranked = [...pool].sort((a, b) => Number((b.title + b.md).toLowerCase().includes(kw)) - Number((a.title + a.md).toLowerCase().includes(kw))).slice(0, 12)
-    const body = ranked.map((n, i) => `【${i + 1} · ${n.title}】${n.md.slice(0, 500)}`).join('\n\n')
-    const r = await p.onAI('你是用户的便签问答助手。只依据下面的便签内容回答问题，引用时提及便签标题；没有相关内容就直说。简洁，Markdown。', `问题：${q}\n\n便签：\n${body.slice(0, 10000)}`)
-    setAskA(r.ok && r.text ? r.text.trim() : (r.error || '回答失败'))
+    try {
+      const pool = p.notes.filter((n) => !n.trashed)
+      const kw = q.toLowerCase()
+      const ranked = [...pool].sort((a, b) => Number((b.title + b.md).toLowerCase().includes(kw)) - Number((a.title + a.md).toLowerCase().includes(kw))).slice(0, 12)
+      const body = ranked.map((n, i) => `【${i + 1} · ${n.title}】${aiText(n.md).slice(0, 500)}`).join('\n\n')
+      const r = await p.onAI('你是用户的便签问答助手。只依据下面的便签内容回答问题，引用时提及便签标题；没有相关内容就直说。简洁，Markdown。', `问题：${q}\n\n便签：\n${body.slice(0, 10000)}`)
+      setAskA(r.ok && r.text ? r.text.trim() : (r.error || '回答失败'))
+    } catch (err) {
+      setAskA(`回答失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setAskBusy(false) }
   }
   const mergeSelected = async (): Promise<void> => {
     const list = p.notes.filter((n) => selected.has(n.id) && !n.trashed)
     if (list.length < 2 || mergeBusy) { flash('先多选 2 条以上再合并'); return }
+    const body = list.map((n) => `【${n.title}】\n${aiText(n.md)}`).join('\n\n---\n\n')
+    // 输入超预算时明确拒绝：曾把前 10000 字合完就把全部源便签移入回收站
+    if (body.length > 10000) { flash(`待合并内容共 ${body.length} 字，超过 10000 字上限；请减少选择或分批合并（未改动任何便签）`); return }
     setMergeBusy(true)
-    const body = list.map((n) => `【${n.title}】\n${n.md}`).join('\n\n---\n\n')
-    const r = await p.onAI('把下面几条主题相近的便签合并成一条：去重、归纳、保留全部有效信息，结构清晰的 Markdown。第一行输出合并后的标题（# 开头），之后是正文。', body.slice(0, 10000))
-    setMergeBusy(false)
-    if (r.ok && r.text) {
-      const out = r.text.trim()
-      const first = out.split('\n')[0].replace(/^#+\s*/, '').trim()
-      const now = Date.now()
-      p.onAddNote({ id: now, emoji: '🧬', title: first.slice(0, 30) || '合并便签', md: out.split('\n').slice(1).join('\n').trim(), color: list[0].color, tags: [...new Set(list.flatMap((n) => n.tags))].slice(0, 4), createdAt: now, updatedAt: now })
-      p.onBatchTrash(list.map((n) => n.id))
-      setSelectMode(false); setSelected(new Set())
-      flash(`✓ ${list.length} 条已合并为「${first.slice(0, 14)}…」，原便签进回收站`)
-    } else flash(r.error || '合并失败')
+    try {
+      const r = await p.onAI('把下面几条主题相近的便签合并成一条：去重、归纳、保留全部有效信息，结构清晰的 Markdown。第一行输出合并后的标题（# 开头），之后是正文。', body)
+      if (r.ok && r.text) {
+        const out = r.text.trim()
+        const hasHeading = /^#\s+/.test(out)
+        const first = hasHeading ? out.split('\n')[0].replace(/^#+\s*/, '').trim() : ''
+        const md = hasHeading ? out.split('\n').slice(1).join('\n').trim() : out
+        if (noteTextLength(md) < list.reduce((sum, n) => sum + noteTextLength(n.md), 0) * 0.35) {
+          flash('AI 合并结果明显短于原文，已保留原便签（未做任何修改）')
+          return
+        }
+        const now = Date.now()
+        p.onAddNote({ id: now, emoji: '🧬', title: (first || '合并便签').slice(0, 30), md, color: list[0].color, tags: [...new Set(list.flatMap((n) => n.tags))].slice(0, 4), createdAt: now, updatedAt: now })
+        // 源便签不再自动进回收站：合并稿是否可用要由用户确认后再删
+        setSelectMode(false); setSelected(new Set())
+        flash(`✓ ${list.length} 条已合并为「${(first || '合并便签').slice(0, 14)}」，原便签已保留`)
+      } else flash(r.error || '合并失败')
+    } catch (err) {
+      flash(`合并失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setMergeBusy(false) }
   }
 
   // ===== 功能补全：副本 / 复制 MD / 单条导出 / 锁定 =====
   const duplicate = (n: StickyNote): void => {
     const now = Date.now()
-    p.onAddNote({ ...n, id: now, title: n.title + ' 副本', pinned: false, createdAt: now, updatedAt: now })
+    // 副本必须可编辑：直接 {...n} 会把 locked/trashed/置顶一起复制，复制出来的是"锁死+置顶"的怪便签
+    p.onAddNote({ ...n, id: now, title: n.title + ' 副本', pinned: false, locked: false, trashed: false, trashedAt: undefined, createdAt: now, updatedAt: now })
     flash('✓ 已创建副本')
   }
   const copyMd = (n: StickyNote): void => {
@@ -540,10 +799,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     flash('✓ 已复制 Markdown')
   }
   const exportOne = async (n: StickyNote): Promise<void> => {
-    const r = await island.saveMdFile(`# ${n.emoji} ${n.title}\n\n${n.md}\n\n${n.tags.map((t) => '#' + t).join(' ')}`, n.title || '便签')
-    if (r.ok) flash('✓ 已导出 ' + (r.name || ''))
+    try {
+      const r = await island.saveMdFile(`# ${n.emoji} ${n.title}\n\n${n.md}\n\n${n.tags.map((t) => '#' + t).join(' ')}`, n.title || '便签')
+      if (r.ok) flash('✓ 已导出 ' + (r.name || ''))
+      else flash(r.error ? `导出失败：${r.error}` : '已取消导出')
+    } catch (err) {
+      flash(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
-  const toggleLock = (n: StickyNote): void => { p.onUpdate({ ...n, locked: !n.locked }); flash(n.locked ? '已解锁' : '已锁定（防误编辑/误删）') }
+  const toggleLock = (n: StickyNote): void => { p.onPatch(n.id, (cur) => ({ locked: !cur.locked })); flash(n.locked ? '已解锁' : '已锁定（防误编辑/误删）') }
 
   const toggleSel = (id: number): void => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
   // 导出选中/全部为单个 .md 文件
@@ -551,8 +815,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     const list = (ids && ids.length ? p.notes.filter((n) => ids.includes(n.id)) : p.notes.filter((n) => !n.trashed))
     if (!list.length) return
     const md = list.map((n) => `# ${n.emoji} ${n.title}\n\n${n.md}\n\n${n.tags.map((t) => '#' + t).join(' ')}`).join('\n\n---\n\n')
-    const r = await island.saveMdFile(md, `灵感便签导出_${list.length}条`)
-    if (r.ok) { setClipMsg(`✓ 已导出 ${list.length} 条`); setTimeout(() => setClipMsg(''), 2500); setSelectMode(false); setSelected(new Set()) }
+    try {
+      const r = await island.saveMdFile(md, `灵感便签导出_${list.length}条`)
+      if (r.ok) { flash(`✓ 已导出 ${list.length} 条`); setSelectMode(false); setSelected(new Set()) }
+      else if (r.error) flash(`导出失败：${r.error}`)
+    } catch (err) {
+      flash(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
   // 随机漫步：翻出一条旧便签
   const randomWalk = (): void => {
@@ -560,25 +829,61 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     if (!pool.length) return
     const n = pool[Math.floor(Math.random() * pool.length)]
     setQuery(''); setAiIds(null); setTagFilter(''); setColorFilter(''); setStarOnly(false); setShowTrash(false)
+    setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false)
+    // 画廊只显示有图片的便签：随机到的便签没图就切回瀑布流，否则滚动目标不存在
+    if (layout === 'gallery' && !firstImage(n.md)) setLayout('grid')
+    keepExpandedRef.current = true
+    setVisibleCount(99999) // 目标可能在第 120 条之后，先展开全部再滚动
+    setTimeout(() => { keepExpandedRef.current = false }, 900)
     setFocusId(n.id); setTimeout(() => setFocusId(null), 2600)
     setTimeout(() => document.getElementById('note-' + n.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80)
   }
 
   // ④ 双链跳转：按标题定位便签并高亮滚动
   const jumpToTitle = (title: string): void => {
-    const target = p.notes.find((n) => n.title.trim().toLowerCase() === title.trim().toLowerCase())
-    if (!target) { setClipMsg(`没有名为「${title}」的便签`); setTimeout(() => setClipMsg(''), 2500); return }
-    setQuery(''); setAiIds(null); setTagFilter(''); setGraphOpen(false)
+    const target = p.notes.find((n) => !n.trashed && n.title.trim().toLowerCase() === title.trim().toLowerCase())
+    if (!target) { flash(`没有名为「${title}」的便签`); return }
+    // 清掉全部筛选，否则目标可能在当前视图里被过滤掉，滚动"跳了个寂寞"
+    setQuery(''); setAiIds(null); setTagFilter(''); setColorFilter(''); setStarOnly(false); setShowTrash(false)
+    setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false)
+    if (layout === 'gallery' && !firstImage(target.md)) setLayout('grid')
+    setGraphOpen(false)
+    keepExpandedRef.current = true
+    setVisibleCount(99999) // 目标可能在第 120 条之后，先展开全部再滚动
+    setTimeout(() => { keepExpandedRef.current = false }, 900)
     setFocusId(target.id); setTimeout(() => setFocusId(null), 2200)
     setTimeout(() => document.getElementById('note-' + target.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 70)
+  }
+
+  // 清掉所有会藏住新便签的筛选，并回到"最新创建"排序
+  const showNewest = (): void => {
+    setQuery(''); setAiIds(null); setTagFilter(''); setColorFilter(''); setStarOnly(false)
+    setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false); setShowTrash(false)
+    setSortBy('created')
+    setVisibleCount(99999)
+    setTimeout(() => { keepExpandedRef.current = false }, 900)
+  }
+  // 模板/日记/收集箱等新建后立即定位：否则被当前筛选/排序藏住时看起来像点击没反应
+  const revealNote = (n: StickyNote): void => {
+    showNewest()
+    if (layout === 'gallery' && !firstImage(n.md)) setLayout('grid')
+    keepExpandedRef.current = true
+    setFocusId(n.id)
+    setTimeout(() => setFocusId(null), 2600)
+    setTimeout(() => document.getElementById('note-' + n.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120)
+    setTimeout(() => { keepExpandedRef.current = false }, 900)
   }
 
   // ⑤ 从模板新建并立即进入编辑
   const useTemplate = (tpl: (typeof TEMPLATES)[number]): void => {
     const now = Date.now()
     const n: StickyNote = { id: now, emoji: tpl.emoji, title: tpl.title, md: tpl.md, color: tpl.color, tags: [...tpl.tags], createdAt: now, updatedAt: now }
+    flushDraft()
+    discardRef.current = false
+    setEscArmed(false)
     p.onAddNote(n)
-    setEditId(n.id); setDraft({ ...n }); setPreview(false); setTplOpen(false)
+    setEditId(n.id); setDraft({ ...n }); setTagText(n.tags.join(' ')); setPreview(false); setTplOpen(false)
+    revealNote(n)
   }
 
   // ⑭ 复制富文本（粘进飞书/Word 保留排版）
@@ -590,9 +895,10 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         'text/plain': new Blob([`# ${n.title}\n\n${n.md}`], { type: 'text/plain' })
       })
       void navigator.clipboard.write([item]).catch(() => {})
-      setClipMsg('✓ 已复制富文本'); setTimeout(() => setClipMsg(''), 2000)
+      flash('✓ 已复制富文本')
     } catch {
       void navigator.clipboard?.writeText(`# ${n.title}\n\n${n.md}`).catch(() => {})
+      flash('✓ 已复制 Markdown')
     }
   }
 
@@ -600,14 +906,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const clipUrl = async (): Promise<void> => {
     try {
       const t = (await navigator.clipboard.readText()).trim()
-      if (!/^https?:\/\/\S+$/i.test(t)) { setClipMsg('剪贴板里没有网址'); setTimeout(() => setClipMsg(''), 2500); return }
-      setClipMsg('✨ 正在剪藏网页…')
+      if (!/^https?:\/\/\S+$/i.test(t)) { flash('剪贴板里没有网址'); return }
+      flash('✨ 正在剪藏网页…')
       const msg = await p.onAiCreate(t)
-      setClipMsg(msg); setTimeout(() => setClipMsg(''), 3000)
-    } catch { setClipMsg('无法读取剪贴板'); setTimeout(() => setClipMsg(''), 2500) }
+      flash(msg)
+      if (msg.startsWith('✓')) showNewest()
+    } catch { flash('无法读取剪贴板') }
   }
 
-  const graph = useMemo(() => buildGraph(p.notes), [p.notes])
+  const graph = useMemo(() => buildGraph(p.notes.filter((n) => !n.trashed)), [p.notes])
 
   // 富文本工具栏：对选区包裹/插入 Markdown（用户无需手写语法）
   const wrapSel = (before: string, after = '', placeholder = '文字'): void => {
@@ -649,13 +956,17 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const trashCount = useMemo(() => p.notes.filter((n) => n.trashed).length, [p.notes])
   const stats = useMemo(() => {
     const live = p.notes.filter((n) => !n.trashed)
-    return { total: live.length, star: live.filter((n) => n.starred).length, words: live.reduce((s, n) => s + n.md.length, 0) }
+    return { total: live.length, star: live.filter((n) => n.starred).length, words: live.reduce((s, n) => s + noteTextLength(n.md), 0) }
   }, [p.notes])
 
   // 过滤：回收站 / AI 结果 / 关键词 / 标签 / 颜色 / 收藏，再排序
   const filtered = useMemo(() => {
     let list = p.notes.filter((n) => (showTrash ? n.trashed : !n.trashed))
-    if (!showTrash) {
+    if (showTrash) {
+      // 回收站也要能搜索（此前 query 被整个跳过）
+      const q = query.trim().toLowerCase()
+      if (q) list = list.filter((n) => (n.title + n.md + n.tags.join(' ')).toLowerCase().includes(q))
+    } else {
       if (aiIds) list = aiIds.map((id) => list.find((n) => n.id === id)).filter(Boolean) as StickyNote[]
       else if (query.trim()) {
         const q = query.trim().toLowerCase()
@@ -678,41 +989,107 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     return list
   }, [p.notes, query, aiIds, tagFilter, colorFilter, starOnly, showTrash, sortBy, recentOnly, noTagOnly, laterOnly, layout])
 
+  // 筛选/视图变化时回到第一页；随机漫步/双链跳转要展开全部，不能被这里打回 120
+  useEffect(() => {
+    setVisibleCount(keepExpandedRef.current ? 99999 : 120)
+    keepExpandedRef.current = false
+  }, [query, aiIds, tagFilter, colorFilter, starOnly, showTrash, recentOnly, noTagOnly, laterOnly, layout, sortBy])
+
+  // 放映键盘：←/→ 翻页，空格暂停（Esc 由上面的统一关闭处理）
+  useEffect(() => {
+    if (!showOpen) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault(); e.stopPropagation()
+        const pool = filtered.length ? filtered : p.notes.filter((n) => !n.trashed)
+        if (!pool.length) return
+        setShowIdx((i) => (i + (e.key === 'ArrowRight' ? 1 : -1) + pool.length) % pool.length)
+        setShowTick((t) => t + 1)
+      } else if (e.key === ' ') {
+        e.preventDefault(); e.stopPropagation()
+        setShowAuto((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [showOpen, filtered, p.notes])
+
+  const aiSearchSeq = useRef(0)
   const aiSearch = (): void => {
-    if (!query.trim() || aiBusy) return
+    const q = query.trim()
+    if (!q || aiBusy) return
+    const seq = ++aiSearchSeq.current
     setAiBusy(true)
-    p.onAiSearch(query.trim()).then((ids) => {
-      setAiBusy(false)
-      setAiIds(ids) // null = AI 不可用 → 保持关键词过滤
-    })
+    p.onAiSearch(q)
+      .then((ids) => {
+        if (seq !== aiSearchSeq.current) return
+        setAiIds(ids) // null = AI 不可用 → 保持关键词过滤
+        if (ids === null) flash('AI 搜索不可用（未配置模型或请求失败），已回退关键词匹配')
+      })
+      .catch(() => {
+        if (seq !== aiSearchSeq.current) return
+        setAiIds(null)
+        flash('AI 搜索失败，已回退关键词匹配')
+      })
+      .finally(() => { if (seq === aiSearchSeq.current) setAiBusy(false) })
   }
 
-  const doGenerate = (): void => {
+  const doGenerate = async (): Promise<void> => {
     if (!genInput.trim() || genBusy) return
     setGenBusy(true)
     setGenMsg('✨ AI 正在阅读并整理…')
-    p.onAiCreate(genInput.trim()).then((msg) => {
-      setGenBusy(false)
+    try {
+      const msg = await p.onAiCreate(genInput.trim())
       setGenMsg(msg)
-      if (msg.startsWith('✓')) setGenInput('')
-    })
+      if (msg.startsWith('✓')) { setGenInput(''); showNewest() }
+    } catch (err) {
+      setGenMsg(`生成失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setGenBusy(false)
+    }
   }
 
-  const startEdit = (n: StickyNote): void => { setEditId(n.id); setDraft({ ...n }); setPreview(false) }
+  // 把当前草稿写回（切换编辑对象/模板/日记前都必须先 flush，否则旧输入静默丢失）
+  const flushDraft = (): void => {
+    if (!draft || editId == null) return
+    const tags = [...new Set(tagText.split(/[\s,，、]+/).filter(Boolean))].slice(0, 4)
+    p.onPatch(draft.id, { title: draft.title.trim() || '未命名便签', emoji: draft.emoji, md: draft.md, tags, color: draft.color })
+  }
+  const startEdit = (n: StickyNote): void => {
+    if (n.locked) { flash('便签已锁定，先解锁再编辑'); return }
+    // 切换编辑对象前先把上一条的草稿写回（曾直接覆盖，草稿静默丢失）
+    if (draft && editId != null) {
+      if (editId === n.id) return
+      flushDraft()
+    }
+    discardRef.current = false
+    setEscArmed(false)
+    setTagText(n.tags.join(' '))
+    setEditId(n.id); setDraft({ ...n }); setPreview(false)
+  }
   const saveEdit = (): void => {
-    if (draft) p.onUpdate({ ...draft, updatedAt: Date.now() })
-    setEditId(null); setDraft(null); setPreview(false)
+    if (draft) {
+      const tags = [...new Set(tagText.split(/[\s,，、]+/).filter(Boolean))].slice(0, 4)
+      // 按字段合并，别用整对象覆盖 AI 工具箱刚写入的字段（标签/双链等）；空标题回退，避免卡片空白与双链失效
+      p.onPatch(draft.id, { title: draft.title.trim() || '未命名便签', emoji: draft.emoji, md: draft.md, tags, color: draft.color })
+    }
+    discardRef.current = true
+    setEditId(null); setDraft(null); setPreview(false); setTagText('')
+  }
+  const cancelEdit = (): void => {
+    discardRef.current = true
+    setEditId(null); setDraft(null); setPreview(false); setTagText(''); setEscArmed(false)
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md - 2 }}>
+    <div className="notes-shell" style={{ display: 'flex', flexDirection: 'column', gap: SP.md - 2, containerType: 'inline-size' }}>
       {/* 顶栏：搜索 + AI 搜 + 生成/新建 */}
       <div style={{ display: 'flex', gap: 6 }}>
         <div style={{ flex: 1, position: 'relative' }}>
           <Input
             value={query}
             onChange={(v) => { setQuery(v); setAiIds(null) }}
-            onKeyDown={(e) => { if (e.key === 'Enter') aiSearch() }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) aiSearch() }}
             icon={Search}
             placeholder="搜索便签…（Enter = AI 语义搜索）"
           />
@@ -726,7 +1103,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           {aiBusy ? '…' : 'AI 搜'}
         </Button>
         <Button sm variant="primary" icon={Wand2} onClick={() => setGenOpen((v) => !v)} title="AI 生成便签（丢文章/链接/段落进来）">生成</Button>
-        <IconButton icon={Plus} onClick={p.onAdd} title="手动新建空白便签" size={30} />
+        <IconButton icon={Plus} onClick={() => { p.onAdd(); showNewest() }} title="手动新建空白便签" size={30} />
       </div>
 
       {/* 速记收集箱：一行闪念，回车即存（碎片形态） */}
@@ -734,7 +1111,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         <Input
           value={inbox}
           onChange={setInbox}
-          onKeyDown={(e) => { if (e.key === 'Enter') quickCapture() }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) quickCapture() }}
           icon={Inbox}
           placeholder="闪念收集箱：一句话灵感，回车即存（不打断心流）"
           style={{ flex: 1, background: semBg(sem.warn, 0.09), border: 'none' }}
@@ -751,8 +1128,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           [CalendarRange, weekBusy ? '生成中…' : '周回顾', 'AI 把近 7 天便签合成一篇回顾', () => void weekReview(), weekBusy],
           [MessageSquare, '问便签', '跨全部便签问答（AI 只依据你的便签回答）', () => setAskOpen((v) => !v), askOpen],
           [NotebookPen, '今日日记', '每天一条日记（已有则直接打开）', openDiary, false],
-          [Layers, '闪卡', '闪卡形态复习便签（翻面记忆）', () => { setFlashIdx(0); setFlashBack(false); setFlashOpen(true) }, false],
-          [MonitorPlay, '放映', '全屏轮播浏览便签', () => { setShowIdx(0); setShowOpen(true) }, false],
+          [Layers, '闪卡', '闪卡形态复习便签（翻面记忆）', () => {
+            if (!p.notes.some((n) => !n.trashed)) { flash('还没有便签可复习'); return }
+            setFlashIdx(0); setFlashBack(false); setFlashOpen(true)
+          }, false],
+          [MonitorPlay, '放映', '全屏轮播浏览便签', () => {
+            if (!p.notes.some((n) => !n.trashed)) { flash('还没有便签可放映'); return }
+            setShowIdx(0); setShowOpen(true)
+          }, false],
           [BarChart3, '统计', '创作热力图 / 标签分布', () => setStatsOpen((v) => !v), statsOpen],
           [Wand2, 'AI 工具箱', '全库级 AI：洞察/碰撞/体检/批量整理…', () => setToolsOpen((v) => !v), toolsOpen],
           [Settings2, `管理工具 ${NOTE_POWER_ACTIONS.length}`, '批量规范、质量审计、索引、洞察和结构化导出', () => setPowerOpen((v) => !v), powerOpen]
@@ -760,8 +1143,25 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           <Chip key={label} icon={Icon} active={active} onClick={fn} title={title}>{label}</Chip>
         ))}
         {tagFilter && <Chip icon={Library} active color={sem.focus} onClick={bindCollection} title={`把「${tagFilter}」下全部便签装订成一篇文档进工作台`}>合集成文</Chip>}
-        {clipMsg && <span style={{ flex: 1, minWidth: 120, color: clipMsg.startsWith('✓') || clipMsg.startsWith('✨') ? accent(0.82, 0.9) : ink(3), fontSize: FS.tiny - 0.5 }}>{clipMsg}</span>}
       </div>
+
+      {/* 操作反馈固定行：放在横滑工具条外，默认窄宽也能看到“已复制/已锁定/AI 失败” */}
+      {clipMsg && (
+        <div role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 16, color: clipMsg.startsWith('✓') || clipMsg.startsWith('✨') ? accentText(0.86) : ink(2), fontSize: FS.small }}>
+          {clipMsg}
+        </div>
+      )}
+      {/* AI 进度：所有 AI 动作都在这行显示"正在处理"，避免点完毫无反馈、过一会突然出结果 */}
+      {(() => {
+        const label = aiBusy ? 'AI 语义搜索' : noteAiBusy ? 'AI 便签增强' : toolBusy ? 'AI 工具箱' : weekBusy ? '本周回顾' : appendBusy ? 'AI 增强追加' : mergeBusy ? 'AI 合并' : genBusy ? 'AI 整理便签' : askBusy ? '便签问答' : ''
+        if (!label) return null
+        return (
+          <div role="status" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 16, color: accentText(0.86), fontSize: FS.small }}>
+            <Sparkles size={11} strokeWidth={2} style={{ flex: 'none' }} />
+            {label}进行中…（结果会自动写回/显示，请稍候）
+          </div>
+        )
+      })()}
 
       {/* AI 工具箱：全库级智能 */}
       {toolsOpen && (
@@ -775,7 +1175,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
             ))}
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
-            <Input value={topicQ} onChange={setTopicQ} onKeyDown={(e) => { if (e.key === 'Enter') void runTool('topic') }} icon={Target} placeholder="主题追踪：输入主题，AI 梳理你对它的想法演进…" style={{ flex: 1 }} />
+            <Input value={topicQ} onChange={setTopicQ} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void runTool('topic') }} icon={Target} placeholder="主题追踪：输入主题，AI 梳理你对它的想法演进…" style={{ flex: 1 }} />
             <Button sm variant="primary" onClick={() => void runTool('topic')}>{toolBusy === 'topic' ? '…' : '追踪'}</Button>
           </div>
           {toolOut && (
@@ -840,7 +1240,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
               <span>共 <b style={{ color: accentText(0.85) }}>{live.length}</b> 条</span>
               <span>收藏 <b style={{ color: sem.warn }}>{live.filter((n) => n.starred).length}</b></span>
               <span>本周新增 <b style={{ color: sem.calm }}>{live.filter((n) => n.createdAt > Date.now() - 7 * 86400_000).length}</b></span>
-              <span>累计 <b style={{ color: ink(1) }}>{Math.round(live.reduce((s, n) => s + n.md.length, 0) / 1000)}k</b> 字</span>
+              <span>累计 <b style={{ color: ink(1) }}>{Math.round(live.reduce((s, n) => s + noteTextLength(n.md), 0) / 1000)}k</b> 字</span>
             </div>
             <div style={{ display: 'grid', gridTemplateRows: 'repeat(7, 9px)', gridAutoFlow: 'column', gap: 2.5 }}>
               {cells.map((c, i) => (
@@ -868,7 +1268,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       {askOpen && (
         <motion.div variants={fadeScaleIn} initial={false} animate="animate" style={aiPanel}>
           <div style={{ display: 'flex', gap: 6 }}>
-            <Input value={askQ} onChange={setAskQ} onKeyDown={(e) => { if (e.key === 'Enter') void askNotes() }} icon={MessageSquare} placeholder="问你的便签库：我之前关于 X 记了什么？" style={{ flex: 1 }} />
+            <Input value={askQ} onChange={setAskQ} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void askNotes() }} icon={MessageSquare} placeholder="问你的便签库：我之前关于 X 记了什么？" style={{ flex: 1 }} />
             <Button sm variant="primary" onClick={() => void askNotes()}>问</Button>
           </div>
           {askA && <div className="ai-scroll" style={{ maxHeight: 180, overflowY: 'auto', padding: '9px 11px', ...surface.inset(), fontSize: FS.small, lineHeight: 1.6 }}><Markdown text={askA} /></div>}
@@ -984,7 +1384,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       {!showTrash && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           {usedColors.map((c) => (
-            <span key={c} className="hv" onClick={() => setColorFilter(colorFilter === c ? '' : c)} title={NOTE_COLORS.find((x) => x.key === c)?.label} style={{ width: 16, height: 16, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${colorOf(c)})`, border: colorFilter === c ? '2px solid #fff' : '2px solid transparent', boxSizing: 'border-box' }} />
+            <span key={c} className="hv" onClick={() => setColorFilter(colorFilter === c ? '' : c)} title={NOTE_COLORS.find((x) => x.key === c)?.label} style={{ width: 16, height: 16, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${colorOf(c)})`, border: colorFilter === c ? '2px solid #fff' : '2px solid transparent', boxShadow: colorFilter === c ? `0 0 0 1px ${ink(3)}` : 'none', boxSizing: 'border-box' }} />
           ))}
           {colorFilter && <span className="hv" onClick={() => setColorFilter('')} style={{ color: ink(3), fontSize: FS.tiny - 0.5, cursor: 'pointer' }}>清除</span>}
           <span style={{ marginLeft: 'auto', ...text.faint(), fontSize: FS.tiny, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{stats.total} 条 · {stats.words > 1000 ? (stats.words / 1000).toFixed(1) + 'k' : stats.words} 字</span>
@@ -999,24 +1399,42 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           <span style={text.faint()}>改色</span>
           {NOTE_COLORS.map((c) => <span key={c.key} className="hv" onClick={() => { p.onBatchColor([...selected], c.key); setSelectMode(false); setSelected(new Set()) }} style={{ width: 15, height: 15, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${c.h})` }} />)}
           <Button sm icon={Download} onClick={() => void exportMd([...selected])}>导出</Button>
-          {selected.size >= 2 && <Button sm icon={Merge} onClick={() => void mergeSelected()} title="AI 把选中的几条相似便签合并成一条（原便签进回收站）">{mergeBusy ? '合并中…' : 'AI 合并'}</Button>}
+          {selected.size >= 2 && <Button sm icon={Merge} onClick={() => void mergeSelected()} title="AI 把选中的几条相似便签合并成一条（原便签保留，不会自动删除）">{mergeBusy ? '合并中…' : 'AI 合并'}</Button>}
           <Button sm variant="danger" icon={Trash2} onClick={() => { p.onBatchTrash([...selected]); setSelectMode(false); setSelected(new Set()) }}>删除</Button>
         </motion.div>
       )}
       {showTrash && <div style={{ ...text.dim(), fontSize: FS.tiny }}><Trash2 size={10} strokeWidth={2} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: ink(3) }} />回收站 · {trashCount} 条（<span className="hv" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => setShowTrash(false)}>返回便签</span>）</div>}
 
-      {/* 空态 */}
-      {filtered.length === 0 && (
-        <EmptyState
-          icon={p.notes.length === 0 ? StickyNoteIco : Search}
-          title={p.notes.length === 0 ? '还没有便签' : '没有匹配的便签'}
-          desc={p.notes.length === 0 ? '点「生成」丢一篇文章/链接给 AI，每天积累一点碎片化知识' : undefined}
-        />
-      )}
+      {/* 空态：区分"库里真没有" / "回收站空" / "筛选太窄"，并给一键清筛选 */}
+      {filtered.length === 0 && (() => {
+        const liveCount = p.notes.filter((n) => !n.trashed).length
+        const hasFilter = !!(query.trim() || tagFilter || colorFilter || starOnly || recentOnly || noTagOnly || laterOnly || aiIds)
+        const searchingTrash = showTrash && !!query.trim()
+        const title = showTrash ? (searchingTrash ? '回收站没有匹配的便签' : '回收站是空的') : liveCount === 0 ? '还没有便签' : '没有匹配的便签'
+        const desc = showTrash
+          ? searchingTrash ? '换个关键词，或清除搜索查看全部回收站便签。' : '删除的便签会先来这里，可随时恢复。'
+          : liveCount === 0
+            ? '点「生成」丢一篇文章/链接给 AI，每天积累一点碎片化知识'
+            : aiIds ? 'AI 没找到相关的便签，换个说法再搜一次。' : hasFilter ? '当前筛选条件太窄，清空后看看全部便签。' : '换个视图或排序试试。'
+        const clear = (): void => {
+          setQuery(''); setAiIds(null); setTagFilter(''); setColorFilter(''); setStarOnly(false)
+          setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false)
+        }
+        return (
+          <EmptyState
+            icon={showTrash ? Trash2 : liveCount === 0 ? StickyNoteIco : Search}
+            title={title}
+            desc={desc}
+            action={searchingTrash
+              ? <Button sm onClick={() => { setQuery(''); setAiIds(null) }}>清除搜索</Button>
+              : !showTrash && liveCount > 0 && hasFilter ? <Button sm onClick={clear}>清空筛选</Button> : undefined}
+          />
+        )
+      })()}
 
       {/* 瀑布流双栏 / 列表·时间线单栏 / 画廊双栏 */}
       <div className="notes-grid" style={{ columnCount: layout === 'list' || layout === 'timeline' ? 1 : 2, columnGap: 9 }}>
-        {filtered.map((n, idx) => {
+        {filtered.slice(0, visibleCount).map((n, idx) => {
           const h = colorOf(n.color)
           const editing = editId === n.id && draft
           // 时间线形态：日期变化处插分组头
@@ -1056,18 +1474,18 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                     <Markdown text={draft.md} />
                   </div>
                 ) : (
-                  <textarea ref={taRef} value={draft.md} onChange={(e) => setDraft((d) => d && { ...d, md: e.target.value })} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveEdit() } else if (e.key === 'Escape') { e.stopPropagation(); setEditId(null); setDraft(null) } }} placeholder="正文…（Ctrl+Enter 保存 · Esc 取消）" rows={8} className="ai-scroll" style={{ ...inputBase, width: '100%', resize: 'none', lineHeight: 1.55, fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: FS.tiny, maxHeight: 220 }} />
+                  <textarea ref={taRef} value={draft.md} onChange={(e) => setDraft((d) => d && { ...d, md: e.target.value })} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveEdit() } else if (e.key === 'Escape') { e.stopPropagation(); if (!escArmed) { setEscArmed(true); flash('再按一次 Esc 放弃修改（或点保存）'); return } cancelEdit() } }} placeholder="正文…（Ctrl+Enter 保存 · Esc 两次取消）" rows={8} className="ai-scroll" style={{ ...inputBase, width: '100%', resize: 'none', lineHeight: 1.55, fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: FS.tiny, maxHeight: 220 }} />
                 )}
-                <input value={draft.tags.join(' ')} onChange={(e) => setDraft((d) => d && { ...d, tags: e.target.value.split(/[\s,，、]+/).filter(Boolean).slice(0, 4) })} placeholder="标签（空格分隔）" style={{ ...inputBase, fontSize: FS.tiny }} />
+                <input value={tagText} onChange={(e) => setTagText(e.target.value)} onBlur={() => setDraft((d) => d && { ...d, tags: [...new Set(tagText.split(/[\s,，、]+/).filter(Boolean))].slice(0, 4) })} placeholder="标签（空格分隔，最多 4 个）" style={{ ...inputBase, fontSize: FS.tiny }} />
                 {/* 配色盘 */}
                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   {NOTE_COLORS.map((c) => (
-                    <div key={c.key} title={c.label} className="hv" onClick={() => setDraft((d) => d && { ...d, color: c.key })} style={{ width: 17, height: 17, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${c.h})`, border: draft.color === c.key ? '2px solid #fff' : '2px solid transparent', boxSizing: 'border-box' }} />
+                    <div key={c.key} title={c.label} className="hv" onClick={() => setDraft((d) => d && { ...d, color: c.key })} style={{ width: 17, height: 17, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${c.h})`, border: draft.color === c.key ? '2px solid #fff' : '2px solid transparent', boxShadow: draft.color === c.key ? `0 0 0 1px ${ink(3)}` : 'none', boxSizing: 'border-box' }} />
                   ))}
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <Button sm variant="primary" icon={Check} onClick={saveEdit} style={{ flex: 1 }}>保存</Button>
-                  <Button sm onClick={() => { setEditId(null); setDraft(null) }}>取消</Button>
+                  <Button sm onClick={cancelEdit}>取消</Button>
                 </div>
               </motion.div>
             )
@@ -1078,7 +1496,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           return (
             <motion.div key={n.id} variants={fadeScaleIn} initial={false} animate="animate" style={{ breakInside: 'avoid' }}>
             {dayHead}
-            <div id={'note-' + n.id} className="ai-card" onClick={selectMode ? () => toggleSel(n.id) : undefined} style={{ ...cardStyle(h, n.pinned), cursor: selectMode ? 'pointer' : undefined, ...(sel ? { boxShadow: `0 0 0 1.5px oklch(0.85 0.14 ${h}), 0 0 0 4px oklch(0.82 0.14 ${h} / .3)` } : focusId === n.id ? { boxShadow: `0 0 0 1.5px oklch(0.82 0.14 ${h} / .9), 0 0 0 4px oklch(0.8 0.14 ${h} / .28)` } : {}) }}>
+            <div id={'note-' + n.id} className="ai-card" tabIndex={0} role="group" aria-label={`便签：${n.title}`} onClick={selectMode ? () => toggleSel(n.id) : () => setReadNote(n)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selectMode) toggleSel(n.id); else setReadNote(n) } }} style={{ ...cardStyle(h, n.pinned), cursor: 'pointer', ...(sel ? { boxShadow: `0 0 0 1.5px oklch(0.85 0.14 ${h}), 0 0 0 4px oklch(0.82 0.14 ${h} / .3)` } : focusId === n.id ? { boxShadow: `0 0 0 1.5px oklch(0.82 0.14 ${h} / .9), 0 0 0 4px oklch(0.8 0.14 ${h} / .28)` } : {}) }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                 {selectMode && <span style={{ flex: 'none', width: 15, height: 15, borderRadius: 5, border: `1.5px solid oklch(0.7 0.1 ${h} / .6)`, background: sel ? `oklch(0.7 0.13 ${h})` : 'transparent', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>{sel && <Check size={9} strokeWidth={3.5} />}</span>}
                 <span style={{ fontSize: 15, lineHeight: 1.2 }}>{n.emoji}</span>
@@ -1112,14 +1530,23 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                 {n.tags.map((t) => (
                   <span key={t} onClick={(e) => { e.stopPropagation(); setTagFilter(tagFilter === t ? '' : t) }} style={chip(h)}># {t}</span>
                 ))}
-                <span style={{ marginLeft: 'auto', color: ink(4), fontSize: 10 }}>{n.md.length} 字 · {dayLabel(sortBy === 'updated' ? n.updatedAt : n.createdAt)}</span>
+                <span style={{ marginLeft: 'auto', color: ink(4), fontSize: 10 }}>{noteTextLength(n.md)} 字 · {dayLabel(sortBy === 'updated' ? n.updatedAt : n.createdAt)}</span>
               </div>
               {/* 操作：回收站态 = 恢复/彻底删；正常态 = 全套 */}
-              <div className="row-acts" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
+              <div className="row-acts" style={{ gap: 8, justifyContent: 'flex-end', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
                 {showTrash ? (
                   <>
                     <Act icon={Undo2} title="恢复" onClick={() => p.onRestore(n.id)} color={sem.calm} />
-                    <Act icon={Trash2} title="彻底删除" onClick={() => p.onPurge(n.id)} color={semBg(sem.danger, 0.85)} />
+                    <Act
+                      icon={Trash2}
+                      title={purgeArmId === n.id ? '再点一次彻底删除（不可恢复）' : '彻底删除（需二次确认）'}
+                      onClick={() => {
+                        if (n.locked) { flash('便签已锁定，先解锁再删除'); return }
+                        if (purgeArmId === n.id) { p.onPurge(n.id); setPurgeArmId(null) }
+                        else { setPurgeArmId(n.id); flash('再点一次垃圾桶才会彻底删除') }
+                      }}
+                      color={purgeArmId === n.id ? semBg(sem.danger, 1) : semBg(sem.danger, 0.85)}
+                    />
                   </>
                 ) : (
                   <>
@@ -1130,7 +1557,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                     <Act icon={Eye} title="阅读模式（大屏浮层）" onClick={() => setReadNote(n)} />
                     <Act icon={Pin} title={n.pinned ? '取消置顶' : '置顶'} onClick={() => p.onTogglePin(n.id)} />
                     <Act icon={Pencil} title={n.locked ? '已锁定：点击解锁' : '编辑'} onClick={() => { if (n.locked) { flash('便签已锁定，先用锁定图标解锁'); return } startEdit(n) }} color={n.locked ? ink(4) : undefined} />
-                    <Act icon={Expand} title="在 Markdown 工作台里打开" onClick={() => p.onOpenStudio(n)} />
+                    <Act icon={Expand} title={n.locked ? '已锁定：先解锁再打开工作台' : '在 Markdown 工作台里打开'} onClick={() => { if (n.locked) { flash('便签已锁定，先用锁定图标解锁'); return } p.onOpenStudio(n) }} />
                     <Act icon={PictureInPicture2} title="钉到桌面（浮贴）" onClick={() => p.onPinDesktop(n)} />
                     <Act icon={ClipboardType} title="复制富文本" onClick={() => copyRich(n)} color={accentText(0.8, 0.85)} />
                     <Act icon={FileCode} title="复制 Markdown 源码" onClick={() => copyMd(n)} />
@@ -1158,7 +1585,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                     autoFocus
                     value={appendText}
                     onChange={(e) => setAppendText(e.target.value)}
-                    onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); appendRaw(n) } else if (e.key === 'Escape') { e.stopPropagation(); setAppendId(null) } }}
+                    onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); appendRaw(n) } else if (e.key === 'Escape') { e.stopPropagation(); setAppendId(null) } }}
                     placeholder="补一条新灵感…（Ctrl+Enter 直接追加 · Esc 取消）"
                     rows={2}
                     className="ai-scroll"
@@ -1176,15 +1603,21 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         })}
       </div>
 
+      {filtered.length > visibleCount && (
+        <Button sm onClick={() => setVisibleCount((v) => v + 120)} style={{ alignSelf: 'center' }}>
+          显示更多（还有 {filtered.length - visibleCount} 条）
+        </Button>
+      )}
+
       {/* 阅读模式浮层：大屏舒适排版（data-solid 保证命中检测放行点击） */}
-      {readNote && (
+      {readNote && toBody(
         <motion.div data-solid onMouseDown={() => setReadNote(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 230, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(5px)' }}>
           <motion.div onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(680px, 88vw)', maxHeight: '82vh', display: 'flex', flexDirection: 'column', borderRadius: R.overlay, overflow: 'hidden', ...surface.overlay(), background: `linear-gradient(165deg, ${tintSurface(String(colorOf(readNote.color)), .82)}, oklch(var(--overlay-l) var(--surface-c) var(--ths) / .98))`, border: `0.5px solid ${hairline(.14)}` }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 18px', borderBottom: `0.5px solid ${hairline(0.09)}` }}>
               <span style={{ fontSize: 19 }}>{readNote.emoji}</span>
               <span style={{ flex: 1, ...text.title(), fontWeight: 800 }}>{readNote.title}</span>
-              <span style={{ ...text.faint(), fontSize: FS.tiny - 1 }}>{readNote.md.length} 字 · {dayLabel(readNote.createdAt)}</span>
-              <Act icon={Pencil} title="编辑" onClick={() => { setReadNote(null); startEdit(readNote) }} color={ink(1)} />
+              <span style={{ ...text.faint(), fontSize: FS.tiny - 1 }}>{noteTextLength(readNote.md)} 字 · {dayLabel(readNote.createdAt)}</span>
+              <Act icon={Pencil} title="编辑" onClick={() => { if (readNote.locked) { flash('便签已锁定，先解锁再编辑'); return } setReadNote(null); startEdit(readNote) }} color={ink(1)} />
               <Act icon={X} title="关闭" onClick={() => setReadNote(null)} color={ink(3)} />
             </div>
             <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', padding: '18px 26px 26px', fontSize: FS.subtitle, lineHeight: 1.75 }}>
@@ -1200,13 +1633,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       )}
 
       {/* 闪卡复习：正面标题、点击翻面看正文（把便签当记忆卡） */}
-      {flashOpen && (() => {
+      {flashOpen && toBody((() => {
         const pool = p.notes.filter((n) => !n.trashed)
         if (!pool.length) return null
         const n = pool[flashIdx % pool.length]; const h = colorOf(n.color)
         return (
           <motion.div data-solid onMouseDown={() => setFlashOpen(false)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 230, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
-            <motion.div onMouseDown={(e) => e.stopPropagation()} onClick={() => setFlashBack((v) => !v)} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(520px, 86vw)', minHeight: 300, maxHeight: '62vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12, padding: '30px 28px', borderRadius: R.overlay, cursor: 'pointer', ...surface.overlay(), background: `linear-gradient(165deg, ${tintSurface(String(h), .88, true)}, oklch(var(--overlay-l) var(--surface-c) var(--ths) / .98))`, border: `0.5px solid ${hairline(.16)}` }} className="ai-scroll">
+            <motion.div onMouseDown={(e) => e.stopPropagation()} onClick={() => setFlashBack((v) => !v)} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(520px, 86vw)', minHeight: 300, maxHeight: '62vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', justifyContent: flashBack ? 'flex-start' : 'center', gap: 12, padding: '30px 28px', borderRadius: R.overlay, cursor: 'pointer', ...surface.overlay(), background: `linear-gradient(165deg, ${tintSurface(String(h), .88, true)}, oklch(var(--overlay-l) var(--surface-c) var(--ths) / .98))`, border: `0.5px solid ${hairline(.16)}` }} className="ai-scroll">
               {!flashBack ? (
                 <div style={{ textAlign: 'center' }}>
                   <div style={{ fontSize: 34 }}>{n.emoji}</div>
@@ -1226,50 +1659,50 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
             </div>
           </motion.div>
         )
-      })()}
+      })())}
 
       {/* 放映：全屏轮播浏览便签（8s 自动翻页） */}
-      {showOpen && (() => {
+      {showOpen && toBody((() => {
         const pool = filtered.length ? filtered : p.notes.filter((n) => !n.trashed)
         if (!pool.length) return null
         const n = pool[showIdx % pool.length]; const h = colorOf(n.color)
         return (
-          <motion.div data-solid initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }} style={{ position: 'fixed', inset: 0, zIndex: 231, display: 'flex', flexDirection: 'column', background: `radial-gradient(120% 90% at 50% 0%, oklch(0.28 0.06 ${h} / .5), oklch(0.06 0.02 var(--ths)) 70%)`, ...({ '--ink-l': '.96', '--line-l': '.96', '--fill-l': '.96', '--inset-l': '.1', '--accent-text-max-l': '1', '--sem-text-max-l': '1' } as React.CSSProperties) }}>
+          <motion.div data-solid initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.2 }} style={{ position: 'fixed', inset: 0, zIndex: 240, display: 'flex', flexDirection: 'column', backgroundColor: 'oklch(0.06 0.02 var(--ths))', background: `radial-gradient(120% 90% at 50% 0%, oklch(0.28 0.06 ${h} / .85), oklch(0.06 0.02 var(--ths)) 70%)`, ...({ '--ink-l': '.96', '--line-l': '.96', '--fill-l': '.96', '--inset-l': '.1', '--accent-text-max-l': '1', '--sem-text-max-l': '1' } as React.CSSProperties) }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 20px' }}>
               <span style={{ ...text.num(FS.small), color: solidInk(.72) }}>{(showIdx % pool.length) + 1} / {pool.length}</span>
               <Button sm icon={showAuto ? Pause : Play} onClick={() => setShowAuto((v) => !v)} style={showAuto ? { color: sem.calm } : undefined}>{showAuto ? '暂停' : '自动'}</Button>
               <span style={{ flex: 1 }} />
               <Button sm icon={X} onClick={() => setShowOpen(false)}>退出放映</Button>
             </div>
-            <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '10px 8vw 40px' }}>
-              <motion.div key={showIdx} variants={fadeScaleIn} initial="initial" animate="animate" style={{ maxWidth: 760, width: '100%' }}>
+            <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', padding: '10px 8vw 40px' }}>
+              <motion.div key={showIdx} variants={fadeScaleIn} initial="initial" animate="animate" style={{ maxWidth: 760, width: '100%', margin: 'auto 0' }}>
                 <div style={{ fontSize: 42, textAlign: 'center' }}>{n.emoji}</div>
                 <div style={{ color: solidInk(), fontSize: 30, fontWeight: 900, textAlign: 'center', margin: '10px 0 26px', lineHeight: 1.3 }}>{n.title}</div>
                 <div style={{ fontSize: 16, lineHeight: 1.85 }}><Markdown text={n.md} reader onWikiLink={(t) => { setShowOpen(false); jumpToTitle(t) }} /></div>
               </motion.div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 22, padding: '10px 0 20px' }}>
-              <IconButton icon={ChevronLeft} size={34} color={solidInk()} onClick={() => setShowIdx((i) => (i - 1 + pool.length) % pool.length)} />
-              <IconButton icon={ChevronRight} size={34} color={solidInk()} onClick={() => setShowIdx((i) => (i + 1) % pool.length)} />
+              <IconButton icon={ChevronLeft} size={34} color={solidInk()} onClick={() => { setShowIdx((i) => (i - 1 + pool.length) % pool.length); setShowTick((t) => t + 1) }} />
+              <IconButton icon={ChevronRight} size={34} color={solidInk()} onClick={() => { setShowIdx((i) => (i + 1) % pool.length); setShowTick((t) => t + 1) }} />
             </div>
           </motion.div>
         )
-      })()}
+      })())}
 
       {/* 金句海报预览 + 保存 */}
-      {poster && (() => {
+      {poster && toBody((() => {
         const url = renderPoster()
         return (
           <motion.div data-solid onMouseDown={() => setPoster(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 232, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
             <motion.img onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" src={url} alt="金句海报" style={{ maxWidth: 'min(620px, 84vw)', maxHeight: '64vh', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
             <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 10 }}>
-              <Button icon={Copy} onClick={() => { island.copyImage(url); flash('✓ 海报已复制') }}>复制</Button>
-              <Button variant="primary" icon={Save} onClick={() => { void island.saveImage(url, `金句_${poster.note.title.slice(0, 10)}`).then((r) => { if (r.ok) flash('✓ 已保存海报') }) }}>保存 PNG</Button>
+              <Button icon={Copy} onClick={() => { island.copyImage(url).then((r) => flash(r.ok ? '✓ 海报已复制' : `复制失败：${r.error || '未知错误'}`)).catch(() => flash('复制失败')) }}>复制</Button>
+              <Button variant="primary" icon={Save} onClick={() => { void island.saveImage(url, `金句_${poster.note.title.slice(0, 10)}`).then((r) => flash(r.ok ? '✓ 已保存海报' : r.canceled ? '已取消保存' : `保存失败：${r.error || '未知错误'}`)).catch(() => flash('保存失败')) }}>保存 PNG</Button>
               <Button onClick={() => setPoster(null)}>关闭</Button>
             </div>
           </motion.div>
         )
-      })()}
+      })())}
     </div>
   )
 }

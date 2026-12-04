@@ -34,12 +34,25 @@ function inline(text: string): string {
   return t
 }
 
+/** 图片行：支持可选 title 与 URL 内括号；失败返回 null（按普通文本渲染，绝不卡循环） */
+function parseImageLine(line: string): { alt: string; src: string } | null {
+  const m = /^!\[([^\]]*)\]\((.*)\)\s*$/.exec(line)
+  if (!m) return null
+  let rest = m[2].trim()
+  const titled = /^(.*?)\s+("[^"]*"|'[^']*'|\([^)]*\))\s*$/.exec(rest)
+  if (titled) rest = titled[1].trim()
+  if (rest.startsWith('<') && rest.endsWith('>')) rest = rest.slice(1, -1).trim()
+  return rest ? { alt: m[1], src: rest } : null
+}
+
 /** Markdown → HTML 字符串 */
 export function mdToHtml(md: string): string {
   const lines = (md || '').replace(/\r\n/g, '\n').split('\n')
   const out: string[] = []
   let i = 0
-  while (i < lines.length) {
+  // 迭代上限兜底：任何分支忘记推进 i 都不能把渲染进程转死（曾因图片行不匹配 OOM）
+  let guard = 0
+  while (i < lines.length && guard++ <= lines.length * 3) {
     const line = lines[i]
     if (/^```/.test(line)) {
       const buf: string[] = []
@@ -49,10 +62,12 @@ export function mdToHtml(md: string): string {
       out.push(`<pre style="background:#f5f5f5;padding:8px 10px;border-radius:6px;font-family:Consolas,monospace;font-size:13px;overflow:auto"><code>${escHtml(buf.join('\n'))}</code></pre>`)
       continue
     }
-    const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/)
+    const img = parseImageLine(line)
     if (img) {
-      const src = safeUrl(img[2], true)
-      if (src) out.push(`<img src="${escAttr(src)}" alt="${escAttr(img[1])}" style="max-width:100%"/>`)
+      const src = safeUrl(img.src, true)
+      if (src) out.push(`<img src="${escAttr(src)}" alt="${escAttr(img.alt)}" style="max-width:100%"/>`)
+      // 相对路径/非法协议不静默丢行：按普通文本保留原文
+      else out.push(`<p style="margin:4px 0;line-height:1.6">${inline(line)}</p>`)
       i++
       continue
     }
@@ -78,7 +93,9 @@ export function mdToHtml(md: string): string {
       continue
     }
     if (!line.trim()) { i++; continue }
-    const buf: string[] = []
+    // 先推进当前行再判断续行：以 ![ 开头但不构成合法图片的行曾让 i 原地不动（死循环 + OOM）
+    const buf: string[] = [line.trim()]
+    i++
     while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|>\s?|!\[|\s*(?:[-*]|\d+[.)])\s)/.test(lines[i])) { buf.push(lines[i].trim()); i++ }
     out.push(`<p style="margin:4px 0;line-height:1.6">${inline(buf.join(' '))}</p>`)
   }

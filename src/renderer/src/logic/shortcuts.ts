@@ -39,13 +39,14 @@ export const DANGEROUS_RE = /\b(rm|del|erase|rd|rmdir|format|diskpart|reg|shutdo
  *  （%home% 不在此展开——由主进程 shortcut-open 处理，渲染层拿不到用户目录） */
 export interface RunVars { clip: string; prev: string; input: string; repo: string; date: string; time: string }
 export function interpolate(tpl: string, v: RunVars): string {
+  // 必须用函数返回值：字符串替换里的 $&/$' 会被当成替换模式，剪贴板/AI 输出含 $ 时会破坏结果
   return tpl
-    .replace(/%clip%/g, v.clip)
-    .replace(/%prev%/g, v.prev)
-    .replace(/%input%/g, v.input)
-    .replace(/%repo%/g, v.repo)
-    .replace(/%date%/g, v.date)
-    .replace(/%time%/g, v.time)
+    .replace(/%clip%/g, () => v.clip)
+    .replace(/%prev%/g, () => v.prev)
+    .replace(/%input%/g, () => v.input)
+    .replace(/%repo%/g, () => v.repo)
+    .replace(/%date%/g, () => v.date)
+    .replace(/%time%/g, () => v.time)
 }
 /** 模板是否引用了剪贴板（决定要不要先读一次剪贴板） */
 export const usesClip = (def: ShortcutDef): boolean =>
@@ -112,7 +113,10 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
     if (!v.repo) { const got = await ctx.askRepo(); if (!got) return false; v.repo = got }
   }
 
+  let stepIndex = 0
+  try {
   for (let i = 0; i < def.steps.length; i++) {
+    stepIndex = i
     const s = def.steps[i]
     const label = stepLabel(s)
     const log = (ok: boolean, output?: string, error?: string): void => ctx.onLog({ step: i, kind: s.kind, label, output, ok, error })
@@ -141,6 +145,11 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
       log(true, output.length > 20000 ? `${output.slice(0, 20000)}\n\n…（输出过长，已截断）` : output)
     } else if (s.kind === 'open') {
       const target = interpolate(s.target, v)
+      // open 也是执行 sink：外部内容（AI 输出/剪贴板/输入）可能是 .exe/.bat 路径，必须让用户看到真实目标
+      if (/%(?:prev|clip|input)%/.test(s.target)) {
+        const okGo = await ctx.askConfirm(`即将打开：\n${target}`)
+        if (!okGo) { log(false, undefined, '已取消'); return false }
+      }
       const r = await ctx.open(target)
       if (!r.ok) { log(false, undefined, r.error || '打开失败'); return false }
       log(true, target)
@@ -167,12 +176,24 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
         ctx.onAgentLive?.({ text: live.text, tools: [...live.tools] })
       })
       ctx.onAgentLive?.(null)
-      if (!r.ok || !r.text) { log(false, live.text || undefined, r.error || 'Agent 执行失败'); return false }
-      v.prev = r.text.trim(); log(true, v.prev)
+      // Agent 成功但没打印文字（只改了文件）不能当失败：否则后续「存便签/发问答」步骤全被中止
+      if (!r.ok) { log(false, live.text || undefined, r.error || 'Agent 执行失败'); return false }
+      const out = (r.text || '').trim()
+      v.prev = out
+      log(true, out || '（Agent 已完成，无文字输出）')
     } else if (s.kind === 'island') {
       const msg = ctx.islandAction(s.action, interpolate(s.args, v))
       v.prev = msg; log(true, msg)
     }
+  }
+  } catch (e) {
+    // 任何副作用抛错（IPC 断、脚本执行器异常）都要落到运行日志，不能让浮层永远停在"运行中"
+    ctx.onAgentLive?.(null)
+    const s = def.steps[stepIndex]
+    ctx.onLog({ step: stepIndex, kind: s?.kind ?? 'shell', label: s ? stepLabel(s) : '执行', ok: false, error: e instanceof Error ? e.message : String(e) })
+    return false
+  } finally {
+    ctx.onAgentLive?.(null)
   }
   return true
 }
@@ -389,23 +410,120 @@ export const GEN_SYSTEM =
   '变量：%clip% 剪贴板 · %prev% 上一步输出 · %input% 询问的输入 · %repo% 选定仓库 · %date%/%time%。\n' +
   '尽量少步骤、直达目的。涉及仓库/代码执行用 agent 或 git（git 用 `git -C "%repo%"`）。'
 
+/** 从 start 处的 `{` 找配对结束位置（跳过字符串内的括号）；未闭合返回 -1 */
+function scanObjectEnd(s: string, start: number): number {
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === '\\') esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') inStr = true
+    else if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/** 逐字段校验 AI 返回的步骤：缺必需字段的步骤直接丢弃，避免运行时 interpolate(undefined) 崩溃 */
+function normalizeStep(raw: unknown): ShortcutStep | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
+  switch (o.kind) {
+    case 'shell': {
+      const cmd = str(o.cmd).trim()
+      return cmd ? { kind: 'shell', cmd, cwd: str(o.cwd).trim() || undefined } : null
+    }
+    case 'open': {
+      const target = str(o.target).trim()
+      return target ? { kind: 'open', target } : null
+    }
+    case 'clipboard': {
+      const op = o.op === 'write' ? 'write' : 'read'
+      return op === 'read' ? { kind: 'clipboard', op } : { kind: 'clipboard', op, text: str(o.text, '%prev%') }
+    }
+    case 'ai': {
+      const system = str(o.system).trim()
+      const prompt = str(o.prompt).trim()
+      return system || prompt ? { kind: 'ai', system, prompt } : null
+    }
+    case 'agent': {
+      const prompt = str(o.prompt).trim()
+      if (!prompt) return null
+      return { kind: 'agent', engine: o.engine === 'codex' ? 'codex' : 'claude', prompt, useRepo: o.useRepo === true }
+    }
+    case 'island': {
+      const action = o.action === 'todo' || o.action === 'note' || o.action === 'ask' ? o.action : null
+      return action ? { kind: 'island', action, args: str(o.args).trim() } : null
+    }
+    case 'input': return { kind: 'input', label: str(o.label).trim() || '请输入' }
+    case 'confirm': return { kind: 'confirm', message: str(o.message).trim() || '继续执行？' }
+    default: return null
+  }
+}
+
+/** 持久化快捷指令归一化：手改/旧版脏数据（未知 step kind、缺字段、重复 id）不能让快捷页崩溃 */
+export function normalizeShortcuts(raw: unknown, now = Date.now()): ShortcutDef[] {
+  if (!Array.isArray(raw)) return []
+  const out: ShortcutDef[] = []
+  const seen = new Set<string>()
+  raw.forEach((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return
+    const o = item as Record<string, unknown>
+    const steps = Array.isArray(o.steps) ? o.steps.map(normalizeStep).filter((s): s is ShortcutStep => !!s) : []
+    if (!steps.length) return
+    let id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : `s${now}-${index}`
+    while (seen.has(id)) id = `${id}-${index}`
+    seen.add(id)
+    const group = ['开发验收', 'Git交付', 'Agent协作', 'MATLAB/Simulink', '需求文档', '自定义'].includes(String(o.group)) ? String(o.group) : '自定义'
+    const name = typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 24) : '未命名指令'
+    const runCount = typeof o.runCount === 'number' && Number.isFinite(o.runCount) && o.runCount >= 0 ? Math.floor(o.runCount) : 0
+    out.push({
+      id,
+      icon: typeof o.icon === 'string' && o.icon ? o.icon.slice(0, 4) : '⚡',
+      name,
+      group,
+      desc: typeof o.desc === 'string' ? o.desc.slice(0, 60) : undefined,
+      steps,
+      repoPath: typeof o.repoPath === 'string' && o.repoPath.trim() ? o.repoPath.trim() : undefined,
+      trusted: o.trusted === true,
+      builtin: o.builtin === true,
+      runCount,
+      lastRun: typeof o.lastRun === 'number' && Number.isFinite(o.lastRun) ? o.lastRun : undefined
+    })
+  })
+  return out
+}
+
 /** 解析 AI 返回的指令 JSON → ShortcutDef（校验字段，容错剥离 ``` 包裹） */
 export function parseGenerated(raw: string): ShortcutDef | null {
-  let t = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim()
-  const a = t.indexOf('{'); const b = t.lastIndexOf('}')
-  if (a !== -1 && b !== -1) t = t.slice(a, b + 1)
+  if (!raw) return null
+  const t = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim()
+  const a = t.indexOf('{')
+  if (a === -1) return null
+  const b = scanObjectEnd(t, a)
+  const body = b > a ? t.slice(a, b + 1) : t.slice(a)
   try {
-    const o = JSON.parse(t) as Partial<ShortcutDef>
+    const o = JSON.parse(body) as Partial<ShortcutDef>
     if (!Array.isArray(o.steps) || !o.steps.length) return null
-    const ok = new Set<StepKind>(['shell', 'open', 'clipboard', 'ai', 'agent', 'island', 'input', 'confirm'])
-    const steps = o.steps.filter((s) => s && ok.has((s as ShortcutStep).kind)) as ShortcutStep[]
+    const steps = o.steps.map(normalizeStep).filter((s): s is ShortcutStep => !!s)
     if (!steps.length) return null
     return {
-      id: 'g' + (o.name || 'gen'),
-      icon: (o.icon || '⚡').slice(0, 4),
-      name: (o.name || 'AI 生成指令').slice(0, 24),
+      // 同名指令不能共用 id，否则编辑/删除会同时命中多条
+      id: 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      icon: (typeof o.icon === 'string' && o.icon ? o.icon : '⚡').slice(0, 4),
+      name: (typeof o.name === 'string' && o.name.trim() ? o.name.trim() : 'AI 生成指令').slice(0, 24),
       group: ['开发验收', 'Git交付', 'Agent协作', 'MATLAB/Simulink', '需求文档', '自定义'].includes(o.group || '') ? o.group! : '自定义',
-      desc: (o.desc || '').slice(0, 60),
+      desc: (typeof o.desc === 'string' ? o.desc : '').slice(0, 60),
       steps,
       runCount: 0
     }
