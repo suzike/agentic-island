@@ -16,6 +16,14 @@ const ok = (cond: boolean, msg: string): void => { n++; console.log((cond ? 'PAS
   ok(out.includes('const a = 1,') , '代码块内半角逗号不动（不受全角化影响）')
   ok(out.includes('结尾'), '首尾空行去除')
 }
+// 嵌套围栏：4 反引号里的 ``` 是内容，不能提前闭合或被缩短
+{
+  const raw = '````markdown\n```js\nconst a = 1,\n```\n中文,测试\n````\n结束,句子'
+  const out = tidyPromptText(raw)
+  ok(out.startsWith('````markdown') && out.includes('```js'), '嵌套围栏的长度不被改写')
+  ok(out.includes('中文,测试'), '嵌套围栏内的中文逗号不被全角化')
+  ok(out.includes('结束，句子'), '嵌套围栏结束后的正文仍正常排版')
+}
 // 全半角：中文语境半角逗号→全角
 {
   const out = tidyPromptText('你是专家,请审查,这份代码')

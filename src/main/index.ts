@@ -1948,13 +1948,13 @@ function wireIpc(): void {
   ipcMain.handle('github-my-repos', async (_e, token: string) => {
     if (!token) return { ok: false, error: '需要 GitHub Token' }
     try {
-      const me = await net.fetch('https://api.github.com/user', { headers: ghHeaders(token) })
+      const me = await netFetch('https://api.github.com/user', { headers: ghHeaders(token), timeoutMs: 12_000 })
       if (!me.ok) return { ok: false, error: me.status === 401 ? 'Token 无效' : `HTTP ${me.status}` }
       const user = (await me.json()) as { login: string; avatar_url?: string; public_repos?: number; followers?: number; following?: number }
-      const res = await net.fetch('https://api.github.com/user/repos?sort=updated&per_page=30&affiliation=owner', { headers: ghHeaders(token) })
+      const res = await netFetch('https://api.github.com/user/repos?sort=updated&per_page=30&affiliation=owner', { headers: ghHeaders(token), timeoutMs: 12_000 })
       const data = res.ok ? ((await res.json()) as GhRepo[]) : []
       return { ok: true, user: { login: user.login, avatar: user.avatar_url, repos: user.public_repos, followers: user.followers, following: user.following }, repos: data.map(mapRepo) }
-    } catch (e) { return { ok: false, error: String(e) } }
+    } catch (e) { return { ok: false, error: e instanceof Error && e.name === 'AbortError' ? '网络超时（12 秒）' : String(e) } }
   })
   ipcMain.handle('github-search', async (_e, q: string, token?: string, requestId?: string) => {
     const ctrl = new AbortController()
@@ -1975,10 +1975,10 @@ function wireIpc(): void {
     try {
       // owner/repo 直接拼进 API URL，必须白名单校验（只允许 GitHub 用户名/仓库名字符）
       if (!/^[\w.-]{1,100}$/.test(String(owner)) || !/^[\w.-]{1,100}$/.test(String(repo))) return { ok: false, error: 'owner/repo 格式无效' }
-      const res = await net.fetch(`https://api.github.com/repos/${owner}/${repo}/readme`, { headers: { ...ghHeaders(token), accept: 'application/vnd.github.raw+json' } })
+      const res = await netFetch(`https://api.github.com/repos/${owner}/${repo}/readme`, { headers: { ...ghHeaders(token), accept: 'application/vnd.github.raw+json' }, timeoutMs: 12_000 })
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
       return { ok: true, text: (await res.text()).slice(0, 8000) }
-    } catch (e) { return { ok: false, error: String(e) } }
+    } catch (e) { return { ok: false, error: e instanceof Error && e.name === 'AbortError' ? '网络超时（12 秒）' : String(e) } }
   })
 
   // 正在播放的媒体（SMTC）+ 媒体键控制（迷你条音乐模式）
@@ -4066,8 +4066,11 @@ app.whenReady().then(async () => {
       const st = loadState() as
         | { settings?: { autostart?: boolean; multiMonitor?: boolean; autoConnect?: boolean; sound?: boolean; largeSize?: boolean; clipWatch?: boolean }; activeMonitor?: number; selectedSound?: string; approvalPolicy?: Parameters<typeof setApprovalPolicy>[0] }
         | null
+      if (!isolatedSuper) {
+        // 首次启动还没有 config.json：渲染层默认开启，主进程也要按默认值注册登录项
+        app.setLoginItemSettings({ openAtLogin: st?.settings?.autostart !== false })
+      }
       if (st?.settings) {
-        if (!isolatedSuper && typeof st.settings.autostart === 'boolean') app.setLoginItemSettings({ openAtLogin: st.settings.autostart })
         if (typeof st.settings.multiMonitor === 'boolean') follow = st.settings.multiMonitor
         if (typeof st.settings.sound === 'boolean') soundPref.on = st.settings.sound
         if (typeof st.settings.clipWatch === 'boolean') clipWatchEnabled = st.settings.clipWatch

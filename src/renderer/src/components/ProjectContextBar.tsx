@@ -43,8 +43,8 @@ export function ProjectContextBar(p: Props): React.JSX.Element {
       </div>
       {creating && (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(100px,.7fr) minmax(160px,1.3fr) auto', gap: 6 }}>
-          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save() }} placeholder="项目名称" style={inputStyle} />
-          <input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') save() }} placeholder="仓库路径（可选）" style={{ ...inputStyle, fontFamily: 'ui-monospace,monospace' }} />
+          <input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) save() }} placeholder="项目名称" style={inputStyle} />
+          <input value={repoPath} onChange={(e) => setRepoPath(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) save() }} placeholder="仓库路径（可选）" style={{ ...inputStyle, fontFamily: 'ui-monospace,monospace' }} />
           <button type="button" onClick={save} disabled={!name.trim()} style={{ height: 30, padding: '0 11px', borderRadius: R.sm, border: 0, background: name.trim() ? gradient.primary() : fill(2), color: name.trim() ? gradient.onPrimary() : ink(4), cursor: name.trim() ? 'pointer' : 'default', fontFamily: 'var(--font)', fontSize: FS.small, fontWeight: 700 }}>创建</button>
         </div>
       )}

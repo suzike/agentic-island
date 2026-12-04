@@ -811,6 +811,13 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
       audioContextRef.current?.close().catch(() => {})
       window.cancelAnimationFrame(rafRef.current)
       window.cancelAnimationFrame(personaPreviewRafRef.current)
+      // 启动阶段（倒计时/连接采集）recordRef 还没建立，onstop 清理不会执行：
+      // 卸载时必须自己卸掉全局指针钩子、光标采样与叠加采集轨，否则会活到应用退出。
+      stopCursorLog()
+      void island.setRecordingClickLog(false).catch(() => {})
+      for (const stream of overlayStreamsRef.current.values()) stream.getTracks().forEach((track) => track.stop())
+      overlayStreamsRef.current.clear()
+      overlayVideosRef.current.clear()
       if (previewIdRef.current) island.releaseRecordingPreview(previewIdRef.current)
       island.setRecordingProtection(false)
       unsubscribeNeural()

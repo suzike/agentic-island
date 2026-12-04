@@ -105,9 +105,13 @@ export function terminalProjectId(cwd?: string): string | undefined {
 export function isDangerousTerminalCommand(command: string): boolean {
   const clean = command.trim().toLowerCase()
   return [
-    /\bremove-item\b[^\n]*(?:-recurse|-force)/,
-    /\b(?:del|erase|rd|rmdir)\b[^\n]*(?:\/s|\/q)/,
-    /\bgit\s+(?:reset\s+--hard|clean\s+-[^\s]*f|push\s+[^\n]*--force)/,
+    // PowerShell 别名（rm/ri/del/erase/rd/rmdir）与 cmd 删除命令都要确认；
+    // 只看命令位置，避免把提示词正文里的 "rm" 误判成命令。
+    /(?:^|[\n;&|])\s*(?:rm|ri|del|erase|rd|rmdir)\s+(?:-\S+\s+)*\S+/,
+    /\bremove-item\b/,
+    /\bgit\s+(?:reset\s+--hard|clean\s+-[^\s]*f|push\s+[^\n]*--force|rm\b|checkout\s+--\s+\.|restore\s+\.)/,
+    /\bfind\b[^\n]*\s-delete\b/,
+    /(?:^|[\n;&|])\s*(?:bash|sh|zsh|cmd|powershell|pwsh)(?:\.exe)?\s+(?:-c|\/c|-command)\b[^\n]*\b(?:rm|ri|del|erase|rd|rmdir)\b/,
     /\bformat(?:-volume)?\b/,
     /\bclear-disk\b/,
     /\bstop-computer\b|\brestart-computer\b/,

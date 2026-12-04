@@ -415,6 +415,8 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
     setDirty(true); setCheck(null)
   }
   const json = useMemo(() => (draft ? JSON.stringify(draft, null, 2) : ''), [draft])
+  // 保存期间用户可能继续编辑：用版本快照判断，别拿点击时的结果覆盖新草稿
+  const jsonRef = useRef(json); jsonRef.current = json
 
   /**
    * 安全重命名条目编号（sources/agents/channels）：改名同时**同步所有引用**，
@@ -485,18 +487,26 @@ export function SuperConfigStudio({ onClose, onSaved, initialNav, initialAiOpen,
   }
   const doSave = async (): Promise<void> => {
     if (!draft) return
+    const startJson = json
     setBusy('save')
     try {
       const r = await island.superRulesSave(json)
       if (r.ok) {
         const saved = r.rules || draft
-        setDraft(clone(saved)); setSavedNames(saved.rules.map(rule => rule.name))
+        const changedDuring = jsonRef.current !== startJson
+        setSavedNames(saved.rules.map(rule => rule.name))
+        // 保存期间的新编辑保留在草稿里，不能拿旧结果覆盖并标成干净
+        if (!changedDuring) { setDraft(clone(saved)); setDirty(false) }
         if (pendingSide) onProfileSave(pendingSide)
-        setPendingSide(null); setDirty(false); setCheck({ ok: true })
+        setPendingSide(null); setCheck({ ok: true })
         const formats = await syncSourceFormats(saved)
-        setToast(formats.ok
-          ? { ok: true, text: `已保存${r.backupPath ? `（原文件备份：${r.backupPath.split(/[\\/]/).pop()}）` : ''} · 中台几秒内自动生效${formats.moved ? ' · 入站映射已迁移' : ''}${formats.renamed ? ' · 来源编号已变，旧 API 密钥不会自动迁移，请为新编号重新生成' : ''}${formats.jsonChanged ? ' · 来源编号集合经 JSON 编辑变化：JSON 改名不会迁移映射/密钥，请改用来源卡或重新保存映射' : ''}` }
-          : { ok: false, text: `规则已保存，但入站映射未同步：${formats.error || '未知原因'}` })
+        if (changedDuring) {
+          setToast({ ok: true, text: '已保存点击时的版本；保存期间的新编辑已保留，请再次保存' })
+        } else {
+          setToast(formats.ok
+            ? { ok: true, text: `已保存${r.backupPath ? `（原文件备份：${r.backupPath.split(/[\\/]/).pop()}）` : ''} · 中台几秒内自动生效${formats.moved ? ' · 入站映射已迁移' : ''}${formats.renamed ? ' · 来源编号已变，旧 API 密钥不会自动迁移，请为新编号重新生成' : ''}${formats.jsonChanged ? ' · 来源编号集合经 JSON 编辑变化：JSON 改名不会迁移映射/密钥，请改用来源卡或重新保存映射' : ''}` }
+            : { ok: false, text: `规则已保存，但入站映射未同步：${formats.error || '未知原因'}` })
+        }
         onSaved?.()
       } else {
         setCheck({ ok: false, error: r.error })

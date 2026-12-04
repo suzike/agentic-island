@@ -510,7 +510,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
   }
 
   return (
-    <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18, background: 'rgba(0,0,0,.5)' }}>
+    <div onClick={() => { if (!busy) onClose() }} style={{ position: 'fixed', inset: 0, zIndex: 60, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18, background: 'rgba(0,0,0,.5)' }}>
       <motion.div
         data-export-studio
         variants={overlayPop}
@@ -527,7 +527,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
               高清图片 · 文字与配图一起导出 · {pages.length > 1 ? `长内容自动拆成 ${pages.length} 张` : '单张'}
             </div>
           </div>
-          <button onClick={onClose} className="hv" title="关闭" style={{ width: 26, height: 26, border: 'none', borderRadius: R.sm, background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}>
+          <button onClick={() => { if (!busy) onClose() }} className="hv" title={busy ? '导出中，完成后再关闭' : '关闭'} disabled={busy} style={{ width: 26, height: 26, border: 'none', borderRadius: R.sm, background: 'transparent', color: ink(3), cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.45 : 1, display: 'grid', placeItems: 'center' }}>
             <X size={14} />
           </button>
         </div>
@@ -589,7 +589,7 @@ export function ExportCardStudio({ blocks, title, onClose }: { blocks: Block[]; 
               {format === 'auto' ? (
                 <div style={{ display: 'flex', gap: 4, marginTop: 5 }}>
                   {AUTO_WIDTHS.map((w) => (
-                    <Chip key={w} active={autoWidth === w} onClick={() => setAutoWidth(w)} style={{ fontSize: 10 }}>{w}</Chip>
+                    <Chip key={w} active={autoWidth === w} onClick={() => { if (!busy) setAutoWidth(w) }} style={{ fontSize: 10 }}>{w}</Chip>
                   ))}
                 </div>
               ) : null}

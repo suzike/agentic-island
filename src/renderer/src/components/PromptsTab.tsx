@@ -18,6 +18,9 @@ import { buildGroupTree, extractVars, fillTemplate, langgptSections, tokenEstima
 import { tidyPromptText, parsePromptPack, parsePromptsCsv, buildPromptsCsv, planPromptsCsvImport } from '../logic/promptTidy'
 import { ANALYSIS_METHOD_GROUPS, type AnalysisMethodGroup } from '../logic/methodologies'
 import { PROMPT_TIDY_SYSTEM, parseAiTidy, PROMPT_POLISH_SYSTEM, polishInstruction, parseAiPolish, POLISH_PRESETS, PROMPT_AUDIT_SYSTEM, PROMPT_DRAFT_SYSTEM, parseAiDraft, PROMPT_SEARCH_SYSTEM, searchIndexLines, parseAiSearch, PROMPT_META_SYSTEM, parseAiMeta, parseAiAudit, type AiAuditIssue, type AiTidyResult, type AiPolishResult, type AiDraftResult } from '../logic/promptAi'
+
+// 编辑草稿跨分区切换保留（组件卸载/重挂不丢未保存内容）；模块级而非 useRef
+const promptDraftStash = new Map<string, Prompt>()
 import { Markdown } from './Markdown'
 import { island } from '../bridge'
 
@@ -247,7 +250,10 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const saveDraft = (): void => {
     if (!draft) return
     const prev = prompts.find((x) => x.id === draft.id)
-    if (prev && prev.locked) { setEditing(false); setDraft(null); return }
+    if (prev && prev.locked) {
+      setImportNote('该提示词已锁定，未保存；先解锁再编辑')
+      setEditing(false); setDraft(null); return
+    }
     update((l) => ({
       ...l,
       prompts: l.prompts.map((x) => {
@@ -259,7 +265,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
       })
     }))
     setEditing(false); setDraft(null)
-    if (draft) draftStash.current.delete(draft.id)
+    if (draft) promptDraftStash.delete(draft.id)
   }
   const tidyAndSave = (item: Prompt): void => {
     const tidied = tidyPromptText(item.body)
@@ -327,7 +333,10 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
     // 本应用自己的整库备份：保留 id/分组/标签/kind/版本等结构，按 id 或 title+body 幂等合并
     let own: { version?: number; groups?: unknown; prompts?: unknown } | null = null
     try { own = JSON.parse(text) as { version?: number; groups?: unknown; prompts?: unknown } } catch { own = null }
-    if (own && own.version === 1 && Array.isArray(own.groups) && Array.isArray(own.prompts)) {
+    // PromptPack（外部提示词包）也有 {version, groups, prompts}，必须靠 id/label 与整库备份区分；
+    // 否则 pack 会走整库分支，分组不按名称合并、parentId 也不拉平。
+    const isPackShape = !!own && (typeof (own as { id?: unknown }).id === 'string' || typeof (own as { label?: unknown }).label === 'string')
+    if (own && !isPackShape && own.version === 1 && Array.isArray(own.groups) && Array.isArray(own.prompts)) {
       const existingIds = new Set(prompts.map((x) => x.id))
       const keys = new Set(prompts.map((x) => `${x.title}\u0000${x.body}`))
       const groupIds = new Set(groups.map((g) => g.id))
@@ -412,27 +421,35 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const [aiBusy, setAiBusy] = useState<string | null>(null)
   const [aiTidy, setAiTidy] = useState<{ before: string; after: AiTidyResult; targetId: string } | null>(null)
   const [aiPolish, setAiPolish] = useState<{ before: string; after: AiPolishResult; targetId: string } | null>(null)
-  const [aiDraft, setAiDraft] = useState<{ before: string; after: AiDraftResult } | null>(null)
+  const [aiDraft, setAiDraft] = useState<{ before: string; after: AiDraftResult; targetId: string } | null>(null)
   const [aiSearchHits, setAiSearchHits] = useState<string[] | null>(null)
+  // 对比面板只展示当前选中条目的结果：切到 B 时不能把 A 的 before/after 挂到 B 下
+  const aiCompare = aiTidy && aiTidy.targetId === sel?.id ? aiTidy : aiPolish && aiPolish.targetId === sel?.id ? aiPolish : null
   // 编辑中的草稿按提示词 id 暂存：切换条目/新建后再回来不会丢未保存内容
-  const draftStash = useRef(new Map<string, Prompt>())
-  const stashEditing = (): void => { if (editing && draft) draftStash.current.set(draft.id, draft) }
-  const llm = (system: string, user: string): Promise<{ text?: string } | null> => island.llmComplete(p.cfg, system, user, true)
+  const aiSearchSeq = useRef(0)
+  const stashEditing = (): void => { if (editing && draft) promptDraftStash.set(draft.id, draft) }
+  const llm = (system: string, user: string): Promise<{ ok?: boolean; text?: string; error?: string; truncated?: boolean } | null> => island.llmComplete(p.cfg, system, user, true)
 
   const runAiTidy = async (item: Prompt): Promise<void> => {
     setAiBusy('tidy')
     try {
       const res = await llm(PROMPT_TIDY_SYSTEM, item.body)
-      const parsed = res?.text ? parseAiTidy(res.text) : null
+      if (!res?.text) { setImportNote(res?.error ? `AI 结构化失败：${res.error}` : 'AI 结构化失败，请检查模型配置'); return }
+      if (res.truncated) { setImportNote('AI 输出达到长度上限（已截断），未应用；请缩短提示词或分段处理'); return }
+      const parsed = parseAiTidy(res.text)
       if (parsed) setAiTidy({ before: item.body, after: parsed, targetId: item.id })
+      else setImportNote('AI 返回格式无法解析，未应用（可重试）')
     } finally { setAiBusy(null) }
   }
   const runAiPolish = async (item: Prompt, presetId: string, custom?: string): Promise<void> => {
     setAiBusy('polish')
     try {
       const res = await llm(PROMPT_POLISH_SYSTEM, polishInstruction(presetId, custom) + '\n\n' + item.body)
-      const parsed = res?.text ? parseAiPolish(res.text) : null
+      if (!res?.text) { setImportNote(res?.error ? `AI 润色失败：${res.error}` : 'AI 润色失败，请检查模型配置'); return }
+      if (res.truncated) { setImportNote('AI 输出达到长度上限（已截断），未应用；请缩短提示词或分段处理'); return }
+      const parsed = parseAiPolish(res.text)
       if (parsed) setAiPolish({ before: item.body, after: parsed, targetId: item.id })
+      else setImportNote('AI 返回格式无法解析，未应用（可重试）')
     } finally { setAiBusy(null) }
   }
   // P1-4 AI 起草（P6 协议，已 import）：编辑器正文 = 意图描述；产出必经 before/after 确认（R4，与润色同族）
@@ -440,14 +457,20 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
     if (!draft || !draft.body.trim() || aiBusy) return
     setAiBusy('draft')
     try {
+      const id = draft.id
       const res = await llm(PROMPT_DRAFT_SYSTEM, `意图描述：\n${draft.body.slice(0, 2000)}`)
-      const parsed = res?.text ? parseAiDraft(res.text) : null
-      if (parsed) setAiDraft({ before: draft.body, after: parsed })
+      if (!res?.text) { setImportNote(res?.error ? `AI 起草失败：${res.error}` : 'AI 起草失败，请检查模型配置'); return }
+      if (res.truncated) { setImportNote('AI 输出达到长度上限（已截断），未应用'); return }
+      const parsed = parseAiDraft(res.text)
+      if (parsed) setAiDraft({ before: draft.body, after: parsed, targetId: id })
+      else setImportNote('AI 返回格式无法解析，未应用（可重试）')
     } finally { setAiBusy(null) }
   }
   const acceptAi = (): void => {
     // 起草作用于编辑器草稿（不进版本历史；未保存前随时可改）
     if (aiDraft) {
+      // 结果只在发起时的草稿上可采纳，避免切到另一条后把 A 的内容写进 B
+      if (!draft || draft.id !== aiDraft.targetId) { setAiDraft(null); return }
       setDraft((d) => (d ? { ...d, title: aiDraft.after.title || d.title, body: aiDraft.after.body, summary: aiDraft.after.summary || d.summary, tags: aiDraft.after.tags.length ? aiDraft.after.tags : d.tags } : d))
       setAiDraft(null)
       return
@@ -455,8 +478,8 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
     const apply = (targetId: string, body: string, origin: string, extra?: Partial<Prompt>): void => {
       update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === targetId ? { ...x, body, updatedAt: Date.now(), versions: [...(x.versions || []), { id: `v-${Date.now()}`, body: x.body, at: Date.now(), origin }], ...extra } : x)) }))
     }
-    if (aiTidy) { apply(aiTidy.targetId, aiTidy.after.body, 'ai-tidy', { title: aiTidy.after.title, summary: aiTidy.after.summary, tags: aiTidy.after.tags, vars: aiTidy.after.vars }); setAiTidy(null) }
-    if (aiPolish) { apply(aiPolish.targetId, aiPolish.after.body, 'ai-polish'); setAiPolish(null) }
+    if (aiTidy && aiTidy.targetId === sel?.id) { apply(aiTidy.targetId, aiTidy.after.body, 'ai-tidy', { title: aiTidy.after.title, summary: aiTidy.after.summary, tags: aiTidy.after.tags, vars: aiTidy.after.vars }); setAiTidy(null) }
+    if (aiPolish && aiPolish.targetId === sel?.id) { apply(aiPolish.targetId, aiPolish.after.body, 'ai-polish'); setAiPolish(null) }
   }
   // §2 硬约束4：目录索引 >300 条分批发（每批一次请求，结果合并），不再静默截断
   const AI_INDEX_CHUNK = 300
@@ -469,20 +492,32 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   }
   const runAiSearch = async (): Promise<void> => {
     const pool = prompts.filter((x) => !x.trashed)
+    const q = query.trim()
     if (!pool.length) return
+    if (!q) { setImportNote('先输入搜索需求，再让 AI 语义搜索'); return }
+    const seq = ++aiSearchSeq.current
     setAiBusy('search')
     const ids: string[] = []
+    let failed = 0
     try {
       for (const index of chunkIndex(pool)) {
-        const res = await llm(PROMPT_SEARCH_SYSTEM, `需求：${query}
+        const res = await llm(PROMPT_SEARCH_SYSTEM, `需求：${q}
 
 目录：
 ${index}`)
+        if (seq !== aiSearchSeq.current) return // 查询已变化：旧结果不得盖到新关键词上
         const parsed = res?.text ? parseAiSearch(res.text) : null
         if (parsed) ids.push(...parsed.ids)
+        else failed++
       }
-      if (ids.length) setAiSearchHits([...new Set(ids)])
-    } finally { setAiBusy(null) }
+      if (seq !== aiSearchSeq.current) return
+      if (ids.length) {
+        setAiSearchHits([...new Set(ids)])
+        if (failed) setImportNote(`AI 搜索有 ${failed} 个分块失败，结果可能不完整`)
+      } else {
+        setImportNote(failed ? 'AI 语义搜索失败，请检查模型配置或稍后重试' : 'AI 语义搜索无匹配结果')
+      }
+    } finally { if (seq === aiSearchSeq.current) setAiBusy(null) }
   }
   const runAiMeta = async (item: Prompt): Promise<void> => {
     setAiBusy('meta')
@@ -524,7 +559,7 @@ ${index}`)
   const listPrompts = useMemo(() => {
     if (aiSearchHits) {
       const rank = new Map(aiSearchHits.map((id, i) => [id, i]))
-      return prompts.filter((x) => !x.trashed && rank.has(x.id)).sort((a, b) => (rank.get(a.id) || 99) - (rank.get(b.id) || 99))
+      return prompts.filter((x) => !x.trashed && rank.has(x.id)).sort((a, b) => (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99))
     }
     if (query.trim()) return searchPrompts(prompts, query).map((h) => h.prompt)
     let pool = prompts.filter((x) => !x.trashed)
@@ -535,7 +570,7 @@ ${index}`)
   const [page, setPage] = useState(8)
   useEffect(() => { setPage(8) }, [query, groupId, showTrash])
   // 用户改了搜索词/分组/回收站视图就退出 AI 语义结果，否则筛选永远被这组 id 接管
-  useEffect(() => { setAiSearchHits(null) }, [query, groupId, showTrash])
+  useEffect(() => { aiSearchSeq.current++; setAiSearchHits(null) }, [query, groupId, showTrash])
   // 切分组/搜索/回收站过滤后，选中项不在当前列表 → 清除选中（右侧不再挂过滤掉的旧提示词；编辑中的草稿不受影响）
   useEffect(() => {
     if (editing || !selId) return
@@ -648,7 +683,12 @@ ${index}`)
         const affected = new Set<string>([id])
         let changed = true
         while (changed) { changed = false; for (const g of l.groups) if (g.parentId && affected.has(g.parentId) && !affected.has(g.id)) { affected.add(g.id); changed = true } }
-        return { ...l, groups: l.groups.filter((g) => !affected.has(g.id)), prompts: l.prompts.map((x) => (affected.has(x.groupId || '') ? { ...x, trashed: true, trashedAt: Date.now() } : x)) }
+        return {
+          ...l,
+          groups: l.groups.filter((g) => !affected.has(g.id)),
+          // 锁定条目不能被删分组的连带操作静默回收：移到未分组，仍可从「全部」找回
+          prompts: l.prompts.map((x) => (affected.has(x.groupId || '') ? (x.locked ? { ...x, groupId: null } : { ...x, trashed: true, trashedAt: Date.now() }) : x))
+        }
       })}
       onToggle={(id) => update((l) => ({ ...l, groups: l.groups.map((g) => (g.id === id ? { ...g, collapsed: !g.collapsed } : g)) }))}
       onDropOn={(movedId, targetId) => { if (!movedId || movedId === targetId) return; update((l) => ({ ...l, groups: l.groups.map((g) => (g.id === movedId ? { ...g, parentId: targetId } : g)) })) }}
@@ -679,7 +719,7 @@ ${index}`)
                 onClick={() => {
                   if (multi) { toggleCheck(item.id); return } // 多选模式：整行即切换勾选
                   stashEditing()
-                  const saved = draftStash.current.get(item.id)
+                  const saved = promptDraftStash.get(item.id)
                   setSelId(item.id); setAiDraft(null)
                   if (saved) { setDraft(saved); setEditing(true) } else { setEditing(false); setDraft(null) }
                 }}
@@ -738,7 +778,7 @@ ${index}`)
                 />
                 {draftVars.length > 0 && <Badge color="purple" style={{ flex: 'none', marginTop: 5 }}>{'{{}}'} {draftVars.length}</Badge>}
                 <Button sm onClick={saveDraft}>保存</Button>
-                <IconButton icon={Ico.close} title="取消编辑" onClick={() => { if (draft) draftStash.current.delete(draft.id); setEditing(false); setDraft(null); setAiDraft(null) }} size={24} style={{ flex: 'none', marginTop: 3 }} />
+                <IconButton icon={Ico.close} title="取消编辑" onClick={() => { if (draft) promptDraftStash.delete(draft.id); setEditing(false); setDraft(null); setAiDraft(null) }} size={24} style={{ flex: 'none', marginTop: 3 }} />
               </>
             ) : sel ? (
               <>
@@ -810,7 +850,7 @@ ${index}`)
                   <VarPreview body={draft.body} maxHeight={130} />
                 </div>
               )}
-              {aiDraft && (
+              {aiDraft && draft?.id === aiDraft.targetId && (
                 <div style={{ borderTop: hairline(0.08), background: fill(1), borderRadius: R.md, padding: SP.sm + 2, marginTop: SP.xs, display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{ ...text.overline(), flex: 1 }}>AI 起草（before / after）· 采用后回填编辑器</span>
@@ -1002,17 +1042,17 @@ ${index}`)
                   ))}
                 </div>
               )}
-              {(aiTidy || aiPolish) && (
+              {aiCompare && (
                 <div style={{ flex: 'none', padding: SP.sm + 2, marginBottom: SP.xs, background: fill(1), borderRadius: R.md, display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ ...text.overline(), flex: 1, minWidth: 40 }}>{aiTidy ? 'AI 结构化重组（before / after）' : 'AI 润色对比'}</span>
-                    {aiPolish && <span style={{ ...text.faint(), fontSize: 10.5 }}>{aiPolish.after.changes.join(' · ')}</span>}
+                    <span style={{ ...text.overline(), flex: 1, minWidth: 40 }}>{aiTidy && aiCompare === aiTidy ? 'AI 结构化重组（before / after）' : 'AI 润色对比'}</span>
+                    {aiPolish && aiCompare === aiPolish && <span style={{ ...text.faint(), fontSize: 10.5 }}>{aiPolish.after.changes.join(' · ')}</span>}
                     <Button sm onClick={acceptAi}>采用</Button>
                     <Button variant="ghost" sm onClick={() => { setAiTidy(null); setAiPolish(null); setAiDraft(null) }}>放弃</Button>
                   </div>
                   <div style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', gap: 8, minHeight: 120, maxHeight: 220 }}>
-                    <div className="ai-scroll" style={{ flex: 1, overflow: 'auto', background: fill(2), borderRadius: R.sm, padding: 8, ...text.mono(11), color: ink(2), whiteSpace: 'pre-wrap' }}>{(aiTidy || aiPolish)!.before}</div>
-                    <div className="ai-scroll" style={{ flex: 1, overflow: 'auto', background: fill(2), borderRadius: R.sm, padding: 8, ...text.mono(11), color: ink(1), whiteSpace: 'pre-wrap' }}>{aiTidy ? aiTidy.after.body : aiPolish!.after.body}</div>
+                    <div className="ai-scroll" style={{ flex: 1, overflow: 'auto', background: fill(2), borderRadius: R.sm, padding: 8, ...text.mono(11), color: ink(2), whiteSpace: 'pre-wrap' }}>{aiCompare.before}</div>
+                    <div className="ai-scroll" style={{ flex: 1, overflow: 'auto', background: fill(2), borderRadius: R.sm, padding: 8, ...text.mono(11), color: ink(1), whiteSpace: 'pre-wrap' }}>{aiCompare.after.body}</div>
                   </div>
                 </div>
               )}

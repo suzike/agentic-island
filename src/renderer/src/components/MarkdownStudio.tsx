@@ -26,7 +26,7 @@ interface Props {
   onClose: () => void
   onSave: (title: string, md: string) => void
   /** AI 增强：对选区/全文执行 AI 操作 */
-  onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string }>
+  onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string; truncated?: boolean }>
   llmReady: boolean
 }
 
@@ -179,18 +179,22 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   // onSave 由父组件内联传入（每次父级渲染都是新引用），直接进依赖会让 1.5s 计时器被反复重置、永远不触发
   const saveRef = useRef(onSave)
   saveRef.current = onSave
-  useEffect(() => {
-    if (!autoSave || !dirty) return
-    const t = setTimeout(() => { saveRef.current(title.trim() || '未命名文档', md); setDirty(false) }, 1500)
-    return () => clearTimeout(t)
-  }, [autoSave, dirty, md, title])
-  // 任何关闭路径（Esc 让位、外部打开链接、父组件卸载）都要落稿：不能只在 X 按钮里保存
+  // 任何关闭路径（Esc 让位、外部打开链接、父组件卸载）都要落稿：不能只在 X 按钮里保存。
+  // 用 dirtyRef 作为「已落稿」闸门：新建文档第一次保存会分配 id，若关闭时再落一次就会生成重复便签。
   const titleRef = useRef(title); titleRef.current = title
   const mdRef = useRef(md); mdRef.current = md
   const dirtyRef = useRef(dirty); dirtyRef.current = dirty
-  useEffect(() => () => {
-    if (dirtyRef.current) saveRef.current(titleRef.current.trim() || '未命名文档', mdRef.current)
-  }, [])
+  const persist = (): void => {
+    if (!dirtyRef.current) return
+    dirtyRef.current = false
+    saveRef.current(titleRef.current.trim() || '未命名文档', mdRef.current)
+  }
+  useEffect(() => {
+    if (!autoSave || !dirty) return
+    const t = setTimeout(() => { persist(); setDirty(false) }, 1500)
+    return () => clearTimeout(t)
+  }, [autoSave, dirty, md, title])
+  useEffect(() => () => { persist() }, [])
 
   const wrapSel = (before: string, after = '', ph = '文字'): void => {
     const ta = taRef.current; if (!ta) return
@@ -306,7 +310,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
     const target = (hasSel ? md.slice(s, e) : md).trim()
     if (!target) { flash('没有内容可处理'); return }
     setAiBusy(a.label)
-    let r: { ok: boolean; text?: string; error?: string }
+    let r: { ok: boolean; text?: string; error?: string; truncated?: boolean }
     try {
       r = await onAI(a.sys, a.wrap(target))
     } catch (err) {
@@ -316,6 +320,8 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
     }
     setAiBusy(null); setAiMenu(false)
     if (!r.ok || !r.text) { flash(r.error || 'AI 处理失败'); return }
+    // 替换型动作输出被截断时不能落地：会把后半篇正文静默删掉
+    if (r.truncated) { flash('AI 输出达到长度上限（已截断），未应用；请缩小选区或分段处理'); return }
     const out = r.text.trim().replace(/^```(?:markdown|md)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim()
     setDirty(true)
     if (a.mode === 'title') { setTitle(out.split('\n')[0].replace(/^#+\s*/, '').slice(0, 40)); flash('✓ 已生成标题'); return }
@@ -326,6 +332,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   }
   const save = async (): Promise<void> => {
     const t = title.trim() || '未命名文档'
+    dirtyRef.current = false
     onSave(t, md); setDirty(false)
     if (filePath) {
       try {
@@ -342,7 +349,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   }
   const openFile = async (): Promise<void> => {
     // 打开文件会整体替换正文：先把未保存修改落回便签，避免静默丢失
-    if (dirty) { saveRef.current(title.trim() || '未命名文档', md); setDirty(false) }
+    if (dirty) { persist(); setDirty(false) }
     try {
       const r = await island.openMdFile()
       if (r.ok && typeof r.content === 'string') { setMd(r.content); setFilePath(r.path); setTitle((r.name || '').replace(/\.(md|markdown|txt|mdx)$/i, '')); setDirty(false); flash('✓ 已打开 ' + r.name) }
@@ -683,7 +690,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
             )}
           </div>
           <Button sm variant="primary" icon={Save} onClick={() => void save()} title="保存（Ctrl+S）" style={{ flex: 'none' }}>保存</Button>
-          <IconButton icon={X} onClick={() => { onSave(title, md); onClose() }} title="关闭（自动保存到便签）" size={27} style={{ flex: 'none' }} />
+          <IconButton icon={X} onClick={() => { persist(); onClose() }} title="关闭（自动保存到便签）" size={27} style={{ flex: 'none' }} />
         </div>
         {/* 阅读排版调节条 */}
         {mode === 'read' && !zen && (

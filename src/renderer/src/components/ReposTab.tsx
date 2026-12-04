@@ -66,13 +66,15 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
   const [status, setStatus] = useState<Record<string, GitInfo>>({})
   const [draft, setDraft] = useState('')
   const reposRef = useRef(repos); reposRef.current = repos
-  const requestRef = useRef('')
+  // 热门与搜索各用独立请求 id：搜索开始不能把热门首载结果判为过期丢掉
+  const trendingReqRef = useRef('')
+  const searchReqRef = useRef('')
 
   const nextRequestId = (kind: string): string => `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
   const cancelLoading = (): void => {
-    const id = requestRef.current
-    requestRef.current = ''
-    if (id) void island.githubCancel(id).catch(() => {})
+    const ids = [trendingReqRef.current, searchReqRef.current].filter(Boolean)
+    trendingReqRef.current = ''; searchReqRef.current = ''
+    for (const id of ids) void island.githubCancel(id).catch(() => {})
     setLoading(false)
     setSlow(false)
     setErr('已取消加载，可重试')
@@ -122,40 +124,46 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
   useEffect(() => {
     if (view !== 'trending' || trendingCache[range]) return
     const id = nextRequestId('trending')
-    requestRef.current = id
+    trendingReqRef.current = id
     setLoading(true); setSlow(false); setErr('')
     const slowTimer = window.setTimeout(() => setSlow(true), 3000)
     island.githubTrendingRepos(range, githubToken, id).then((r) => {
-      if (requestRef.current !== id) return
+      if (trendingReqRef.current !== id) return
       if (r.ok) setTrendingCache((c) => ({ ...c, [range]: r.repos || [] }))
       else if (r.error !== '已取消加载') setErr(r.error || '加载失败')
-    }).catch((e) => { if (requestRef.current === id) setErr(e instanceof Error ? e.message : String(e)) }).finally(() => {
+    }).catch((e) => { if (trendingReqRef.current === id) setErr(e instanceof Error ? e.message : String(e)) }).finally(() => {
       window.clearTimeout(slowTimer)
-      if (requestRef.current === id) { requestRef.current = ''; setLoading(false); setSlow(false) }
+      if (trendingReqRef.current === id) { trendingReqRef.current = ''; setLoading(false); setSlow(false) }
     })
-    return () => { window.clearTimeout(slowTimer); if (requestRef.current === id) { void island.githubCancel(id).catch(() => {}); requestRef.current = '' } }
+    return () => { window.clearTimeout(slowTimer); if (trendingReqRef.current === id) { void island.githubCancel(id).catch(() => {}); trendingReqRef.current = '' } }
   }, [view, range, githubToken, trendingCache])
   const refreshTrending = (): void => { setTrendingCache((c) => { const n = { ...c }; delete n[range]; return n }) }
   const doSearch = (): void => {
     const q = searchQ.trim(); if (!q) { setSearchResults(null); return }
     const id = nextRequestId('search')
-    requestRef.current = id
+    searchReqRef.current = id
     setLoading(true); setSlow(false); setErr('')
     const slowTimer = window.setTimeout(() => setSlow(true), 3000)
     island.githubSearch(q, githubToken, id).then((r) => {
-      if (requestRef.current !== id) return
+      if (searchReqRef.current !== id) return
       if (r.ok) setSearchResults(r.repos || [])
       else if (r.error !== '已取消加载') setErr(r.error || '搜索失败')
     }).finally(() => {
       window.clearTimeout(slowTimer)
-      if (requestRef.current === id) { requestRef.current = ''; setLoading(false); setSlow(false) }
+      if (searchReqRef.current === id) { searchReqRef.current = ''; setLoading(false); setSlow(false) }
     })
   }
 
   const connect = (): void => {
     const t = tokenInput.trim(); if (!t) return
     setLoading(true); setErr('')
-    island.githubMyRepos(t).then((r) => { setLoading(false); if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []); onSetToken(t) } else setErr(r.error || '连接失败') })
+    island.githubMyRepos(t)
+      .then((r) => {
+        if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []); onSetToken(t) }
+        else setErr(r.error || '连接失败，请检查 Token 与网络')
+      })
+      .catch((e) => setErr(`连接失败：${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => setLoading(false))
   }
   // 已保存 Token 时进入分区/重启后自动恢复连接（组件卸载会清空本地 state，之前必须手动重连）
   useEffect(() => {
@@ -163,8 +171,14 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
     setTokenInput(githubToken)
     setLoading(true)
     island.githubMyRepos(githubToken)
-      .then((r) => { if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []) } })
-      .catch(() => { /* 失败保持未连接，用户可以手动重试 */ })
+      .then((r) => {
+        if (r.ok) { setMyUser(r.user || null); setMyRepos(r.repos || []) }
+        else {
+          setErr(`已保存的 GitHub Token 已失效：${r.error || '认证失败'}，请重新连接`)
+          if (/401|unauthor|bad credentials/i.test(r.error || '')) onSetToken('')
+        }
+      })
+      .catch(() => { /* 网络失败保持未连接，用户可以手动重试 */ })
       .finally(() => setLoading(false))
     // myUser 变化后不再重复触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,24 +186,35 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
   const explain = async (repo: GitHubRepo): Promise<void> => {
     if (!llmReady) { setErr('请先配置问答模型'); return }
     setAiBusy(repo.fullName)
-    const rd = await island.githubReadme(repo.owner, repo.name, githubToken)
-    const body = rd.ok && rd.text ? rd.text : repo.desc
-    const r = await onAI(
-      '你是资深工程师+技术选型顾问。基于 README 详细解读这个开源项目,用 Markdown 分小节输出(简体中文),要具体、有信息量:\n' +
-      '## 它是什么（2-3 句定位）\n## 核心功能与亮点（要点列表,尽量具体）\n## 技术栈/架构（用了什么、怎么实现）\n## 典型使用场景\n## 上手难度与注意点\n## 一句话评价（值不值得关注、适合谁）\n' +
-      '不要空话套话,抓 README 里的真实信息。',
-      `项目 ${repo.fullName}（⭐${repo.stars} · fork ${repo.forks} · ${repo.language || '未知'}${repo.topics.length ? ' · ' + repo.topics.join('/') : ''}）\n\nREADME:\n${body.slice(0, 7000)}`
-    )
-    setAiBusy(null)
-    if (r.ok && r.text) setAiSummary((s) => ({ ...s, [repo.fullName]: r.text!.trim() }))
+    setErr('')
+    try {
+      const rd = await island.githubReadme(repo.owner, repo.name, githubToken)
+      const body = rd.ok && rd.text ? rd.text : repo.desc
+      const r = await onAI(
+        '你是资深工程师+技术选型顾问。基于 README 详细解读这个开源项目,用 Markdown 分小节输出(简体中文),要具体、有信息量:\n' +
+        '## 它是什么（2-3 句定位）\n## 核心功能与亮点（要点列表,尽量具体）\n## 技术栈/架构（用了什么、怎么实现）\n## 典型使用场景\n## 上手难度与注意点\n## 一句话评价（值不值得关注、适合谁）\n' +
+        '不要空话套话,抓 README 里的真实信息。',
+        `项目 ${repo.fullName}（⭐${repo.stars} · fork ${repo.forks} · ${repo.language || '未知'}${repo.topics.length ? ' · ' + repo.topics.join('/') : ''}）\n\nREADME:\n${body.slice(0, 7000)}`
+      )
+      if (r.ok && r.text) setAiSummary((s) => ({ ...s, [repo.fullName]: r.text!.trim() }))
+      else setErr(`AI 解读失败：${r.error || '模型未返回内容'}`)
+    } catch (e) {
+      setErr(`AI 解读失败：${e instanceof Error ? e.message : String(e)}`)
+    } finally { setAiBusy(null) }
   }
   const doRecommend = async (): Promise<void> => {
-    if (!llmReady || !trending.length) { setErr('请先配置模型'); return }
+    if (!llmReady) { setErr('请先配置问答模型'); return }
+    if (!trending.length) { setErr('热门列表还没加载完成，请稍后重试'); return }
     setRecBusy(true)
-    const list = trending.slice(0, 15).map((r) => `- ${r.fullName}（⭐${r.stars} · ${r.language}）：${r.desc}`).join('\n')
-    const r = await onAI(`你是技术雷达助手。用户关注：${interests || '软件工程与 AI'}。从下面热门项目里挑最相关的 3-5 个,每个一句话说为何值得关注,用 Markdown 列表。`, list)
-    setRecBusy(false)
-    if (r.ok && r.text) setRecommend(r.text.trim())
+    setErr('')
+    try {
+      const list = trending.slice(0, 15).map((r) => `- ${r.fullName}（⭐${r.stars} · ${r.language}）：${r.desc}`).join('\n')
+      const r = await onAI(`你是技术雷达助手。用户关注：${interests || '软件工程与 AI'}。从下面热门项目里挑最相关的 3-5 个,每个一句话说为何值得关注,用 Markdown 列表。`, list)
+      if (r.ok && r.text) setRecommend(r.text.trim())
+      else setErr(`AI 推荐失败：${r.error || '模型未返回内容'}`)
+    } catch (e) {
+      setErr(`AI 推荐失败：${e instanceof Error ? e.message : String(e)}`)
+    } finally { setRecBusy(false) }
   }
 
   // Top 语言分布（trending 或我的仓库）

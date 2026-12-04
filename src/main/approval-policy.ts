@@ -10,7 +10,23 @@ export const DEFAULT_APPROVAL_POLICY: ApprovalPolicy = { enabled: false, rules: 
 /** 自动放行不能覆盖的破坏性命令（与设置页"危险命令仍强制确认"一致）。
  *  只在命令位置匹配 rm 等短命令，避免 `git commit -m "fix rm bug"` 之类文本误伤；
  *  `--force-with-lease` 是安全强推，不算危险；/dev/null、/dev/zero 是正常重定向。 */
-export const APPROVAL_DANGER_RE = /(?:^|[;&|]\s*)(?:rm\s+(?:-[a-z]+\s+)*\S+|remove-item\b|del\s+\/[fqs]|erase\s|rd\s+\/[sq]|rmdir\s|format\s+[a-z]:|diskpart\b|reg\s+(?:add|delete)\b|shutdown\b|reboot\b|taskkill\b|stop-process\b|sudo\s|dd\s+if=|mkfs\b|chmod\s+777\b|drop\s+table\b|truncate\s+table\b)|\bfind\b[^\n]*\s-delete\b|\bgit\b[^\n]*(?:push[^\n]*\s(?:--force(?!-with-lease)|-f)\b|reset\s+--hard|clean\s+-[a-z]*f|restore\s+[^\n]*(?:--\s+\.|\.\s*$)|checkout\s+--\s+\.)|\b&gt;\s*\/(?:dev|etc)\/(?!null\b|zero\b)/i
+export const APPROVAL_DANGER_RE = new RegExp(
+  [
+    // 命令位置（行首 / 换行 / ; & | / 包装器 -- 之后）的破坏性命令；
+    // PowerShell 别名 rm/ri/del/erase/rd/rmdir 与 Remove-Item 同等对待。
+    '(?:^|[\\n;&|]|\\s--\\s+)\\s*(?:rm|ri|del|erase|rd|rmdir)\\s+(?:-\\S+\\s+)*\\S+',
+    '(?:^|[\\n;&|])\\s*(?:remove-item|format|diskpart|reg\\s+(?:add|delete)|shutdown|reboot|taskkill|stop-process|sudo|dd\\s+if=|mkfs|chmod\\s+777|drop\\s+table|truncate\\s+table)\\b',
+    // 解释器包装：bash -c / cmd /c / powershell -Command 内部出现破坏性命令
+    '(?:^|[\\n;&|])\\s*(?:bash|sh|zsh|cmd|powershell|pwsh)(?:\\.exe)?\\s+(?:-c|/c|-command)\\b[^\\n]*\\b(?:rm|ri|del|erase|rd|rmdir|remove-item)\\b',
+    '\\bfind\\b[^\\n]*\\s-delete\\b',
+    '\\bgit\\b[^\\n]*(?:push[^\\n]*\\s(?:--force(?!-with-lease)|-f)\\b|reset\\s+--hard|clean\\s+-[a-z]*f|restore\\s+[^\\n]*(?:--\\s+\\.|\\.\\s*$)|checkout\\s+--\\s+\\.)',
+    // 把输出重定向到设备/系统目录（/dev/null、/dev/zero 是正常用法）
+    '>\\s*/(?:dev|etc)/(?!null\\b|zero\\b)',
+    // 管道给 shell 解释执行
+    '\\|\\s*(?:bash|sh|zsh|ksh|powershell|pwsh|cmd)\\b'
+  ].join('|'),
+  'i'
+)
 
 /** 返回命中的放行规则原文；未启用/无命令/无命中返回 null。子串匹配、大小写不敏感。 */
 export function matchApprovalRule(policy: ApprovalPolicy, command?: string): string | null {
@@ -76,6 +92,9 @@ export function policyAutoDecision(agentId: string, command?: string): ApprovalA
   if (APPROVAL_DANGER_RE.test(command)) return null
   const sessionHit = sessionAllows.get(agentId)?.has(command)
   if (sessionHit) return record({ ts: Date.now(), command, rule: command, scope: 'session' })
+  // 策略规则是宽泛子串：含 shell 控制符/命令替换的命令一律回到人工审批，
+  // 否则 "npm test && curl … | sh" 这类链式命令会绕过规则命中后的危险词检查。
+  if (/[\n\r;&|`<>]|\$\(/.test(command)) return null
   const rule = matchApprovalRule(policy, command)
   if (rule) return record({ ts: Date.now(), command, rule, scope: 'rule' })
   return null

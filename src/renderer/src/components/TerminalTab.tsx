@@ -51,6 +51,9 @@ const sessions = new Map<string, Session>()
 const persisted = { tabs: [] as TermTab[], active: '' }
 const inputBuffers = new Map<string, string>()
 const historyStore: TerminalHistoryEntry[] = []
+// 历史 id 不能只用 Date.now()+数组长度：达到 500 条上限后长度恒定，
+// 同毫秒的多行粘贴会生成相同 id，删一条会误删整组。
+let historySeq = 0
 let commandObserver: ((id: string, command: string) => void) | null = null
 let cwdObserver: ((id: string, cwd: string) => void) | null = null
 // R8-1 git 脉冲观察者：命令完成 → 该 cwd 的仓库分区重查（App 节流）
@@ -61,6 +64,8 @@ let typedDangerObserver: ((id: string, command: string, pattern: string) => void
 // R7 多行粘贴守卫：paste() 在模块级 getSession 内，确认弹窗在组件层——经此桥接
 let pasteGuardRequest: ((request: { text: string; lines: number; firstLine: string }) => void) | null = null
 const outputTails = new Map<string, string>()
+// OSC 633;D 退出码可能被 PTY 分片拆开：保留未完成的尾部，下一 chunk 拼上再解析
+const exitCarry = new Map<string, string>()
 const observedCwds = new Map<string, string>()
 const restoredSnapshots = new Map<string, { text: string; at?: number }>()
 const pendingStartupCommands = new Map<string, string[]>()
@@ -317,8 +322,10 @@ async function suspendSession(id: string, thresholdMin: number): Promise<void> {
   if (!s || suspendedSessions.has(id)) return
   const alive = await island.ptySuspend(id).catch(() => false)
   if (!alive) return // PTY 已自行退出（[[会话已退出]]提示已写过）：无事可挂
+  // await 期间用户可能已关闭标签：关闭是终态，不能再写已 dispose 的 xterm / 残留挂起标记
+  if (sessions.get(id) !== s) return
   suspendedSessions.add(id)
-  s.term.write(`\r\n\x1b[90m── 会话已挂起 · 空闲 ${thresholdMin} 分钟 · 回车重连 ──\x1b[0m\r\n`)
+  try { s.term.write(`\r\n\x1b[90m── 会话已挂起 · 空闲 ${thresholdMin} 分钟 · 回车重连 ──\x1b[0m\r\n`) } catch { /* xterm 已销毁 */ }
   notifySuspendChange()
 }
 function ensureIdleSuspendTimer(): void {
@@ -726,11 +733,16 @@ function getSession(id: string): Session {
     const next = consumeTerminalInput(inputBuffers.get(id) || '', data)
     inputBuffers.set(id, next.buffer)
     const submittedList = next.all || (next.submitted ? [next.submitted] : [])
-    for (const submitted of submittedList) {
-      commandObserver?.(id, submitted)
-      // R7 直接键入路径（Enter 已把命令送进 PTY，无法撤回）：命中内置识别或自定义拦截表 → 明示警示横幅 + 一键中断
-      const typedPattern = matchTerminalDangerPattern(submitted, dangerPatternsMirror.patterns)
-      if (typedPattern || isDangerousTerminalCommand(submitted)) typedDangerObserver?.(id, submitted, typedPattern || '内置危险命令识别')
+    // 交互式 TUI（vim/claude 等）使用 alternate buffer：里面的回车是程序输入，
+    // 不是 shell 命令。若记进 runningCommands，退出码会对错位、队列永远卡在“运行中”。
+    const inTui = term.buffer.active.type === 'alternate'
+    if (!inTui) {
+      for (const submitted of submittedList) {
+        commandObserver?.(id, submitted)
+        // R7 直接键入路径（Enter 已把命令送进 PTY，无法撤回）：命中内置识别或自定义拦截表 → 明示警示横幅 + 一键中断
+        const typedPattern = matchTerminalDangerPattern(submitted, dangerPatternsMirror.patterns)
+        if (typedPattern || isDangerousTerminalCommand(submitted)) typedDangerObserver?.(id, submitted, typedPattern || '内置危险命令识别')
+      }
     }
     touchPtyActivity(id) // R6：用户输入也是活动
     if (suspendedSessions.delete(id)) notifySuspendChange() // R6：任意输入（含回车）即重连，摘掉挂起角标
@@ -1093,8 +1105,16 @@ function subscribeOnce(): void {
     // R6 尾窗节流：合并 ≥32ms 再算（flushTerminalTails），exit 码仍逐 chunk
     tailPending.set(id, (tailPending.get(id) || '') + data)
     if (!tailFlushTimer) tailFlushTimer = setTimeout(flushTerminalTails, TAIL_FLUSH_MS)
-    const exitCode = extractTerminalExitCode(data)
+    // 退出码序列可能跨 chunk：用 carry 拼接后再解析，已完成的序列不留在 carry 里避免重复消费
+    const exitBuf = (exitCarry.get(id) || '') + data
+    const exitCode = extractTerminalExitCode(exitBuf)
     if (exitCode !== null) resultObserver?.(id, exitCode)
+    const exitStart = exitBuf.lastIndexOf('\x1b]633;D;')
+    if (exitStart >= 0) {
+      const tail = exitBuf.slice(exitStart)
+      if (!tail.includes('\x07') && !tail.includes('\x1b\\')) exitCarry.set(id, tail.slice(0, 120))
+      else exitCarry.delete(id)
+    } else exitCarry.delete(id)
   })
   island.onPtyLost((id) => { if (!lostSessions.has(id)) { lostSessions.add(id); notifyLostChange() } })
 }
@@ -1500,7 +1520,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       if (tab.id !== sessionId) return tab
       return { ...tab, commandCount: (tab.commandCount || 0) + 1, lastCommand: clean, lastActiveAt: Date.now() }
     }))
-    const entry: TerminalHistoryEntry = { id: Date.now() * 100 + historyStore.length % 100, sessionId, sessionName, command: clean, cwd, ts: Date.now() }
+    const entry: TerminalHistoryEntry = { id: Date.now() * 1000 + (historySeq++ % 1000), sessionId, sessionName, command: clean, cwd, ts: Date.now() }
     const q = runningCommands.get(sessionId) || []
     q.push({ historyId: entry.id, startedAt: entry.ts })
     runningCommands.set(sessionId, q)
@@ -1628,8 +1648,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   const changeDirectory = (): void => {
     const path = cwdDraft.trim()
     if (!path) return
+    // 不做乐观更新：Set-Location 失败时 shell 仍在旧目录，cwd 只能以 shell 真实提示符为准
     runCommand(setLocationCommand(path))
-    setTabs((list) => updateTerminalCwd(list, active, path))
   }
 
   const chooseDirectory = async (): Promise<void> => {
@@ -1641,7 +1661,6 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     const selectedPath = result.path
     setCwdDraft(selectedPath)
     runCommand(setLocationCommand(selectedPath))
-    setTabs((list) => updateTerminalCwd(list, active, selectedPath))
   }
 
   const toggleFavorite = (command: string): void => {
@@ -2239,6 +2258,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     if (resizeTimer) { clearTimeout(resizeTimer); ptyResizeTimers.delete(id) }
     inputBuffers.delete(id)
     outputTails.delete(id)
+    exitCarry.delete(id)
     observedCwds.delete(id)
     // 会话级执行状态一并清理（会话 id 不复用，不清则长跑会话缓慢泄漏）
     runningCommands.delete(id)
@@ -2250,6 +2270,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     frozenWrites.delete(id)
     suspendedSessions.delete(id) // R6：挂起标记与活动时间戳随会话回收
     lastPtyActivity.delete(id)
+    restoredSnapshots.delete(id) // 未打开过的恢复快照也是明文，关闭即释放
+    diagPendingPairs = diagPendingPairs.filter((p) => p.sessionId !== id)
     if (lostSessions.delete(id)) notifyLostChange() // R7：断连标记随会话回收
     const remaining = tabs.filter((t) => t.id !== id)
     const next = remaining.length ? remaining : [newTerminalTab(1, undefined, shellProfile)]
@@ -2427,6 +2449,18 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     const state = wsImport
     if (!state) return
     setWsImport(null)
+    // 导入会整体替换标签：先结束旧 PTY/xterm，否则旧会话泄漏到应用退出；
+    // 同 id 的新会话也不能复用旧进程的 cwd/快照。
+    for (const tab of tabs) {
+      island.ptyKill(tab.id)
+      const old = sessions.get(tab.id)
+      if (old) { old.term.dispose(); sessions.delete(tab.id) }
+      inputBuffers.delete(tab.id); outputTails.delete(tab.id); exitCarry.delete(tab.id); runningCommands.delete(tab.id)
+      pendingStartupCommands.delete(tab.id); blocksStore.delete(tab.id); navAnchor.delete(tab.id)
+      wrapModes.delete(tab.id); freezeSet.delete(tab.id); frozenWrites.delete(tab.id)
+      suspendedSessions.delete(tab.id); lastPtyActivity.delete(tab.id); restoredSnapshots.delete(tab.id)
+      observedCwds.delete(tab.id)
+    }
     workspaceCache = state
     historyStore.splice(0, historyStore.length, ...state.history)
     setHistory([...historyStore])

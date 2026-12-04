@@ -384,6 +384,7 @@ export function App(): React.JSX.Element {
   const [shortcutRunId, setShortcutRunId] = useState<string | null>(null)
   // 自动任务同一 tick 可能命中多条：排队执行，不能只保留最后一条
   const shortcutQueueRef = useRef<string[]>([])
+  const shortcutJumpRef = useRef<'ask' | 'term' | null>(null)
   const shortcutRunIdRef = useRef<string | null>(null); shortcutRunIdRef.current = shortcutRunId
   const noteSeq = useRef(0)
   useEffect(() => {
@@ -956,6 +957,11 @@ export function App(): React.JSX.Element {
   useEffect(() => { island.setIslandRevealed(userOpenedIsland) }, [userOpenedIsland])
   const attentionSigRef = useRef(''); attentionSigRef.current = attentionSig
   const todoSnoozeUntilRef = useRef(0); todoSnoozeUntilRef.current = todoSnoozeUntil
+  // 关闭主题设计器时恢复已保存主题（设计器会实时改 :root，仅关闭浮层不会回滚）
+  const resetThemePreview = useCallback((): void => {
+    setThemeEditKey(null)
+    applyThemeAny(theme, customThemes)
+  }, [theme, customThemes])
   const snoozeNow = useCallback((): void => {
     probePush('collapse', { source: 'snooze' })
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = undefined }
@@ -988,6 +994,7 @@ export function App(): React.JSX.Element {
     setBrainOpen(false)
     setKbOpen(false)
     setStudio(null)
+    if (themeDesignerOpen) resetThemePreview()
     setThemeDesignerOpen(false)
     setCalcOpen(false)
     setLearnOpen(false)
@@ -996,7 +1003,7 @@ export function App(): React.JSX.Element {
     if (!recordingWorkspaceOpen) setShotStudio(null)
     setDropActive(false)
     if (!recordingWorkspaceOpen) lastIgnore.current = true
-  }), [releasePanelKeyboardFocus])
+  }), [releasePanelKeyboardFocus, themeDesignerOpen, resetThemePreview])
 
   // 供 mousemove 处理器读取的最新值（处理器只注册一次）
   const forcedRef = useRef(false); forcedRef.current = forceAttention || pinned
@@ -1164,7 +1171,8 @@ export function App(): React.JSX.Element {
       feedItems: (() => {
         const pinned = feedItems.filter((i) => i.fav || i.signalStatus || (i.projectIds?.length || 0) > 0)
         const pinnedIds = new Set(pinned.map((i) => i.id))
-        return [...pinned, ...feedItems.filter((i) => !pinnedIds.has(i.id)).slice(0, 200)]
+        // 与 refreshFeeds 的内存上限一致（800）：只存 200 会让重启后 201–800 条历史与 AI 总结静默消失
+        return [...pinned, ...feedItems.filter((i) => !pinnedIds.has(i.id)).slice(0, 800)]
       })(),
       feedHidden: feedHidden.slice(0, 500),
       feedAiEnrich,
@@ -1240,8 +1248,7 @@ export function App(): React.JSX.Element {
           })
         )
         if (settings.sound) island.playSound(soundMap.todo)
-        setRevealed(true)
-        setTab('todos')
+        if (!overlayRef.current) { setRevealed(true); setTab('todos') }
         setToast(`⏰ 待办到时：${fresh[0].text}${fresh.length > 1 ? ` 等 ${fresh.length} 项` : ''}`)
         clearTimeout(toastTimer.current)
         toastTimer.current = setTimeout(() => setToast(null), 6000)
@@ -1281,8 +1288,7 @@ export function App(): React.JSX.Element {
         if (lead > 0 && lead <= 300000) {
           remindedRef.current.add(m.id)
           if (settings.sound) island.playSound(soundMap.todo)
-          setRevealed(true)
-          setTab('todos')
+          if (!overlayRef.current) { setRevealed(true); setTab('todos') }
           setToast(`📅 ${Math.max(1, Math.round(lead / 60000))} 分钟后开会：${m.title}`)
           clearTimeout(toastTimer.current)
           toastTimer.current = setTimeout(() => setToast(null), 8000)
@@ -1300,7 +1306,7 @@ export function App(): React.JSX.Element {
 
   // ===== 全局命令面板：热键唤出（展开岛 + 开面板）+ 岛内 Ctrl+K =====
   useEffect(() => island.onPaletteToggle(() => { setRevealed(true); setPaletteOpen(true) }), [])
-  useEffect(() => island.onPromptPanelToggle(() => { setRevealed(true); setTab('prompts') }), [])
+  useEffect(() => island.onPromptPanelToggle(() => { if (overlayRef.current) return; setRevealed(true); setTab('prompts') }), [])
   useEffect(() => island.onBrainToggle(() => { setRevealed(true); setBrainOpen(true) }), [])
   // 每次打开第二大脑都重读记忆文件（规则提炼会随时写入），失败静默降级为无此来源
   useEffect(() => {
@@ -1875,15 +1881,26 @@ export function App(): React.JSX.Element {
   // 快捷键 Y/N/Esc/Ctrl+\
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // IME 合成中的 Esc 是取消候选，不应触发关闭/裁决快捷键
+      if (e.isComposing) return
       const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
+      // Esc 优先关覆盖层，即使焦点在输入框里（计算器/知识库搜索等），保证弹层随时可退出
+      if (e.key === 'Escape') {
+        if (anyOverlay) {
+          // 录制中工坊的关闭按钮是禁用的，Esc 也不能绕过（会静默结束录制/遗留采集轨道）
+          const recActive = !!document.querySelector('[data-recording-studio][data-recording-active="true"]')
+          if (themeDesignerOpen) resetThemePreview()
+          setCapsuleOpen(false); setPaletteOpen(false); setBrainOpen(false); setKbOpen(false); setStudio(null); setThemeDesignerOpen(false); setCalcOpen(false); setLearnOpen(false); setShotImg(null)
+          if (!recActive) { setShotStudio(null); island.capsuleClosed() }
+          else setToast('录制进行中，请先结束录制再关闭工作台')
+        }
+        else if (!typing && !pinned) snoozeNow()
+        return
+      }
+      if (typing || overlayRef.current) return
       if ((e.key === 'y' || e.key === 'Y') && pending.length) { e.preventDefault(); decide(pending[0], 'allow') }
       else if ((e.key === 'n' || e.key === 'N') && pending.length) { e.preventDefault(); decide(pending[0], 'deny') }
-      else if (e.key === 'Escape') {
-        // 有覆盖层先关覆盖层（安全兜底：任何情况都能退出，杜绝卡死）；否则收起岛
-        if (anyOverlay) { setCapsuleOpen(false); setPaletteOpen(false); setBrainOpen(false); setKbOpen(false); setStudio(null); setThemeDesignerOpen(false); setCalcOpen(false); setLearnOpen(false); setShotImg(null); setShotStudio(null); island.capsuleClosed() }
-        else if (!pinned) snoozeNow()
-      }
       else if ((e.key === '\\' || e.key === '`') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setRevealed((v) => !v) }
     }
     document.addEventListener('keydown', onKey)
@@ -1896,12 +1913,16 @@ export function App(): React.JSX.Element {
   const llmUsable = (cfg: { apiKey?: string; model?: string }, provider?: string): boolean =>
     !!cfg.model && (providerIsKeyless(provider || llmRef.current.provider) || !!cfg.apiKey)
 
+  // 声音设置走 ref：若进 showToast 依赖，切提示音会重建 processPipeline/refreshFeeds，
+  // 进而重置 RSS 4s 首刷与 30min 轮询，甚至顺带触发一轮 AI 评分。
+  const toastSoundRef = useRef({ on: settings.sound, todo: soundMap.todo })
+  toastSoundRef.current = { on: settings.sound, todo: soundMap.todo }
   const showToast = useCallback((text: string): void => {
     setToast(text)
     clearTimeout(toastTimer.current)
     toastTimer.current = setTimeout(() => setToast(null), 4200)
-    if (settings.sound) playSound(soundMap.todo)
-  }, [settings.sound, soundMap.todo])
+    if (toastSoundRef.current.on) playSound(toastSoundRef.current.todo)
+  }, [])
 
   // ===== 审批裁决 =====
   // 审批卡片「本会话放行」：记住该会话的这条命令（主进程策略），并放行当前请求
@@ -2407,19 +2428,24 @@ export function App(): React.JSX.Element {
   }, [clips])
 
   // 自动化：生成一份复盘/简报到 reviews[storeKey]（已存在则跳过；未配模型则静默）
-  const genReview = useCallback((storeKey: string, system: string, user: string, deep: boolean): void => {
-    if (reviewsRef.current[storeKey]) return
+  const genReview = useCallback(async (storeKey: string, system: string, user: string, deep: boolean): Promise<boolean> => {
+    if (reviewsRef.current[storeKey]) return true
     const L = llmRef.current
-    if (!llmUsable(L, L.provider)) return
-    island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, user, deep).then((res) => {
-      if (res.ok && res.text) setReviews((r) => ({ ...r, [storeKey]: res.text!.trim() }))
-    })
+    if (!llmUsable(L, L.provider)) return false
+    try {
+      const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, system, user, deep)
+      if (!res.ok || !res.text) return false
+      setReviews((r) => ({ ...r, [storeKey]: res.text!.trim() }))
+      return true
+    } catch { return false }
   }, [])
 
   // 就地追问：问答与回答都嵌套在第 msgIndex 条回答气泡内（子线程），上下文含主对话到该条为止 + 该气泡已有子线程
   const followUpReply = useCallback((key: string, msgIndex: number, text: string, deep = false): void => {
     const t = text.trim()
     if (!t) return
+    // 主回答/另一条追问仍在生成：再发会把 live 占位按完成顺序重排，出现问答交错
+    if (conversationBusy(threadsRef.current[key] || [])) return
     const branchId = key === 'ask' ? activeAskBranchRef.current.id : undefined
     const patchFollow = (fn: (fu: ChatMessage[]) => ChatMessage[]): void =>
       branchId === undefined
@@ -2962,6 +2988,11 @@ export function App(): React.JSX.Element {
       setFeedProc({ active: true, current: '', done: 0, total: queue.length })
       let failed = 0
       for (let i = 0; i < queue.length; i++) {
+        // 中途关掉 AI 流水线/切到不可用模型：立即停止，别继续产生抓取与模型调用费用
+        if (!feedAiRef.current || !llmUsable(llmRef.current, llmRef.current.provider)) {
+          if (i > 0) showToast(`AI 流水线已停止，剩余 ${queue.length - i} 条未处理`)
+          break
+        }
         const item = queue[i]
         setFeedProc({ active: true, current: item.title.slice(0, 40), done: i, total: queue.length })
         // ① 抓正文（失败回退 RSS 摘要，如实降级）
@@ -3259,7 +3290,13 @@ export function App(): React.JSX.Element {
   }))
   // 批量新增（AI 规划/拆解一次进多条）
   const todoBulkAdd = (items: Array<Pick<TodoItem, 'text'> & Partial<TodoItem>>): void =>
-    setTodos((l) => [...items.map((it) => ({ ...it, id: Date.now() * 100 + (todoSeq.current++ % 100), text: it.text, done: false, status: it.status || 'todo', projectId: it.projectId || activeProject?.id, project: it.project || activeProject?.name, createdAt: Date.now() })), ...l])
+    setTodos((l) => [...items.map((it) => {
+      // project 名称与 id 必须指向同一个项目：验收计划/AI 规划可能带着“另一个项目”的名字进来
+      const named = it.project ? workbenchProjects.find((p) => p.name === it.project) : undefined
+      const projectId = named?.id || it.projectId || (it.project ? undefined : activeProject?.id)
+      const project = it.project || (projectId === activeProject?.id ? activeProject?.name : named?.name)
+      return { ...it, id: Date.now() * 100 + (todoSeq.current++ % 100), text: it.text, done: false, status: it.status || 'todo', projectId, project, createdAt: Date.now() }
+    }), ...l])
   const todoSnooze = (id: number, minutes: number): void =>
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, due: Date.now() + minutes * 60000, notified: false } : t)))
   const todoCyclePriority = (id: number): void =>
@@ -3353,9 +3390,15 @@ export function App(): React.JSX.Element {
     const k = dayKey(Date.now())
     if (morningFiredRef.current === k) return
     morningFiredRef.current = k
-    genReview(`m:${k}`, MORNING_SYSTEM, morningPrompt(morningInput), false)
-    // Stage 联动（spec §3.8 晨间简报）：作战地图生成后迷你条 HUD 速报一条，点击直达复盘页
-    if (settings.ambientBar) setAmbientHud({ text: '今日作战地图已生成 · 点击查看', ok: true, at: Date.now(), target: 'review' })
+    void genReview(`m:${k}`, MORNING_SYSTEM, morningPrompt(morningInput), false).then((ok) => {
+      if (!ok) {
+        // 没生成成功就不算今天已触发：配置好模型后再次展开岛还能重试
+        if (morningFiredRef.current === k) morningFiredRef.current = ''
+        return
+      }
+      // Stage 联动（spec §3.8 晨间简报）：作战地图生成后迷你条 HUD 速报一条，点击直达复盘页
+      if (settings.ambientBar) setAmbientHud({ text: '今日作战地图已生成 · 点击查看', ok: true, at: Date.now(), target: 'review' })
+    })
   }, [revealed, settings.ruleMorning, morningInput, genReview])
 
   // 规则②：每天 20:00 后 → 自动生成今日复盘草稿（有素材才生成）
@@ -3616,6 +3659,8 @@ export function App(): React.JSX.Element {
             // 它们拿不到面板的氛围渐变与背面模糊，只能填一块平色 → 凹角处必然有色差/割裂感；
             // 做成单一元素后轮廓、背景、backdrop-filter 都只有一份，接缝在结构上不存在。
             width: fullscreen ? '100vw' : (settings.largeSize ? 880 : islandWidth) + FLARE_R * 2,
+            // 窗口铺满屏幕，viewport 媒体查询永远命中不了窄岛；窄面板规则改按面板容器宽度生效
+            containerType: 'inline-size',
             padding: fullscreen ? undefined : `0 ${FLARE_R}px`,
             height: fullscreen ? '100vh' : undefined,
             transformOrigin: 'top center',
@@ -3941,13 +3986,19 @@ export function App(): React.JSX.Element {
                 onSetInterests={setFeedInterests}
                 proc={feedProc}
                 onProcessNow={() => void processPipeline()}
+                llmReady={llmReady}
+                onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
                 dailies={feedDailies}
                 onRefresh={() => void refreshFeeds()}
                 onToggleSource={(id) => {
                   const src = feedSources.find((s) => s.id === id)
                   setFeedSources((l) => l.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))
                   // 停用源 → 清掉它已入库的条目（收藏例外）；优先按 sourceId，旧数据回退名字
-                  if (src?.enabled) setFeedItems((l) => l.filter((i) => i.fav || (i.sourceId ? i.sourceId !== src.id : i.sourceName !== src.name)))
+                  if (src?.enabled) setFeedItems((l) => l.filter((i) => {
+                    const pinned = i.fav || !!i.signalStatus || (i.projectIds?.length || 0) > 0
+                    if (pinned) return true
+                    return i.sourceId ? i.sourceId !== src.id : i.sourceName !== src.name
+                  }))
                 }}
                 onAddSource={(name, url) => setFeedSources((l) => {
                   const u = url.trim()
@@ -4057,14 +4108,21 @@ export function App(): React.JSX.Element {
                     return `✓ 已存为便签「${title}」`
                   }
                   sendPreset('ask', args, false)
-                  setTab('ask')
-                  return '✓ 已发送到问答'
+                  // 运行浮层还开着：立刻切走会卸载快捷分区，await 与后续步骤全部丢失。
+                  // 记下目标分区，等工作流真正结束后再跳。
+                  shortcutJumpRef.current = 'ask'
+                  return '✓ 已发送到问答（结束后跳转）'
                 }}
                 repos={repos}
                 autoRunId={shortcutRunId}
                 onAutoRunDone={() => setShortcutRunId(null)}
                 automations={automations} onSetAutomations={setAutomations}
-                onRunInTerminal={(commands) => { if (!commands.length) return; enqueueTerminalCommands(commands); goTab('term') }}
+                onRunInTerminal={(commands) => { if (!commands.length) return; enqueueTerminalCommands(commands); shortcutJumpRef.current = 'term' }}
+                onRunDone={() => {
+                  const jump = shortcutJumpRef.current
+                  shortcutJumpRef.current = null
+                  if (jump) goTab(jump)
+                }}
                 onOverlayChange={setShortcutsOverlay}
               />
             )}
@@ -4120,6 +4178,7 @@ export function App(): React.JSX.Element {
                 onFocusCardDone={() => setFocusCardId(null)}
                 // 岛收起时停掉流水线动画：透明置顶窗口里持续重绘会拖慢整机指针（实测踩过）
                 active={isShown}
+                keyboardBlocked={anyOverlay}
               />
             )}
             {tab === 'settings' && (

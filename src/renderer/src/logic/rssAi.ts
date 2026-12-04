@@ -56,8 +56,11 @@ export function parseProcess(raw?: string): { score: number; tag: string; brief:
   try {
     const o = JSON.parse(t.slice(s, e + 1)) as Record<string, unknown>
     // 分数缺失/非数字不能当 0 分：那会把文章直接清出并永久拉黑
-    const score = Number(o.score)
     if (typeof o.score !== 'number' && typeof o.score !== 'string') return null
+    const rawScore = typeof o.score === 'string' ? o.score.trim() : o.score
+    // 空字符串 Number('') === 0：必须视为无效，否则会被当成 0 分清出并拉黑
+    if (rawScore === '') return null
+    const score = Number(rawScore)
     if (!Number.isFinite(score)) return null
     return {
       score: Math.max(0, Math.min(100, Math.round(score))),

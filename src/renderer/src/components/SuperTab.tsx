@@ -50,6 +50,8 @@ interface SuperTabProps {
   onFocusCardDone?: () => void
   /** 岛面板当前是否可见：不可见时停掉流水线的全部无限动画（透明置顶窗口持续重绘会拖慢指针） */
   active: boolean
+  /** 有全屏覆盖层（编排工作台/弹层）时禁用 1-9 拍板快捷键，避免误拍隐藏的卡 */
+  keyboardBlocked?: boolean
 }
 
 const fmtAge = (createdAt: number, now: number): string => {
@@ -88,7 +90,7 @@ const WORK_STATE_LABEL: Record<SuperWork['state'], string> = { queued: '排队',
 const OUTCOME_LABEL: Record<SuperHistoryItem['outcome'], string> = { done: '完成', nothing: '没事做', cancelled: '已取消' }
 const OUTCOME_TONE: Record<SuperHistoryItem['outcome'], string> = { done: 'ok', nothing: 'mid', cancelled: 'bad' }
 
-export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, focusCardId, onFocusCardDone, active }: SuperTabProps): React.JSX.Element {
+export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, focusCardId, onFocusCardDone, active, keyboardBlocked }: SuperTabProps): React.JSX.Element {
   const [seg, setSeg] = useState<SuperSeg>('decide')
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [armed, setArmed] = useState<Record<string, boolean>>({})
@@ -107,7 +109,8 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
   // 历史分页：本地追加的更早轮次（快照推送不带这些页；按 id 去重）
   const [extraHistory, setExtraHistory] = useState<SuperHistoryItem[]>([])
   const [historyMoreBusy, setHistoryMoreBusy] = useState(false)
-  const [historyMoreDone, setHistoryMoreDone] = useState(false)
+  // 每个中台的历史游标独立：一个到底不能让另一个提前失去翻页入口
+  const [historyDoneBy, setHistoryDoneBy] = useState<Record<string, boolean>>({})
   const PAGE = 8
   // WP-14 requiredTools 横幅：工具能力矩阵惰性拉一次并缓存（分区挂载时；拉取失败=横幅不出现，如实不猜）
   const [capMatrix, setCapMatrix] = useState<SuperCapabilityMatrix | null>(null)
@@ -140,6 +143,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
   useEffect(() => {
     if (!active) return
     const onKey = (e: KeyboardEvent): void => {
+      if (keyboardBlocked) return
       const el = e.target as HTMLElement | null
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
       if (e.key < '1' || e.key > '9' || e.metaKey || e.ctrlKey || e.altKey) return
@@ -154,7 +158,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [active])
+  }, [active, keyboardBlocked])
   useEffect(() => {
     if (!toast) return
     const t = setTimeout(() => setToast(null), 4000)
@@ -392,12 +396,11 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
             onToggleWhy={toggleWhy}
             extraHistory={extraHistory}
             historyMoreBusy={historyMoreBusy}
-            historyMoreDone={historyMoreDone}
+            historyMoreDone={!!snap?.providers.length && snap.providers.every((provider) => historyDoneBy[provider.id])}
             onAiRevise={onAiRevise}
             onHistoryMore={() => {
-              // 多中台时各库 seq 独立：翻"当前最老一条"所属的中台；无历史则退回第一个
-              const oldest = [...(snap?.history || []), ...extraHistory].sort((x, y) => (x.finishedAt ?? 0) - (y.finishedAt ?? 0))[0]
-              const p = snap?.providers.find((x) => x.id === oldest?.provider) || snap?.providers[0]
+              // 选第一个还有更早历史的中台；某个中台返回 nextBefore=null 只标记它自己到底
+              const p = snap?.providers.find((provider) => !historyDoneBy[provider.id])
               if (!p) return
               setHistoryMoreBusy(true)
               island.superHistoryMore(p.id).then((r) => {
@@ -406,8 +409,7 @@ export function SuperTab({ snap, cfg, onCfgChange, onOpenStudio, onAiRevise, foc
                     const seen = new Set(prev.map((x) => x.id))
                     return [...prev, ...r.items!.filter((x) => !seen.has(x.id))]
                   })
-                  // nextBefore 为 null：没有更早的了
-                  if (r.nextBefore === null) setHistoryMoreDone(true)
+                  if (r.nextBefore === null) setHistoryDoneBy((prev) => ({ ...prev, [p.id]: true }))
                 } else if (!r.ok) {
                   setToast({ ok: false, text: r.error || '加载历史失败', at: Date.now() })
                 }

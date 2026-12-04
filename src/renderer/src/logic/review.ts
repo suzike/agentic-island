@@ -66,8 +66,10 @@ export function buildFacts(key: string, todos: TodoItem[], activities: ActivityE
     .map((t) => t.text.trim())
     .filter(Boolean)
 
+  // 一次活动只归属开始那天：用 updatedAt 做 OR 会让跨午夜会话同时计入两天，
+  // 周报再按天相加时 files/added/removed 直接翻倍。
   const acts = activities
-    .filter((a) => inDay(a.ts) || inDay(a.updatedAt))
+    .filter((a) => inDay(a.ts))
     .sort((a, b) => a.ts - b.ts)
 
   const projects = [...new Set(acts.map((a) => a.proj).filter(Boolean))]

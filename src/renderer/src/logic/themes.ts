@@ -269,6 +269,8 @@ export function applyThemeTokens(input: Partial<ThemeTokenInput>): void {
   }
   for (const [key, value] of Object.entries(vars)) r.style.setProperty(key, value)
   r.dataset.theme = t.mode
+  // 终端「跟随岛主题」读的是 data-theme-mode；只写 data-theme 会让浅色主题永远派生深色终端
+  r.dataset.themeMode = t.mode
   r.style.colorScheme = t.mode
 }
 

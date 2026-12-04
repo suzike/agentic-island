@@ -669,7 +669,8 @@ try {
       const diagnostics = await evaluate(`JSON.stringify({ errors: window.__auditErrors || [], geometry: (() => { const box = document.querySelector('#main-tab-panel')?.getBoundingClientRect(); return box ? [box.top, box.left, box.width, box.height] : null })(), body: (document.body.innerText || '').slice(0, 300) })`)
       throw new Error(`${theme}：主面板未真正展开（对比度必须在可见状态量）— ${diagnostics}\n宿主 stderr:\n${hostErrors.slice(-2000)}`)
     }
-    assert.equal(await evaluate(`document.documentElement.dataset.themeMode || getComputedStyle(document.documentElement).getPropertyValue('--accent-text-max-l').trim()`), theme === 'control-center' ? '0.40' : '1', `${theme}：主题令牌未按预期生效`)
+    assert.equal(await evaluate(`document.documentElement.dataset.themeMode`), theme === 'control-center' ? 'light' : 'dark', `${theme}：主题明暗标记未生效`)
+    assert.equal(await evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--accent-text-max-l').trim()`), theme === 'control-center' ? '0.40' : '1', `${theme}：主题令牌未按预期生效`)
 
     const collected = []
     for (const tab of TABS) {

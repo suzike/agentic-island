@@ -276,13 +276,14 @@ function AnswerVariants({ variants, onAdopt }: { variants: NonNullable<ChatMessa
   )
 }
 
-function AnswerAnalyses({ items, methods, msgIndex, onFollowUp, onSaveNote, onCancel }: {
+function AnswerAnalyses({ items, methods, msgIndex, onFollowUp, onSaveNote, onCancel, busy }: {
   items: AnswerAnalysis[]
   methods: AnalysisMethodDefinition[]
   msgIndex: number
   onFollowUp?: (msgIndex: number, text: string) => void
   onSaveNote?: (text: string) => void
   onCancel?: (analysisId: string) => void
+  busy?: boolean
 }): React.JSX.Element {
   const [active, setActive] = useState(items[items.length - 1]?.id || '')
   const [copied, setCopied] = useState(false)
@@ -313,7 +314,7 @@ function AnswerAnalyses({ items, methods, msgIndex, onFollowUp, onSaveNote, onCa
         )}
         <Chip icon={Copy} onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true)).catch(() => setCopied(false)) }} title="复制当前分析">{copied ? '已复制' : '复制'}</Chip>
         {onSaveNote && <Chip icon={Bookmark} onClick={() => onSaveNote(`# 回答分析 · ${current.label}\n\n${text}`)} title="把这条分析存为便签">存便签</Chip>}
-        {onFollowUp && <Chip icon={CornerDownRight} onClick={() => onFollowUp(msgIndex, `【分析：${current.label}】\n${text.slice(0, 2000)}\n\n请基于这条分析继续深入，给出下一步最值得验证或行动的 1–2 件事。`)} title="带着这条分析继续追问">继续追问</Chip>}
+        {onFollowUp && <Chip icon={CornerDownRight} onClick={() => { if (!busy) onFollowUp(msgIndex, `【分析：${current.label}】\n${text.slice(0, 2000)}\n\n请基于这条分析继续深入，给出下一步最值得验证或行动的 1–2 件事。`) }} title={busy ? '当前回答仍在生成，稍后再追问' : '带着这条分析继续追问'} >继续追问</Chip>}
       </div>
       {method && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: ink(3), fontSize: 9.5 }}>
@@ -454,7 +455,15 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [pendingForkIdx, setPendingForkIdx] = useState<number | null>(null)
   const [editIdx, setEditIdx] = useState<number | null>(null)
   const [editText, setEditText] = useState('')
+  const [editArm, setEditArm] = useState(false)
   const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null)
+  // 行内交互都按数组下标保存；消息增删后下标会指向另一条消息（追问/编辑/Fork 会挂错对象）。
+  // 长度变化时统一收起这些浮层，宁可让用户重开，也不把操作落到错误的消息上。
+  useEffect(() => {
+    setFuIdx(null); setFuText(''); setEditIdx(null); setEditText(''); setMessageMenuIdx(null)
+    setExportIdx(null); setPendingForkIdx(null); setAdvanceIdx(null); setPendingDeleteIdx(null)
+  }, [p.messages.length])
+  useEffect(() => { setEditArm(false) }, [editIdx])
   const [analysisBusy, setAnalysisBusy] = useState<{ msgIndex: number; action: string; label: string } | null>(null)
   const [answerMethodOpen, setAnswerMethodOpen] = useState(false)
   const [answerMethodGroup, setAnswerMethodGroup] = useState<AnswerMethodGroup | 'recommended'>('recommended')
@@ -895,7 +904,19 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                     />
                     <div style={{ display: 'flex', gap: 5, justifyContent: 'flex-end' }}>
                       <Button variant="ghost" sm onClick={() => setEditIdx(null)}>取消</Button>
-                      <Button variant="primary" sm disabled={!editText.trim()} onClick={() => { p.onEditResend?.(mi, editText.trim()); setEditIdx(null) }}>保存并重发</Button>
+                      <Button
+                        variant="primary"
+                        sm
+                        disabled={!editText.trim()}
+                        onClick={() => {
+                          const tail = p.messages.length - mi - 1
+                          // 编辑重发会截断这条之后的所有轮次：先确认一次，避免静默删掉长会话
+                          if (tail > 0 && !editArm) { setEditArm(true); return }
+                          p.onEditResend?.(mi, editText.trim()); setEditIdx(null); setEditArm(false)
+                        }}
+                      >
+                        {editArm ? `确认重发（删除后续 ${p.messages.length - mi - 1} 条）` : '保存并重发'}
+                      </Button>
                     </div>
                   </div>
                 ) : !!m.text && (
@@ -977,6 +998,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                       onFollowUp={p.onFollowUp}
                       onSaveNote={p.onSaveAnalysisNote}
                       onCancel={p.onCancelAnalysis}
+                      busy={p.busy}
                     />
                   )}
                   {analysisBusy?.msgIndex === mi && !m.analyses?.some((item) => item.action === analysisBusy.action && item.streaming) && (

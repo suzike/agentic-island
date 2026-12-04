@@ -344,8 +344,14 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
   // 右键菜单：点击条外/Esc 关闭
   useEffect(() => {
     if (menuX == null) return
-    const close = (): void => setMenuX(null)
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') close() }
+    // 只关闭「菜单外」的按下：菜单项自身要在 mouseup 后触发 click，
+    // 若这里无差别关闭，菜单会在 mousedown 时就卸载，导致所有菜单项点了没反应。
+    const close = (e: MouseEvent): void => {
+      const target = e.target
+      if (target instanceof Element && target.closest('[data-ambient-menu]')) return
+      setMenuX(null)
+    }
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') setMenuX(null) }
     window.addEventListener('mousedown', close)
     window.addEventListener('keydown', onKey)
     return () => {
@@ -786,6 +792,8 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
       {menuX != null && (onBarCommand || onCapture) && (
         <div
           data-solid
+          data-ambient-menu
+          onMouseDown={(event) => event.stopPropagation()}
           style={{
             position: 'fixed', top: 46, left: Math.max(8, Math.min(menuX - 60, winW - 172)), zIndex: 40,
             minWidth: 164, padding: 4, borderRadius: 13, background: fill(3), border: `0.5px solid ${hairline(0.12)}`,

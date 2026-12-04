@@ -884,7 +884,7 @@
       }
       /* 窄面板（默认 468px）优先保住品牌与操作可达性：版本号与时钟让位，
          九个头部按钮仍全部保留，避免为了"看起来完整"把功能藏起来。 */
-      @media (max-width: 660px) {
+      @container (max-width: 660px) {
         .brand-word, .brand-version, .header-clock { display: none !important; }
         .main-header { gap: 6px !important; }
         .main-tabs { gap: 4px 3px !important; flex-wrap: wrap !important; overflow-x: visible !important; }

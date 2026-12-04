@@ -37,6 +37,9 @@ interface NewsTabProps {
   /** 流水线状态 */
   proc: { active: boolean; current: string; done: number; total: number }
   onProcessNow: () => void
+  /** 问答模型是否可用：不可用时队列条必须说明原因，不能点「继续处理」空转 */
+  llmReady: boolean
+  onOpenLlmSettings: () => void
   /** 按天缓存的 AI 日报 */
   dailies: Record<string, string>
   onRefresh: () => void
@@ -466,6 +469,16 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
               <span style={{ flex: 'none', width: 86, height: 3, borderRadius: R.pill, background: fill(3), overflow: 'hidden' }}>
                 <span style={{ display: 'block', width: `${Math.min(100, Math.round(((p.proc.done + 1) / Math.max(1, p.proc.total)) * 100))}%`, height: '100%', background: accent(0.78) }} />
               </span>
+            </>
+          ) : !p.aiEnrich ? (
+            <>
+              <span style={{ flex: 1, color: ink(2), fontSize: FS.small }}>还有 {unprocessed} 条待审，但 AI 流水线已关闭</span>
+              <Button sm variant="ghost" icon={Zap} onClick={p.onToggleAiEnrich}>开启流水线</Button>
+            </>
+          ) : !p.llmReady ? (
+            <>
+              <span style={{ flex: 1, color: sem.warn, fontSize: FS.small }}>还有 {unprocessed} 条待审：未配置问答模型，无法评分</span>
+              <Button sm variant="ghost" onClick={p.onOpenLlmSettings}>去设置模型</Button>
             </>
           ) : (
             <>

@@ -300,6 +300,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   // 新增后清掉会藏住新任务的筛选（新任务无标签/优先级3/不属于当前项目筛选，否则"已添加"但列表里看不到）
   const revealNewTodos = (): void => {
     setQuery(''); setTagFilter(null); setProjectFilter(null); setQuickFilter('all')
+    // 「已完成」视图只渲染 done 任务，新增的普通任务会被完全藏住
+    setView((v) => (v === 'done' ? 'active' : v))
   }
   const submit = (): void => {
     const v = text.trim()
@@ -332,6 +334,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     requestAnimationFrame(() => subInputRef.current?.focus()) // 连续快速添加
   }
   const breakdown = (id: number): void => {
+    if (breaking === id) return
     setBreaking(id)
     void p.onAiBreakdown(id)
       .then((r) => flash(r))
@@ -390,7 +393,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
 
   /* ---------- AI 类：单任务增强 ---------- */
   const aiEstimate = async (t: TodoItem): Promise<void> => {
-    if (needLLM()) return
+    if (needLLM() || aiEstBusy === t.id) return
     setAiEstBusy(t.id)
     try {
       const r = await p.onAI('你是时间管理专家。为下面这条任务估算完成所需分钟数，只回一个整数分钟数，不要任何其它文字。', t.text)
@@ -403,7 +406,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     } finally { setAiEstBusy(null) }
   }
   const aiAutoTag = async (t: TodoItem): Promise<void> => {
-    if (needLLM()) return
+    if (needLLM() || aiTagBusy === t.id) return
     setAiTagBusy(t.id)
     try {
       const r = await p.onAI(`你是任务归类助手。为任务生成 1-3 个简短中文标签（每个 2-6 字，如"工作/学习/健康/家庭/紧急"）。只回 JSON 数组，如 ["工作","会议"]。${allTags.length ? '优先复用已有标签：' + allTags.join('、') : ''}`, t.text)
@@ -419,7 +422,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     } finally { setAiTagBusy(null) }
   }
   const aiSmart = async (t: TodoItem): Promise<void> => {
-    if (needLLM()) return
+    if (needLLM() || aiSmartBusy === t.id) return
     setAiSmartBusy(t.id)
     try {
       const r = await p.onAI('你是执行力教练。把任务改写得更清晰可执行（SMART：具体、可衡量、有动作动词），保持简洁一行。只回改写后的一句话，不要引号和解释。', t.text)
@@ -771,6 +774,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           {([
             ['all', '全部'], ['today', '今天'], ['week', '本周'], ['noDue', '未排期'], ['high', '高优先'], ['tagged', '有标签']
           ] as const).map(([key, label]) => <Chip key={key} active={quickFilter === key} onClick={() => setQuickFilter(key)}>{label}</Chip>)}
+          {tagFilter && <Chip active onClick={() => setTagFilter(null)} title="清除标签筛选">#{tagFilter} ×</Chip>}
           <span style={{ flex: 1 }} />
           {overdue > 0 && <Chip icon={Ico.alarm} color={sem.warn} onClick={deferOverdue} title="顺延全部逾期任务到明早 9 点">顺延逾期 {overdue}</Chip>}
           <Chip active={selecting} onClick={() => selecting ? exitSelect() : setSelecting(true)}>{selecting ? '退出批量' : '批量'}</Chip>
@@ -1126,7 +1130,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                         {t.note && <Ico.notes size={10} strokeWidth={2} style={{ color: ink(3) }} />}
                         {t.estimate && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 9, color: sem.run }}><Ico.timer size={9} strokeWidth={2} />{t.estimate}m</span>}
                         {t.energy && <span style={{ fontSize: 9, color: ink(3) }}>{t.energy === 'deep' ? '深度' : t.energy === 'light' ? '轻量' : '常规'}</span>}
-                        {(t.tags || []).map((tag) => <span key={tag} className="hv" onClick={() => setTagFilter(tag)} style={{ fontSize: 8.5, color: ink(3), cursor: 'pointer' }}>#{tag}</span>)}
+                        {(t.tags || []).map((tag) => <span key={tag} className="hv" onClick={() => setTagFilter((cur) => (cur === tag ? null : tag))} style={{ fontSize: 8.5, color: ink(3), cursor: 'pointer' }}>#{tag}</span>)}
                         {(t.priority || 3) < 3 && <span style={{ padding: '1px 7px', borderRadius: R.pill, fontSize: 9, fontWeight: 700, background: fill(2), color: pr.color }}>{pr.label}</span>}
                         {view === 'done' && t.doneAt && <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 9, color: ink(4) }}><Check size={9} strokeWidth={2.5} />{fmtHM(t.doneAt)}</span>}
                       </div>

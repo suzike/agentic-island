@@ -355,7 +355,7 @@ function AgentCard({
               ) : (
                 <div style={{ width: 15, height: 15, borderRadius: 4, border: `1.5px solid ${ink(3)}` }} />
               )}
-              <span style={{ color: ink(2), fontSize: 11 }}>本会话自动允许只读 / 测试类命令</span>
+              <span style={{ color: ink(2), fontSize: 11 }}>所有会话自动允许只读 / 测试类命令（含链式命令则仍询问）</span>
             </div>
           )}
           <div style={{ ...text.faint(), fontSize: 9.5, marginTop: 8 }}>

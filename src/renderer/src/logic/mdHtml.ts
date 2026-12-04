@@ -80,16 +80,35 @@ export function mdToHtml(md: string): string {
     }
     const h = line.match(/^(#{1,4})\s+(.*)/)
     if (h) { const lv = h[1].length + 1; out.push(`<h${lv}>${inline(h[2])}</h${lv}>`); i++; continue }
+    // 表格：表头 + 分隔行（| --- | :---: |）；导出 PDF/富文本时保留表格结构
+    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1]) && /^\s*\|?\s*:?-{2,}[^\n]*\|/.test(lines[i + 1])) {
+      const splitRow = (row: string): string[] => {
+        const trimmed = row.trim().replace(/^\|/, '').replace(/\|$/, '')
+        return trimmed.split('|').map((cell) => cell.trim().replace(/\\\|/g, '|'))
+      }
+      const header = splitRow(line)
+      const rows: string[][] = []
+      i += 2
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() && !/^\s*```/.test(lines[i])) {
+        rows.push(splitRow(lines[i])); i++
+      }
+      const th = header.map((cell) => `<th style="border:1px solid #ddd;padding:5px 8px;background:#f7f7f7;text-align:left">${inline(cell)}</th>`).join('')
+      const trs = rows.map((row) => `<tr>${header.map((_h, index) => `<td style="border:1px solid #ddd;padding:5px 8px">${inline(row[index] || '')}</td>`).join('')}</tr>`).join('')
+      out.push(`<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`)
+      continue
+    }
     const li = line.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)/)
     if (li) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line)
       const items: string[] = []
       while (i < lines.length) {
         const m = lines[i].match(/^\s*(?:[-*]|\d+[.)])\s+(.*)/)
-        if (!m) break
+        if (!m || /^\s*\d+[.)]\s+/.test(lines[i]) !== ordered) break
         items.push(`<li>${inline(m[1])}</li>`)
         i++
       }
-      out.push(`<ul style="margin:4px 0;padding-left:22px">${items.join('')}</ul>`)
+      const tag = ordered ? 'ol' : 'ul'
+      out.push(`<${tag} style="margin:4px 0;padding-left:22px">${items.join('')}</${tag}>`)
       continue
     }
     if (!line.trim()) { i++; continue }

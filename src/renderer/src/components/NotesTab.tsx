@@ -233,6 +233,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     const timer = setTimeout(() => setPurgeArmId(null), 2500)
     return () => clearTimeout(timer)
   }, [purgeArmId])
+  // 回收站批量永久删除同样两段式确认
+  const [batchPurgeArm, setBatchPurgeArm] = useState(false)
+  useEffect(() => {
+    if (!batchPurgeArm) return
+    const timer = setTimeout(() => setBatchPurgeArm(false), 2500)
+    return () => clearTimeout(timer)
+  }, [batchPurgeArm])
   // 卸载（切分区）时把未保存草稿写回；取消/放弃时置 true 跳过
   const discardRef = useRef(false)
   const draftRef = useRef(draft); draftRef.current = draft
@@ -626,12 +633,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           }
         } else flash(r.error || '生成失败')
       } else if (key === 'polish') {
-        if (aiText(n.md).length > 12000) { flash('原文超过 12000 字，整篇润色可能截断；请分段处理或改用 Markdown 工作台'); return }
-        const r = await p.onAI('把下面的便签正文改写得更通顺、清晰、有条理，保持原意与 Markdown 结构；必须完整输出全部内容，不得摘要或省略段落。只输出结果。', aiText(n.md).slice(0, 12000))
+        // 内嵌图片在 aiText 里会被替换成占位，整篇回写会把图片一起删掉——直接拒绝，避免静默丢图
+        if (/!\[[^\]]*\]\(data:/i.test(n.md)) { flash('便签含内嵌图片，整篇润色会丢图；请先移除图片或改用 Markdown 工作台'); return }
+        const source = aiText(n.md)
+        if (source.length > 12000) { flash('原文超过 12000 字，整篇润色可能截断；请分段处理或改用 Markdown 工作台'); return }
+        const r = await p.onAI('把下面的便签正文改写得更通顺、清晰、有条理，保持原意与 Markdown 结构；必须完整输出全部内容，不得摘要或省略段落。只输出结果。', source.slice(0, 12000))
         if (r.ok && r.text) {
           const out = strip(r.text)
           if (!out) flash('AI 没有返回润色结果，已保留原文')
-          else if (tooShort(n.md, out)) flash('AI 输出明显短于原文，已保留原文（可重试或分段润色）')
+          else if (tooShort(source, out)) flash('AI 输出明显短于原文，已保留原文（可重试或分段润色）')
           else { p.onPatch(n.id, { md: out }); flash('✓ 已润色') }
         } else flash(r.error || '润色失败')
       } else if (key === 'continue') {
@@ -732,10 +742,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         const existing = p.notes.find((n) => !n.trashed && n.title === title)
         if (existing) {
           if (existing.locked) { flash('今天的周回顾已锁定，未覆盖（解锁后可重新生成）'); return }
-          p.onPatch(existing.id, { md: r.text.trim(), updatedAt: now })
+          const next = { ...existing, md: r.text.trim(), updatedAt: now }
+          p.onPatch(existing.id, { md: next.md, updatedAt: now })
+          revealNote(next)
           flash('✓ 今天的周回顾已更新')
         } else {
-          p.onAddNote({ id: now, emoji: '🗂', title, md: r.text.trim(), color: 'violet', tags: ['周回顾'], createdAt: now, updatedAt: now, pinned: true })
+          const made: StickyNote = { id: now, emoji: '🗂', title, md: r.text.trim(), color: 'violet', tags: ['周回顾'], createdAt: now, updatedAt: now, pinned: true }
+          p.onAddNote(made)
+          revealNote(made)
           flash('✓ 周回顾已生成并置顶')
         }
       } else flash(r.error || '生成失败')
@@ -777,9 +791,11 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           return
         }
         const now = Date.now()
-        p.onAddNote({ id: now, emoji: '🧬', title: (first || '合并便签').slice(0, 30), md, color: list[0].color, tags: [...new Set(list.flatMap((n) => n.tags))].slice(0, 4), createdAt: now, updatedAt: now })
+        const merged: StickyNote = { id: now, emoji: '🧬', title: (first || '合并便签').slice(0, 30), md, color: list[0].color, tags: [...new Set(list.flatMap((n) => n.tags))].slice(0, 4), createdAt: now, updatedAt: now }
+        p.onAddNote(merged)
         // 源便签不再自动进回收站：合并稿是否可用要由用户确认后再删
         setSelectMode(false); setSelected(new Set())
+        revealNote(merged)
         flash(`✓ ${list.length} 条已合并为「${(first || '合并便签').slice(0, 14)}」，原便签已保留`)
       } else flash(r.error || '合并失败')
     } catch (err) {
@@ -989,6 +1005,12 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     return list
   }, [p.notes, query, aiIds, tagFilter, colorFilter, starOnly, showTrash, sortBy, recentOnly, noTagOnly, laterOnly, layout])
 
+  // 回收站只按 query 过滤：进入时清掉普通视图的筛选，避免"回收站里点了筛选没反应、
+  // 返回便签后却突然生效"的隐形状态。
+  useEffect(() => {
+    if (!showTrash) return
+    setTagFilter(''); setColorFilter(''); setStarOnly(false); setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false); setAiIds(null)
+  }, [showTrash])
   // 筛选/视图变化时回到第一页；随机漫步/双链跳转要展开全部，不能被这里打回 120
   useEffect(() => {
     setVisibleCount(keepExpandedRef.current ? 99999 : 120)
@@ -1015,6 +1037,8 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   }, [showOpen, filtered, p.notes])
 
   const aiSearchSeq = useRef(0)
+  // 查询变化/卸载立即作废在途 AI 搜索，否则旧结果会盖到新关键词上
+  useEffect(() => () => { aiSearchSeq.current++ }, [])
   const aiSearch = (): void => {
     const q = query.trim()
     if (!q || aiBusy) return
@@ -1088,13 +1112,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         <div style={{ flex: 1, position: 'relative' }}>
           <Input
             value={query}
-            onChange={(v) => { setQuery(v); setAiIds(null) }}
+            onChange={(v) => { setQuery(v); setAiIds(null); aiSearchSeq.current++ }}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) aiSearch() }}
             icon={Search}
             placeholder="搜索便签…（Enter = AI 语义搜索）"
           />
           {query && (
-            <span className="hv" onClick={() => { setQuery(''); setAiIds(null) }} style={{ position: 'absolute', right: 9, top: '50%', transform: 'translateY(-50%)', cursor: 'pointer', color: ink(3), display: 'flex' }}>
+            <span className="hv" onClick={() => { setQuery(''); setAiIds(null); aiSearchSeq.current++ }} style={{ position: 'absolute', right: 9, top: '50%', transform: 'translateY(-50%)', cursor: 'pointer', color: ink(3), display: 'flex' }}>
               <X size={11} strokeWidth={2} />
             </span>
           )}
@@ -1345,15 +1369,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         </motion.div>
       )}
 
-      {/* 标签筛选 */}
-      {allTags.length > 0 && (
+      {/* 标签筛选（回收站只保留搜索） */}
+      {!showTrash && allTags.length > 0 && (
         <div className="ai-scroll" style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 2 }}>
           {allTags.map((t) => (
             <Chip key={t} active={tagFilter === t} onClick={() => setTagFilter(tagFilter === t ? '' : t)} style={{ flex: 'none' }}># {t}</Chip>
           ))}
         </div>
       )}
-      {aiIds && <div style={{ color: accentText(0.8, 0.9), fontSize: FS.tiny - 0.5 }}><Sparkles size={10} strokeWidth={2} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3 }} />AI 找到 {filtered.length} 条相关便签（<span className="hv" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => setAiIds(null)}>返回全部</span>）</div>}
+      {!showTrash && aiIds && <div style={{ color: accentText(0.8, 0.9), fontSize: FS.tiny - 0.5 }}><Sparkles size={10} strokeWidth={2} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3 }} />AI 找到 {filtered.length} 条相关便签（<span className="hv" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => setAiIds(null)}>返回全部</span>）</div>}
 
       {/* 控制条：视图 / 排序 / 收藏 / 颜色 / 随机 / 导出 / 多选 / 回收站 */}
       <div className="noscrollbar notes-control-rail" style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'nowrap', overflowX: 'auto', paddingBottom: 2 }}>
@@ -1370,11 +1394,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         <select value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} style={{ ...surface.inset(), color: ink(1), fontSize: FS.tiny, padding: '4px 7px', outline: 'none', fontFamily: 'inherit' }}>
           <option value="created">最新创建</option><option value="updated">最近更新</option><option value="title">标题</option>
         </select>
-        <Chip icon={Star} active={starOnly} onClick={() => setStarOnly((v) => !v)} title="只看收藏">星标 {stats.star || ''}</Chip>
-        <Chip icon={Bookmark} active={laterOnly} onClick={() => setLaterOnly((v) => !v)} title="稍后读队列（卡片上点书签图标加入）">稍后读 {p.notes.filter((n) => !n.trashed && n.later).length || ''}</Chip>
-        <Chip icon={CalendarDays} active={recentOnly} onClick={() => setRecentOnly((v) => !v)} title="只看近 7 天新增">近7天</Chip>
-        <Chip icon={Tag} active={noTagOnly} onClick={() => setNoTagOnly((v) => !v)} title="只看还没打标签的（方便补标签）">无标签</Chip>
-        <Chip icon={Dices} onClick={randomWalk} title="随机翻一条旧便签">漫步</Chip>
+        {!showTrash && (
+          <>
+            <Chip icon={Star} active={starOnly} onClick={() => setStarOnly((v) => !v)} title="只看收藏">星标 {stats.star || ''}</Chip>
+            <Chip icon={Bookmark} active={laterOnly} onClick={() => setLaterOnly((v) => !v)} title="稍后读队列（卡片上点书签图标加入）">稍后读 {p.notes.filter((n) => !n.trashed && n.later).length || ''}</Chip>
+            <Chip icon={CalendarDays} active={recentOnly} onClick={() => setRecentOnly((v) => !v)} title="只看近 7 天新增">近7天</Chip>
+            <Chip icon={Tag} active={noTagOnly} onClick={() => setNoTagOnly((v) => !v)} title="只看还没打标签的（方便补标签）">无标签</Chip>
+            <Chip icon={Dices} onClick={randomWalk} title="随机翻一条旧便签">漫步</Chip>
+          </>
+        )}
         <Chip icon={ListChecks} active={selectMode} onClick={() => { setSelectMode((v) => !v); setSelected(new Set()) }} title="批量选择">多选</Chip>
         <Chip icon={Download} onClick={() => void exportMd()} title="导出全部为 .md">导出</Chip>
         {trashCount > 0 && <Chip icon={Trash2} active={showTrash} color={sem.danger} onClick={() => setShowTrash((v) => !v)} title="回收站">{trashCount}</Chip>}
@@ -1396,11 +1424,27 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         <motion.div variants={fadeScaleIn} initial={false} animate="animate" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 11px', borderRadius: R.lg, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.7, 0.3)}`, flexWrap: 'wrap' }}>
           <span style={{ color: ink(1), fontSize: FS.small, fontWeight: 700 }}>已选 {selected.size}</span>
           <span style={{ flex: 1 }} />
-          <span style={text.faint()}>改色</span>
-          {NOTE_COLORS.map((c) => <span key={c.key} className="hv" onClick={() => { p.onBatchColor([...selected], c.key); setSelectMode(false); setSelected(new Set()) }} style={{ width: 15, height: 15, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${c.h})` }} />)}
+          {!showTrash && (
+            <>
+              <span style={text.faint()}>改色</span>
+              {NOTE_COLORS.map((c) => <span key={c.key} className="hv" onClick={() => { p.onBatchColor([...selected], c.key); setSelectMode(false); setSelected(new Set()) }} style={{ width: 15, height: 15, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${c.h})` }} />)}
+            </>
+          )}
           <Button sm icon={Download} onClick={() => void exportMd([...selected])}>导出</Button>
-          {selected.size >= 2 && <Button sm icon={Merge} onClick={() => void mergeSelected()} title="AI 把选中的几条相似便签合并成一条（原便签保留，不会自动删除）">{mergeBusy ? '合并中…' : 'AI 合并'}</Button>}
-          <Button sm variant="danger" icon={Trash2} onClick={() => { p.onBatchTrash([...selected]); setSelectMode(false); setSelected(new Set()) }}>删除</Button>
+          {!showTrash && selected.size >= 2 && <Button sm icon={Merge} onClick={() => void mergeSelected()} title="AI 把选中的几条相似便签合并成一条（原便签保留，不会自动删除）">{mergeBusy ? '合并中…' : 'AI 合并'}</Button>}
+          <Button
+            sm
+            variant="danger"
+            icon={Trash2}
+            onClick={() => {
+              if (!showTrash) { p.onBatchTrash([...selected]); setSelectMode(false); setSelected(new Set()); return }
+              if (!batchPurgeArm) { setBatchPurgeArm(true); flash(`再点一次将永久删除选中的 ${selected.size} 条（不可恢复）`); return }
+              for (const id of selected) p.onPurge(id)
+              setBatchPurgeArm(false); setSelectMode(false); setSelected(new Set()); flash('✓ 已永久删除')
+            }}
+          >
+            {showTrash ? (batchPurgeArm ? '确认永久删除' : '永久删除') : '删除'}
+          </Button>
         </motion.div>
       )}
       {showTrash && <div style={{ ...text.dim(), fontSize: FS.tiny }}><Trash2 size={10} strokeWidth={2} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: ink(3) }} />回收站 · {trashCount} 条（<span className="hv" style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => setShowTrash(false)}>返回便签</span>）</div>}

@@ -555,6 +555,8 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
     this.streamSeq = 0; this.facts = []; this.connected = false; this.updatedAt = null; this.mode = 'off'; this.detail = null
     this.settledSeen.clear(); this.prevOpen.clear()
     this.data = normalizeAutoloopState(null, Date.now(), this.id); this.verify?.reset()
+    // 停用/改地址后必须广播：否则渲染层继续显示停用前的在线快照，旧卡片按钮也能点
+    this.emit('change')
   }
 
   /** §F.3 结案事件广播（每卡一次：幂等集去重，环形封顶防长期膨胀）。 */
@@ -982,8 +984,14 @@ export class AutoloopProvider extends EventEmitter implements SuperProvider {
   private async applyState(raw: unknown, modeLabel: string, gen: number, http?: { base: string; key: string }): Promise<void> {
     if (gen !== this.generation) return
     const root = asObj(raw), seq = num(root?.seq), data = normalizeAutoloopState(raw, Date.now(), this.id)
-    if (http && seq !== null && this.seq !== null && seq < this.seq) return
-    // 上游重置（持久水位超过当前状态 seq）：把事实水位收回，避免续读 after 永远超前
+    // 上游重置（中台重装/回滚后 seq 变小）：必须接受新快照并清掉沿用旧中台的游标/租约，
+    // 否则 this.seq 永远停在旧值、后续状态全被当成过期丢弃，界面只剩"数据延迟"。
+    if (http && seq !== null && this.seq !== null && seq < this.seq) {
+      this.historyCursor = undefined
+      this.nextBefore = null
+      this.leases.clear()
+    }
+    // 持久水位超过当前状态 seq：把事实水位收回，避免续读 after 永远超前
     if (http && seq !== null && this.streamSeq > seq) this.streamSeq = seq
     this.data = data; this.seq = seq; this.nextBefore = num(root?.nextBefore)
     // 游标必须指向"已看到的最老一轮"（快照只展示 14 条，而一页是 60 轮；用原始 nextBefore 会跳过 46 轮）

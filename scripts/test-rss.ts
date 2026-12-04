@@ -1,5 +1,6 @@
 // RSS 解析测试（零依赖纯函数）：RSS 2.0 / Atom / CDATA / 实体 / 30 条上限 / 坏输入。
 import { parseRss } from '../src/main/rss.ts'
+import { parseProcess } from '../src/renderer/src/logic/rssAi.ts'
 
 let passed = 0
 const ok = (cond: unknown, msg: string): void => {
@@ -36,5 +37,10 @@ ok(parseRss(`<rss><channel>${many}</channel></rss>`).length === 30, '单源上�
 
 ok(parseRss('not xml at all').length === 0, '坏输入返回空数组')
 ok(parseRss('<item><title>裸条目</title><link>https://d.test/1</link></item>').length === 1, '裸 item 也能解析')
+
+// 空分数不能被当成 0 分（会把文章清出并永久拉黑）
+ok(parseProcess('{"score":"","tag":"其它","brief":"b"}') === null, '空字符串分数视为无效')
+ok(parseProcess('{"score":"   ","tag":"其它","brief":"b"}') === null, '纯空白分数视为无效')
+ok(parseProcess('{"score":"82","tag":"AI","brief":"b","summary":"s"}')?.score === 82, '数字字符串分数正常解析')
 
 console.log(`rss tests passed: ${passed}`)

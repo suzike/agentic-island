@@ -3,6 +3,7 @@
 
 import { noteSystemPrompt, parseAiNote, parseSearchIds, NOTE_COLORS, colorOf, normalizeNote, noteTextLength } from '../src/renderer/src/logic/noteAi.ts'
 import { runNotePowerAction } from '../src/renderer/src/logic/notePower.ts'
+import { mdToHtml } from '../src/renderer/src/logic/mdHtml.ts'
 import type { StickyNote } from '../src/renderer/src/types.ts'
 
 let failed = 0
@@ -85,6 +86,14 @@ ok(!!csvInj.content && csvInj.content.includes(`"'=1+1"`), 'CSV 导出防公式�
 
 // 配色盘
 ok(NOTE_COLORS.length === 8 && colorOf('violet') === 300 && colorOf('不存在') === 155, '配色盘与回退')
+
+// 富文本导出：表格与有序列表必须保留结构（粘贴到飞书/Word 不丢失）
+const tableHtml = mdToHtml('| 名称 | 值 |\n| --- | --- |\n| A | 1 |')
+ok(tableHtml.includes('<table') && tableHtml.includes('<th') && tableHtml.includes('<td'), 'mdToHtml 保留表格结构')
+const olHtml = mdToHtml('1. 第一步\n2. 第二步')
+ok(olHtml.includes('<ol') && olHtml.includes('</ol>'), 'mdToHtml 有序列表输出 ol')
+const ulHtml = mdToHtml('- 甲\n- 乙')
+ok(ulHtml.includes('<ul') && !ulHtml.includes('<ol'), 'mdToHtml 无序列表仍输出 ul')
 
 console.log(failed === 0 ? '\n✅ noteAi 全部通过' : `\n❌ ${failed} 项失败`)
 process.exit(failed === 0 ? 0 : 1)

@@ -437,7 +437,14 @@ function richBlock(obj: Record<string, unknown>, t: string): Block | null {
         if (typeof item.value === 'number') return item.value
         if (typeof item.value !== 'string') return NaN
         const cleaned = item.value.trim().replace(/[,，\s]/g, '').replace(/[%％]/g, '').replace(/^[¥$€£]/, '')
-        return cleaned ? Number(cleaned) : NaN
+        if (!cleaned) return NaN
+        // 中文数量单位（1.2万 / 8千 / 1.5亿）与 k/m 缩写
+        const unit = /^(-?\d+(?:\.\d+)?)([万亿千kKmM])$/.exec(cleaned)
+        if (unit) {
+          const factor = unit[2] === '万' ? 1e4 : unit[2] === '亿' ? 1e8 : unit[2] === '千' ? 1e3 : unit[2].toLowerCase() === 'k' ? 1e3 : 1e6
+          return Number(unit[1]) * factor
+        }
+        return Number(cleaned)
       })()
       if (!label || !Number.isFinite(numeric)) continue
       data.push({ label, value: numeric })
@@ -570,8 +577,15 @@ export function parseAnswerBlocks(raw?: string): Block[] | null {
 export function finalAnswerBlocks(raw?: string): Block[] {
   const parsed = parseAnswerBlocks(raw)
   if (parsed) return parsed
-  const streamed = streamBlocks(raw).blocks
-  if (streamed.length) return [...streamed, { t: 'note', text: '回答格式不完整（可能被截断），以上为可解析部分。' }]
+  const streamed = streamBlocks(raw)
+  if (streamed.blocks.length) {
+    const note: Block[] = streamed.pending
+      ? [{ t: 'note', text: '回答格式不完整（可能被截断），以上为可解析部分。' }]
+      : streamed.skipped
+        ? [{ t: 'note', text: `有 ${streamed.skipped} 个格式无效的块已跳过，其余内容正常显示。` }]
+        : []
+    return [...streamed.blocks, ...note]
+  }
   return looseBlocks(raw)
 }
 
@@ -582,7 +596,7 @@ export const isRichBlock = (t: Block['t']): boolean =>
 /** 流式增量解析：从半截协议 JSON 里捞出已经闭合的块，供边生成边渲染。
  * 只做字符串感知的括号匹配 + JSON.parse，不 eval；形状不对时由调用方回退 Markdown。
  * pending=true 表示还有未闭合的尾部（渲染层用骨架占位，不显示 JSON 原文）。 */
-export function streamBlocks(raw?: string): { blocks: Block[]; pending: boolean } {
+export function streamBlocks(raw?: string): { blocks: Block[]; pending: boolean; skipped?: number } {
   if (typeof raw !== 'string') return { blocks: [], pending: false }
   // 流式也剥离开头的 ```json 围栏：否则整段 JSON 代码块会一直显示到收尾
   let text = raw.trimStart().replace(/^```(?:json)?\s*\r?\n/i, '')
@@ -596,6 +610,7 @@ export function streamBlocks(raw?: string): { blocks: Block[]; pending: boolean 
   const single = !multi && text.startsWith('{')
   if (!multi && !single) return { blocks: [], pending: false }
   const blocks: Block[] = []
+  let skipped = 0
   let i = multi ? 1 : 0
   // 出现非对象内容（如 Markdown 的 [TODO]）即判定"不是协议"，不再等待骨架
   let malformed = false
@@ -623,16 +638,15 @@ export function streamBlocks(raw?: string): { blocks: Block[]; pending: boolean 
         if (depth === 0) { i++; break }
       }
     }
-    if (depth !== 0) return { blocks, pending: true }
+    if (depth !== 0) return { blocks, pending: true, skipped }
     try {
       const block = asReplyBlock(JSON.parse(text.slice(start, i)))
-      if (!block) return { blocks, pending: false }
-      blocks.push(block)
-    } catch {
-      return { blocks, pending: false }
-    }
+      // 单个坏块（如图表值全非法）只跳过它，继续解析后面的块；不能丢掉其后整段回答
+      if (block) blocks.push(block)
+      else skipped++
+    } catch { skipped++ }
   }
-  return { blocks, pending: !malformed && multi && !/\]\s*$/.test(text) }
+  return { blocks, pending: !malformed && multi && !/\]\s*$/.test(text), skipped }
 }
 
 /** 旧存档把整份回复塞进唯一正文 p；只读解包一层，不改存档、不在多个正文块之间挑出“示例”。 */

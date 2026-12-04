@@ -23,19 +23,28 @@ export function detectSecrets(text: string): SecretHit[] {
 /** 一键排版（保守清洁档）：只清格式噪音，绝不改语义 */
 export function tidyPromptText(raw: string): string {
   let lines = raw.replace(/\r\n?/g, '\n').split('\n')
-  // 围栏状态先扫一遍：代码块内的 quote 行 / 纯 # 行 / 多反引号必须原样保留
-  let inCode = false
+  // 围栏状态先扫一遍：代码块内的 quote 行 / 纯 # 行 / 多反引号必须原样保留。
+  // 必须记录开围栏的字符与长度：4 反引号里的 ``` 是内容，不是闭合（曾把嵌套示例改坏）。
+  let fence: { char: string; len: number } | null = null
+  const fenceLine = (l: string): boolean => {
+    const m = /^\s*(`{3,}|~{3,})/.exec(l)
+    if (!m) return false
+    const char = m[1][0], len = m[1].length
+    if (!fence) fence = { char, len }
+    else if (char === fence.char && len >= fence.len) fence = null
+    return true
+  }
   lines = lines.map((l) => {
-    if (/^\s*(`{3,}|~{3,})/.test(l)) { inCode = !inCode; return l.replace(/^\s*`{4,}/, '```').replace(/^\s*~{3,}/, '```') }
-    if (inCode) return l
+    if (fenceLine(l)) return l
+    if (fence) return l
     // ① 去聊天工具污染：行首引用符、聊天窗口的软换行残留
     return l.replace(/^\s*(?:>\s?|#\s*$)/, '').replace(/[ \t]+$/g, '')
   })
   // ② 标点统一：中文语境把半角逗号句号变全角（代码块内不动）
-  inCode = false
+  fence = null
   lines = lines.map((l) => {
-    if (/^\s*```/.test(l)) { inCode = !inCode; return l }
-    if (inCode) return l
+    if (fenceLine(l)) return l
+    if (fence) return l
     // 有序列表标记（1. / 1)）与数字千分位不能被标点规则改写
     if (/^\s*\d+[.)]\s/.test(l)) return l
     return l

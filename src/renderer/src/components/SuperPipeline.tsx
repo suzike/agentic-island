@@ -170,14 +170,19 @@ export function SuperPipeline({ pipeline, work, decisions, timers, rules, facts,
     if (!animate) { queueRef.current = []; setPulse(null) }
   }, [animate])
 
+  // 取队首与计时必须拆成两个 effect：若在同一个 effect 里 setPulse 后设超时，
+  // pulse 进入依赖会在重渲染时立刻执行 cleanup 清掉超时，队列永远停在第一条。
   useEffect(() => {
     if (pulse || queueRef.current.length === 0) return
     const next = queueRef.current.shift() as SuperFactPulse
     setPulse(next)
     setLastFact(next)
+  }, [pulse, animate])
+  useEffect(() => {
+    if (!pulse) return
     const t = setTimeout(() => setPulse(null), animate ? 900 : 120)
     return () => clearTimeout(t)
-  }, [pulse, facts, animate])
+  }, [pulse, animate])
 
   const pulseStage = pulse && Object.hasOwn(FACT_STAGE, pulse.type) ? FACT_STAGE[pulse.type] : -1
   const connected = pipeline.sources + pipeline.rules > 0

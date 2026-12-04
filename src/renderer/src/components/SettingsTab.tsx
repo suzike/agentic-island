@@ -87,8 +87,8 @@ interface SettingsTabProps {
   onSaveLlm: () => void
   onLoadLlm: (id: number) => void
   onDeleteLlm: (id: number) => void
-  onInstallHooks: () => void
-  onUninstallHooks: () => void
+  onInstallHooks: () => Promise<{ ok: boolean; error?: string }>
+  onUninstallHooks: () => Promise<{ ok: boolean; error?: string }>
   theme: string
   onSetTheme: (key: string) => void
   /** 用户自定义主题 + 设计器 */
@@ -364,6 +364,7 @@ function UpdateRow({ p }: { p: SettingsTabProps }): React.JSX.Element {
 
 export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
   const [hookMsg, setHookMsg] = useState('')
+  const [hookBusy, setHookBusy] = useState(false)
   const [modelDraft, setModelDraft] = useState('')
   const [ruleProject, setRuleProject] = useState(p.knownProjects[0] || '')
   const [ruleScope, setRuleScope] = useState<RuleScope>('global')
@@ -1068,8 +1069,36 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
           <Switch label="自动接入所有 CLI / 终端" on={p.settings.autoConnect} onChange={() => p.onToggle('autoConnect')} />
         </div>
         <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-          <Button variant="ghost" onClick={() => { p.onInstallHooks(); setHookMsg('已接入 · 全局写入，所有会话的生命周期会实时反映到岛') }} style={{ flex: 1 }}>立即重新接入</Button>
-          <Button variant="ghost" onClick={() => { p.onUninstallHooks(); setHookMsg('已断开 · 已从全局配置移除本工具的 hook（可还原）') }} style={{ flex: 1 }}>暂时断开</Button>
+          <Button
+            variant="ghost"
+            disabled={hookBusy}
+            onClick={async () => {
+              if (hookBusy) return
+              setHookBusy(true)
+              try {
+                const r = await p.onInstallHooks()
+                setHookMsg(r.ok ? '已接入 · 全局写入，所有会话的生命周期会实时反映到岛' : `接入失败：${r.error || '无法写入全局配置，请检查文件权限'}`)
+              } catch (e) {
+                setHookMsg(`接入失败：${e instanceof Error ? e.message : String(e)}`)
+              } finally { setHookBusy(false) }
+            }}
+            style={{ flex: 1 }}
+          >{hookBusy ? '接入中…' : '立即重新接入'}</Button>
+          <Button
+            variant="ghost"
+            disabled={hookBusy}
+            onClick={async () => {
+              if (hookBusy) return
+              setHookBusy(true)
+              try {
+                const r = await p.onUninstallHooks()
+                setHookMsg(r.ok ? '已断开 · 已从全局配置移除本工具的 hook（可还原）' : `断开失败：${r.error || '无法修改全局配置'}`)
+              } catch (e) {
+                setHookMsg(`断开失败：${e instanceof Error ? e.message : String(e)}`)
+              } finally { setHookBusy(false) }
+            }}
+            style={{ flex: 1 }}
+          >{hookBusy ? '处理中…' : '暂时断开'}</Button>
         </div>
         {hookMsg && <div style={{ color: accentText(0.8), fontSize: FS.tiny, marginTop: 8, lineHeight: 1.5 }}>{hookMsg}</div>}
         <div style={{ ...text.faint(), marginTop: 8, lineHeight: 1.5 }}>全局合并写入 ~/.claude/settings.json 与 ~/.codex/hooks.json（不覆盖已有配置，可随时还原）。覆盖会话开始 / 对话 / 工具活动 / 命令审批 / 完成全生命周期；岛未运行时 CLI 照常工作，零影响。</div>

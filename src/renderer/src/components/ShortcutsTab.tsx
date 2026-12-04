@@ -34,6 +34,8 @@ interface Props {
   repos: { path: string }[]
   autoRunId: string | null
   onAutoRunDone: () => void
+  /** 手动运行真正结束后通知父层（用于延迟执行「发问答/切终端」等跳转） */
+  onRunDone?: () => void
   /** 定时自动化：每日 HH:mm 触发的规则列表（编辑器在本页） */
   automations: AutomationRule[]
   onSetAutomations: (list: AutomationRule[]) => void
@@ -117,6 +119,19 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('')
   const [run, setRun] = useState<RunState | null>(null)
+  const runScrollRef = useRef<HTMLDivElement | null>(null)
+  // 日志/Agent 实时输出追加时若本来就在底部，跟随滚动；用户上翻查看历史时不抢滚动
+  useEffect(() => {
+    const el = runScrollRef.current
+    if (!el) return
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) el.scrollTop = el.scrollHeight
+  }, [run?.logs.length, run?.agentLive?.text])
+  // 需要用户操作的卡片（确认/输入/选仓库）必须滚到可见处，否则运行看起来卡死
+  useEffect(() => {
+    const el = runScrollRef.current
+    if (!el) return
+    if (run?.confirm || run?.input || run?.repoPick) el.scrollTop = el.scrollHeight
+  }, [run?.confirm, run?.input, run?.repoPick])
   const [edit, setEdit] = useState<ShortcutDef | null>(null)
   const [inputDraft, setInputDraft] = useState('')
   // AI 造指令
@@ -156,9 +171,10 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
   useEffect(() => {
     if (!overlayOpen) return
     const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return // IME 取消候选不是关闭意图
       if (e.key !== 'Escape') return
-      if (run?.active) return // 运行中禁止 Esc 关闭：后台继续跑却看不见更危险
       e.stopPropagation()
+      if (run?.active) return // 运行中禁止 Esc 关闭：后台继续跑却看不见更危险
       if (run) setRun(null)
       else if (edit) {
         if (JSON.stringify(edit) !== editBaseline.current && !discardArm) { setDiscardArm(true); return }
@@ -269,6 +285,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
       completedSteps: logs.filter((l) => l.ok).length,
       summary: logs.slice(-1)[0]?.output?.slice(0, 240) || logs.slice(-1)[0]?.error
     })
+    p.onRunDone?.()
   }
 
   const autoHandledRef = useRef<string | null>(null)
@@ -527,7 +544,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
             <div style={{ height: 3, background: fill(3), flex: 'none' }}>
               <motion.div animate={{ width: `${runPct}%` }} transition={{ duration: 0.3, ease: 'easeOut' }} style={{ height: '100%', borderRadius: R.pill, background: run.active ? sem.run : runFailed ? sem.danger : sem.calm, boxShadow: `0 0 8px ${run.active ? sem.run : runFailed ? sem.danger : sem.calm}` }} />
             </div>
-            <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', padding: '12px 15px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div ref={runScrollRef} className="ai-scroll" style={{ flex: 1, overflowY: 'auto', padding: '12px 15px', display: 'flex', flexDirection: 'column', gap: 8 }}>
               {run.logs.map((l, i) => (
                 <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>

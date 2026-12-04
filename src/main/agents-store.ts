@@ -160,13 +160,15 @@ export class AgentsStore extends EventEmitter {
       if (queue) for (const requestId of [...queue]) this.resolvePending(requestId, 'ask')
       this.queues.delete(id)
       this.agents.delete(id)
+      // 无 SessionEnd 的会话（Codex/异常退出）也要清掉本会话放行与基线，避免同 cwd 新会话继承
+      this.policyHooks?.onSessionEnd?.(id)
       removed = true
     }
     const done = [...this.agents.values()].filter((a) => a.status === 'done').sort((a, b) => b.updatedAt - a.updatedAt)
     for (const a of done) {
-      if (now - a.updatedAt > AgentsStore.DONE_LINGER) { this.agents.delete(a.id); removed = true }
+      if (now - a.updatedAt > AgentsStore.DONE_LINGER) { this.agents.delete(a.id); this.policyHooks?.onSessionEnd?.(a.id); removed = true }
     }
-    done.slice(8).forEach((a) => { if (this.agents.delete(a.id)) removed = true })
+    done.slice(8).forEach((a) => { if (this.agents.delete(a.id)) { this.policyHooks?.onSessionEnd?.(a.id); removed = true } })
     return removed
   }
 
