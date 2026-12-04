@@ -28,6 +28,8 @@ export interface AcceptanceFollowup {
   checks?: CommandRun[]
   summary?: ChangeSummary
   lastReply?: string
+  /** 补验证回复是否因存档上限被截断（UI 需明确提示，不能静默） */
+  lastReplyTruncated?: boolean
 }
 
 /** 验收台留档的一次 Agent 会话：会话从快照消失时落账，供"计划 → 实际改动 → 未验证项"对照 */
@@ -47,6 +49,10 @@ export interface AcceptanceRecord {
   plan?: AgentState['plan']
   /** 最近一轮的最终回复 */
   lastReply?: string
+  /** 最后回复是否因存档上限被截断（UI 需明确提示，不能静默） */
+  lastReplyTruncated?: boolean
+  /** 计划全文是否因存档上限被截断 */
+  planTruncated?: boolean
   summary?: ChangeSummary
   /** 会话内执行过的验证/构建命令结果（退出码/耗时能拿到就有） */
   checks?: CommandRun[]

@@ -108,8 +108,9 @@ export class AgentsStore extends EventEmitter {
       loopRun: e.loopRun || prev?.loopRun,
       startedAt: prev?.startedAt || Date.now()
     }
-    // 本轮最终回复：停止/完成事件携带，验收台在会话结束时留档
-    if (e.lastReply) next.lastReply = e.lastReply.slice(0, 8000)
+    // 本轮最终回复：停止/完成事件携带，验收台在会话结束时留档。
+    // 这里只做防御性上限（远端 hook 已按 30k 提取）；不要再用 8k 截断，否则验收台看到的是半句话。
+    if (e.lastReply) next.lastReply = e.lastReply.slice(0, 40000)
     // 验证证据：保留最近 12 条命令结果（跨轮累计，验收时按会话整体看）
     if (e.check && (this.policyHooks?.isVerification?.(e.check.command, e.cwd) ?? true)) {
       next.checks = [...(prev?.checks || []), e.check].slice(-12)

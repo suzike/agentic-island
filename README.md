@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.13.0](https://img.shields.io/badge/release-v1.13.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.13.0)
+[![Release v1.13.1](https://img.shields.io/badge/release-v1.13.1-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.13.1)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1130.png" alt="Agentic-Island v1.13.0 · 问答：分析流式生成、上一版对比与终端现场引用" width="880"/>
+<img src="screenshots/ask-v1131.png" alt="Agentic-Island v1.13.1 · 问答：分析流式生成、上一版对比与终端现场引用" width="880"/>
 
 </div>
 
@@ -35,16 +35,19 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.13.0 · 回答分析中心：流式生成 · 可停止 · 上一版对比 · 自定义分组
+## v1.13.1 · 内容完整性修复 + 回答分析中心完整态
 
-分析中心进入完整态：分析不再等整段生成，可随时停止、对比上一版；自定义方法有了可视化设置面板；问答还能直接引用终端现场。
+修复验收台「最后回复」只显示半句话：长期存在的 500 字预览截断与桥接层 UTF-8 分片解码问题一并处理。分析中心保留 1.13.0 的流式生成、停止、上一版对比、自定义分组与终端现场引用。
 
+- **长回复完整留档（1.13.1）**：通知预览与验收留档分离；Claude Code / Codex 最后回复提取到 30k，验收记录回复 24k、计划 20k，超限写入明确标记并在验收台/凭证提示，不再静默截半句。
+- **中文分片解码（1.13.1）**：桥接层改为按 Buffer 收集后整体 UTF-8 解码，修复多字节字符被 TCP 分片切断时随机出现 U+FFFD 的问题；hook 响应流也显式 UTF-8 解码。
+- **同类截断排查（1.13.1）**：旧记录压缩上限提升，快捷编排运行日志 6k → 20k 且超限有提示；通知预览仍保持短文本。
 - **流式生成与停止（1.13.0）**：点任一分析方法后立即出现分析卡，思考与正文按 token 实时长出；本机 Claude Code / Codex 与云端 SSE 走同一条流式链路。流式卡提供「停止」，按 runId 精确取消对应请求或本地进程，已生成部分保留。
 - **上一版对比（1.13.0）**：同一方法重新生成时自动保留上一版；「对比上一版」并排展示当前版与历史版（窄面板自动单列），可随时收起；未完成的流式分析不写入存档。
 - **自定义方法可视化设置（1.13.0）**：提示词工作台「标为分析方法」后直接弹出设置面板，分组（证据/逻辑/风险/决策/执行/创新/澄清）、框架、结果形态、推荐关键词全部可视化编辑，保存时自动写入标签，不再手写 `analysis-group:risk`。
 - **终端现场引用（1.13.0）**：问答工具面板新增「引用终端现场」，把最近活动终端的末 30 行输出作为引用放进输入区；终端分区卸载后仍可取到模块级快照。
 - **32 种分析方法（1.12.0）**：消融实验、实验设计 DOE、贝叶斯更新、故障树 FTA、STPA 系统安全、帕累托前沿、SCAMPER、类比迁移、形态分析；分析提示词注入原始问题 + 会话规则 + 统一输出契约，推荐同组最多 2 个。
-- **验证（1.13.0）**：110 个离线测试（新增上一版保留与流式分析清理断言）；typecheck / 生产构建 / `audit:ask`（SSR 验证生成中、停止、对比入口；Electron 双主题验证对比展开与收起）/ 对比度硬失败 0 / `audit:terminal` / `audit:feishu-approval` 全部通过。
+- **验证（1.13.1）**：110 个离线测试（长回复逐字无损往返、上一版保留、流式分析清理）；typecheck / 生产构建 / `audit:ask` / 对比度硬失败 0 / `audit:terminal` / `audit:feishu-approval` 全部通过。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -78,7 +81,7 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1130.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1131.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
 <td width="50%" align="center"><img src="screenshots/shortcuts-v181.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
@@ -201,7 +204,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.13.0.exe
+Agentic-Island-Setup-1.13.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

@@ -272,19 +272,39 @@ ok(
   '搜索文本覆盖计划/路径/命令/回复/补验证'
 )
 
-// 20. 持久化压缩：最近记录保留全文，旧的截短
+// 20. 持久化压缩：最近记录保留全文，旧的截短且明确标记
 const bulky = Array.from({ length: 15 }, (_, i) => base({
   id: `bulk-${i}`,
   plan: { text: 'p'.repeat(5000), at: 1 },
-  lastReply: 'r'.repeat(3000),
+  lastReply: 'r'.repeat(5000),
   checks: [{ command: 'npm test', at: 1, exitCode: 0, outputTail: 'o'.repeat(500) }]
 }))
 const compacted = compactAcceptance(bulky, 10, 40)
 ok(compacted.length === 15, '压缩不丢记录')
-ok(compacted[0].plan?.text.length === 5000, '最近 10 条保留全文')
-ok((compacted[10].plan?.text.length || 0) === 1501, '更早的记录计划被截短')
-ok((compacted[10].lastReply?.length || 0) === 801 && (compacted[10].checks?.[0].outputTail?.length || 0) === 161, '回复与输出尾部一并截短')
+ok(compacted[0].plan?.text.length === 5000 && compacted[0].lastReply?.length === 5000, '最近 10 条保留全文')
+ok((compacted[10].plan?.text.length || 0) === 4001 && compacted[10].planTruncated === true, '更早的记录计划截短并标记')
+ok((compacted[10].lastReply?.length || 0) === 4001 && compacted[10].lastReplyTruncated === true, '更早的记录回复截短并标记')
+ok((compacted[10].checks?.[0].outputTail?.length || 0) === 401, '输出尾部一并截短')
 ok(compactAcceptance(bulky, 10, 12).length === 12, '总数上限生效')
+
+// 21. 长回复留档：500 字预览/4000 字旧上限都不再吃掉验收正文
+const longReply = '完整回复。'.repeat(2500)
+const archivedLong = archiveFromAgent({
+  id: 'claude-code:long', backend: 'claude-code', tool: 'Claude Code 桌面端', proj: 'demo',
+  status: 'running', detail: '', updatedAt: 1, startedAt: 5, lastReply: longReply
+} as AgentVM, 1)
+ok(archivedLong.lastReply === longReply && !archivedLong.lastReplyTruncated, '10000 字回复完整留档且不标记截断')
+const hugeReply = '超长回复。'.repeat(6000)
+const archivedHuge = archiveFromAgent({
+  id: 'claude-code:huge', backend: 'claude-code', tool: 'Claude Code 桌面端', proj: 'demo',
+  status: 'running', detail: '', updatedAt: 1, startedAt: 5, lastReply: hugeReply
+} as AgentVM, 1)
+ok((archivedHuge.lastReply?.length || 0) === 24001 && archivedHuge.lastReplyTruncated === true, '超过上限才截断并留下明确标记')
+const archivedPlan = archiveFromAgent({
+  id: 'claude-code:plan', backend: 'claude-code', tool: 'Claude Code 桌面端', proj: 'demo',
+  status: 'running', detail: '', updatedAt: 1, startedAt: 5, plan: { text: '计划段落。'.repeat(5000), at: 1 }
+} as AgentVM, 1)
+ok((archivedPlan.plan?.text.length || 0) === 20001 && archivedPlan.planTruncated === true, '超长计划同样截断并标记')
 
 if (failed > 0) {
   console.error(`\n${failed} 项失败`)

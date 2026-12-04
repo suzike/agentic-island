@@ -135,7 +135,10 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
       }
       const r = await ctx.shell(cmd, s.cwd ? interpolate(s.cwd, v) : undefined)
       if (!r.ok) { log(false, r.output, r.error || '脚本失败'); return false }
-      v.prev = (r.output || '').trim(); log(true, v.prev.slice(0, 6000))
+      // 运行日志最多展示 20k 字；超限必须明确写出来，不能让用户以为这就是全部输出
+      const output = (r.output || '').trim()
+      v.prev = output
+      log(true, output.length > 20000 ? `${output.slice(0, 20000)}\n\n…（输出过长，已截断）` : output)
     } else if (s.kind === 'open') {
       const target = interpolate(s.target, v)
       const r = await ctx.open(target)

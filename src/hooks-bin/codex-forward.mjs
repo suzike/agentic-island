@@ -51,6 +51,8 @@ const postEvent = (bridge, payload, timeoutMs = 10 * 60 * 1000) =>
         headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }
       },
       (res) => {
+        // 显式按 UTF-8 流解码：分片边界可能落在多字节字符中间
+        res.setEncoding('utf8')
         let out = ''
         res.on('data', (c) => (out += c))
         res.on('end', () => {

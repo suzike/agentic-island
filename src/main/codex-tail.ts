@@ -310,7 +310,7 @@ export class CodexTail {
         const last = String(p.last_agent_message || '')
         const ev = this.ev(ctx, 'notification', {
           detail: last ? `本轮完成 · 等待你的回复\n\n${truncate(last, 400)}` : '本轮完成 · 等待你的回复…',
-          lastReply: last ? last.slice(0, 6000) : undefined
+          lastReply: last ? last.slice(0, 30000) : undefined
         })
         this.store.handleNotification(ev)
         // 轮次结束 → 采集真实 git 变更小结（与 Claude Code 一致）
