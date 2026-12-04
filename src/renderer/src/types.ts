@@ -115,7 +115,53 @@ export interface TodoItem {
   createdAt: number
 }
 
-export type BlockType = 'h' | 'p' | 'ul' | 'code' | 'note' | 'think' | 'steps'
+/** 基础文本块 + 富视觉块。富块只承载结构化数据，渲染层用固定组件绘制（不执行模型代码）。 */
+export type BlockType =
+  | 'h' | 'p' | 'ul' | 'code' | 'note' | 'think' | 'steps'
+  | 'cards' | 'stats' | 'table' | 'compare' | 'timeline' | 'chart' | 'callout'
+
+/** 语义色调：只表达含义，不用于装饰。渲染层映射到跨主题固定语义色。 */
+export type BlockTone = 'accent' | 'info' | 'success' | 'warn' | 'danger' | 'focus'
+
+/** t='cards'：一组并列卡片（交付物、选项、要点分组） */
+export interface AnswerCard {
+  title: string
+  text?: string
+  /** 语义图标名（file/code/shield/... 见 AnswerBlocks 的 ICONS 表）；未知值降级为圆点 */
+  icon?: string
+  tone?: BlockTone
+  tags?: string[]
+}
+
+/** t='stats'：指标网格（大数字 + 可选变化量） */
+export interface AnswerStat {
+  label: string
+  /** 保持字符串：模型可能给 "1.2k"、"62%" 这类非纯数值 */
+  value: string
+  unit?: string
+  delta?: string
+  tone?: BlockTone
+}
+
+/** t='timeline'：阶段 / 里程碑 */
+export interface AnswerTimelineItem {
+  title: string
+  text?: string
+  tone?: BlockTone
+}
+
+/** t='chart'：数据点（value 必须是有限数字） */
+export interface AnswerChartPoint {
+  label: string
+  value: number
+}
+
+/** t='compare'：左右对照的一侧 */
+export interface AnswerCompareSide {
+  title: string
+  items: string[]
+  tone?: BlockTone
+}
 
 export interface Block {
   t: BlockType
@@ -123,6 +169,31 @@ export interface Block {
   items?: string[]
   /** t='steps'：本地 Agent 的工具/技能/MCP 执行步骤（完成态时间线） */
   steps?: AgentStep[]
+  /** t='cards' */
+  cards?: AnswerCard[]
+  /** t='stats' */
+  stats?: AnswerStat[]
+  /** t='table' */
+  head?: string[]
+  rows?: string[][]
+  /** t='table'：各列对齐（缺省左对齐） */
+  align?: Array<'l' | 'c' | 'r'>
+  /** t='table'：需要强调的列索引 */
+  highlight?: number[]
+  /** t='compare' */
+  left?: AnswerCompareSide
+  right?: AnswerCompareSide
+  verdict?: string
+  /** t='timeline' */
+  timeline?: AnswerTimelineItem[]
+  /** t='chart' */
+  kind?: 'bar' | 'line' | 'donut'
+  data?: AnswerChartPoint[]
+  unit?: string
+  /** t='cards' 组标题 / t='chart' 图题 / t='callout' 标题 */
+  title?: string
+  /** t='callout'（cards 卡片的 tone 在 cards 元素里） */
+  tone?: BlockTone
 }
 
 /** 本地 Agent 执行步骤（工具 / 技能 / MCP / 命令） */

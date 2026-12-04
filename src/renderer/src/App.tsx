@@ -28,7 +28,7 @@ import { riskOf } from './logic/risk'
 import { playSound, DEFAULT_SOUND_MAP, type SoundMap } from './logic/sounds'
 import { PROVIDERS, loadProviderSettings, migrateEmbeddingSettings, migrateProviderSettings, patchProviderDraft, providerConfigEquals, providerIsKeyless, providerModelChoices, saveProviderSettings, switchProviderSettings } from './logic/providers'
 import { automationDue, automationDayKey, disappearedAgents, meetingTriggerDue, normalizeAutomationRules, withFiredKey } from './logic/automation'
-import { blocksToText, branchMergePrompt, buildAgentContextPrompt, buildQuotedPrompt, compactChatMessages, conversationBusy, conversationTitle, conversationToMarkdown, exportThreadMarkdown, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, systemFor, upsertAnswerAnalysis } from './logic/chat'
+import { blocksToText, branchMergePrompt, buildAgentContextPrompt, buildQuotedPrompt, compactChatMessages, conversationBusy, conversationTitle, conversationToMarkdown, exportThreadMarkdown, finalAnswerBlocks, forkConversation, historyFromThread, looseBlocks, newAskBranchMeta, parseBlocks, systemFor, upsertAnswerAnalysis } from './logic/chat'
 import { ANALYSIS_OUTPUT_RULE, DEEP_ANALYSIS_ACTIONS, analysisMethodById, analysisMethodsFromLibrary, answerMethodById, answerMethodInstruction, answerMethodsFromLibrary, ensureMethodSeeds, methodSeedsFromCatalog } from './logic/methodologies'
 import { applyThemeAny, makeCustomTheme, normalizeThemeTokens, THEMES, type ThemeDef } from './logic/themes'
 import { ThemeDesigner, type Tokens } from './components/ThemeDesigner'
@@ -890,13 +890,17 @@ export function App(): React.JSX.Element {
   }, [matchRepoByCwd, settings.ambientBar, settings.ambientRemindMaster, ambientLastReminders])
   // 暂时收起：正在开会等场景，允许把"有待处理"的岛收回去；出现**新的**请求（签名变化）会重新弹出
   const [snoozeSig, setSnoozeSig] = useState('')
+  // 手动收起后的到期待办静默窗：收起瞬间若 todos 状态还在更新（刚点完成），
+  // attentionSig 会在下一帧变化，签名比对失效导致岛立即弹回。审批/等待不受影响，仍然立即弹出。
+  const [todoSnoozeUntil, setTodoSnoozeUntil] = useState(0)
   const attentionSig = [
     ...pendingLoud.map((p) => p.requestId || p.id),
     ...waiting.map((w) => w.id),
     ...todos.filter((t) => !t.done && t.due && t.due <= now).map((t) => String(t.id))
   ].join('|')
   const snoozed = snoozeSig !== '' && snoozeSig === attentionSig
-  const forceAttention = (hasPending || hasWaiting || hasDueTodo) && !focusActive && !pomoWorking && !dndActive && !snoozed
+  const dueHeld = hasDueTodo && Date.now() < todoSnoozeUntil
+  const forceAttention = (hasPending || hasWaiting || (hasDueTodo && !dueHeld)) && !focusActive && !pomoWorking && !dndActive && !snoozed
 
   const isShown = revealed || forceAttention || pinned
   useEffect(() => {
@@ -907,11 +911,14 @@ export function App(): React.JSX.Element {
   const userOpenedIsland = revealed || pinned
   useEffect(() => { island.setIslandRevealed(userOpenedIsland) }, [userOpenedIsland])
   const attentionSigRef = useRef(''); attentionSigRef.current = attentionSig
+  const todoSnoozeUntilRef = useRef(0); todoSnoozeUntilRef.current = todoSnoozeUntil
   const snoozeNow = useCallback((): void => {
     probePush('collapse', { source: 'snooze' })
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = undefined }
     releasePanelKeyboardFocus()
     setSnoozeSig(attentionSigRef.current)
+    // 3 分钟内不再因"到期待办"把岛弹回（审批/等待仍会立即弹出）
+    setTodoSnoozeUntil(Date.now() + 3 * 60_000)
     setPinned(false)
     setRevealed(false)
     revealedRef.current = false
@@ -928,6 +935,8 @@ export function App(): React.JSX.Element {
     const recordingWorkspaceOpen = !!document.querySelector('[data-recording-studio], [data-recording-compact]')
     releasePanelKeyboardFocus()
     setSnoozeSig(attentionSigRef.current)
+    // 3 分钟内不再因"到期待办"把岛弹回（审批/等待仍会立即弹出）
+    setTodoSnoozeUntil(Date.now() + 3 * 60_000)
     setPinned(false)
     setRevealed(false)
     setCapsuleOpen(false)
@@ -1156,13 +1165,15 @@ export function App(): React.JSX.Element {
   useEffect(() => applyThemeAny(theme, customThemes), [theme, customThemes])
 
   // ===== 待办到时提醒：15s 轮询，到点 → 弹岛 + 响铃 + 切到待办 =====
+  // 手动收起后的静默窗内不弹岛、不响铃、也不标记 notified：3 分钟后仍会正常提醒，
+  // 避免"刚点完成/刚收起，轮询又把岛弹回来"的体感（审批/等待不受影响）。
   useEffect(() => {
     const check = (): void => {
       const nowMs = Date.now()
       const due = todos.filter((t) => !t.done && t.due && t.due <= nowMs)
       setDueCount(due.length)
       const fresh = due.filter((t) => !t.notified)
-      if (fresh.length > 0) {
+      if (fresh.length > 0 && Date.now() >= todoSnoozeUntilRef.current) {
         setTodos((list) =>
           list.map((t) => {
             if (!fresh.some((f) => f.id === t.id)) return t
@@ -2021,7 +2032,7 @@ export function App(): React.JSX.Element {
         if (flushTimer) { clearTimeout(flushTimer); flushTimer = undefined }
         const blocks: Block[] = []
         if (live.think.trim()) blocks.push({ t: 'think', text: live.think.trim() })
-        if (live.text.trim()) blocks.push(...(parseBlocks(live.text, { allowFence: true }) || looseBlocks(live.text)))
+        if (live.text.trim()) blocks.push(...finalAnswerBlocks(live.text))
         if (ev.kind === 'error') blocks.push({ t: 'note', text: ev.text === '已停止' ? '已停止生成' : `请求失败：${ev.text || '未知错误'}` })
         else if (!live.text.trim() && !live.think.trim()) blocks.push({ t: 'note', text: '模型没有返回内容' })
         if (ev.truncated) blocks.push({ t: 'note', text: '⚠ 回答达到模型输出上限，已自动续写；如仍有缺失可继续追问补齐。' })
@@ -2082,7 +2093,9 @@ export function App(): React.JSX.Element {
       ? [{ type: 'text', text: fullText }, ...images.map((a) => ({ type: 'image_url', image_url: { url: a.dataUrl! } }))]
       : fullText
     const instruction = key === 'ask' ? activeAskBranchRef.current.instruction?.trim() : ''
-    const system = systemFor(key, deep)
+    // 关键词触发：用户明确要图表/卡片/表格时，直接在 system 里强制至少一个视觉块
+    const wantsViz = /可视化|图表|图形|图示|信息图|卡片|看板|仪表盘|表格|对比图|流程图|思维导图/.test(fullText)
+    const system = systemFor(key, deep, wantsViz)
       + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
       + (methodInstruction ? `\n\n${methodInstruction}` : '')
     const patchLive = (message: ChatMessage): void => finish(message)
@@ -2098,7 +2111,10 @@ export function App(): React.JSX.Element {
     if (!em.baseUrl.trim() || !em.apiKey.trim() || !em.model.trim()) { settle([{ t: 'note', text: '知识库检索需要独立的向量连接：请打开知识库面板，填写 Base URL、Embedding 模型和 API Key。' }]); return }
     const sr = await island.kbSearch(em, query, 8)
     if (!sr.ok || !sr.hits?.length) { settle([{ t: 'note', text: '📚 ' + (sr.error || '知识库里没有检索到相关内容，可在知识库面板添加更多资料。') }]); return }
-    const system = KB_SYSTEM + (instruction.trim() ? `\n\n本会话额外指令（持续生效）：\n${instruction.trim()}` : '')
+    const kbViz = /可视化|图表|图形|图示|信息图|卡片|看板|仪表盘|表格|对比图|流程图|思维导图/.test(query)
+    const system = KB_SYSTEM
+      + (kbViz ? '\n\n用户要求可视化：可在正文中用 ```island:viz 围栏插入一个富块 JSON（如 {"t":"cards","cards":[{"title":"...","text":"..."}]}、{"t":"chart","kind":"bar","data":[{"label":"...","value":1}]}、{"t":"table","head":["..."],"rows":[["..."]]}）；普通解释仍用 Markdown，一条回答 1–2 个富块即可。' : '')
+      + (instruction.trim() ? `\n\n本会话额外指令（持续生效）：\n${instruction.trim()}` : '')
     const res = await island.llmComplete(cfg, system, kbGroundPrompt(query, sr.hits), deep, history, true)
     if (!res.ok) { settle([{ t: 'note', text: '请求失败：' + (res.error || '未知错误') }]); return }
     let blocks = parseBlocks(res.text, { allowFence: true }) || looseBlocks(res.text)
@@ -2399,7 +2415,8 @@ export function App(): React.JSX.Element {
       return
     }
     const instruction = key === 'ask' ? activeAskBranchRef.current.instruction?.trim() : ''
-    const system = systemFor(key, deep) + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
+    const followWantsViz = /可视化|图表|图形|图示|信息图|卡片|看板|仪表盘|表格|对比图|流程图|思维导图/.test(t)
+    const system = systemFor(key, deep, followWantsViz) + (instruction ? `\n\n本会话额外指令（持续生效）：\n${instruction}` : '')
     const patchFollowLive = (m: ChatMessage): void => patchFollow((fu) => [...fu.filter((x) => !x.typing && !x.live), { ...m, ts: Date.now() }])
     void runCloudStream(cfg, system, t, deep, history, patchFollowLive, (blocks) => settle(blocks))
   }, [expandSlashText, patchAskBranchMessages, runKbReply, runAgentStream, runCloudStream])

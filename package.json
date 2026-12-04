@@ -1,6 +1,6 @@
 {
   "name": "agentic-island",
-  "version": "1.13.1",
+  "version": "1.14.0",
   "description": "常驻 Windows 屏幕顶部的 AI 编码 Agent 状态监控、审批与协作面板",
   "main": "./out/main/index.js",
   "author": "Agentic-Island",
@@ -43,6 +43,7 @@
     "electron-updater": "^6.8.9",
     "ffmpeg-static": "^5.2.0",
     "highlight.js": "^11.12.0",
+    "html-to-image": "^1.11.13",
     "katex": "^0.16.47",
     "uiohook-napi": "^1.5.5"
   },

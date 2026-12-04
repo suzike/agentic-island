@@ -5,10 +5,12 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Info, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
+import { ArrowUp, ArrowUpRight, Bookmark, BookOpen, Brain, Camera, Check, ChevronDown, Copy, CornerDownRight, Database, Download, EyeOff, GitFork, GitMerge, Image as ImageIcon, Library, ListTree, MoreHorizontal, Paperclip, Pencil, Pin, Quote, RefreshCw, Scale, Search, Settings, ShieldCheck, Sparkles, Square, Users, WandSparkles, Wrench, X } from 'lucide-react'
 import type { AnswerAnalysis, Block, ChatMessage, ChatProps, QuoteRef } from '../types'
-import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown } from './Markdown'
-import { answerBlocks, blocksToText, conversationContextStats } from '../logic/chat'
+import { AnswerProse, CodeBlock, Collapsible, Inline, Markdown, VizCtx } from './Markdown'
+import { RichBlock } from './AnswerBlocks'
+import { ExportCardStudio } from './ExportCard'
+import { answerBlocks, blocksToText, conversationContextStats, isRichBlock, streamBlocks } from '../logic/chat'
 import { slashFilterQuery } from '../../../shared/agent-slash'
 import { ANALYSIS_METHOD_GROUPS, ANALYSIS_METHODS, ANSWER_METHOD_GROUPS, ANSWER_METHODS, analysisMethodById, answerMethodById, recommendAnalysisMethods, recommendAnswerMethods, type AnalysisMethodDefinition, type AnalysisMethodGroup, type AnswerMethodGroup } from '../logic/methodologies'
 import { readAttachment, downscaleDataUrl, selectLocalFiles } from '../logic/files'
@@ -117,7 +119,7 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
       )}
       {live.think && <AnswerProse><ThinkBlock text={live.think} live collapsed={thinkCollapsed} /></AnswerProse>}
       {live.steps.length > 0 && <StepsTimeline steps={live.steps} />}
-      {live.text && <AnswerProse><Markdown text={live.text} /></AnswerProse>}
+      {live.text && <AgentLiveText text={live.text} />}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ display: 'inline-block', width: 7, height: 12, borderRadius: 2, background: sem.run, animation: 'ai-dotpulse 1s ease-in-out infinite' }} />
         <span style={{ ...text.faint(), fontSize: 9 }}>{live.engine === 'llm' ? '云端模型生成中 · 可随时停止' : `${live.engine === 'claude' ? 'Claude Code' : 'Codex'} 执行中 · 需审批的操作会弹到 Agents 分区`}</span>
@@ -134,33 +136,92 @@ function AgentLiveBody({ live }: { live: NonNullable<ChatMessage['live']> }): Re
   )
 }
 
-/** AI 回答正文：思考过程（可折叠）+ h/p/ul/code/note 富文本块。主气泡与就地追问子线程共用。 */
+/** AI 回答正文：思考过程（可折叠）+ 基础富文本块 + 按内容自适应的视觉块。主气泡与就地追问子线程共用。 */
 function AnswerBody({ blocks }: { blocks?: Block[] }): React.JSX.Element | null {
   const body = useMemo(() => answerBlocks(blocks || []), [blocks])
   if (!body.length) return null
   const thinkText = body.filter((b) => b.t === 'think').map((b) => b.text || '').filter(Boolean).join('\n\n')
   return (
     <AnswerProse>
-      {thinkText && <ThinkBlock text={thinkText} />}
-      {body.filter((b) => b.t !== 'think').map((b, bi) => {
-        if (b.t === 'steps')
-          return (
-            <div key={bi} style={{ opacity: 0.85 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: accentText(0.78, 0.85), fontSize: FS.tiny, fontWeight: 600, marginBottom: 3 }}>
-                <Wrench size={10.5} strokeWidth={1.75} style={{ flex: 'none' }} />
-                执行过程 · {(b.steps || []).length} 步
-              </div>
-              <Collapsible collapsedHeight={44}>
-                <StepsTimeline steps={(b.steps || []).map((s) => ({ ...s, done: true }))} />
-              </Collapsible>
-            </div>
-          )
-        if (b.t === 'h') return <h2 key={bi}><Inline text={b.text || ''} /></h2>
-        if (b.t === 'p') return <Markdown key={bi} text={b.text || ''} />
-        if (b.t === 'ul') return <ul key={bi}>{b.items?.map((item, j) => <li key={j}><Inline text={item} /></li>)}</ul>
-        if (b.t === 'code') return <CodeBlock key={bi} code={b.text || ''} />
-        return <aside key={bi} className="ask-note" aria-label="提示"><Info size={15} aria-hidden /><div><Inline text={b.text || ''} /></div></aside>
-      })}
+      <VizCtx.Provider value={renderVizBlock}>
+        {thinkText && <ThinkBlock text={thinkText} />}
+        {body.filter((b) => b.t !== 'think').map((b, bi) => (
+          isRichBlock(b.t)
+            ? <RichBlock key={bi} block={b} />
+            : <BasicBlock key={bi} block={b} />
+        ))}
+      </VizCtx.Provider>
+    </AnswerProse>
+  )
+}
+
+/** Markdown 里的 ```island:viz 围栏 → 富块渲染器（模块级稳定引用，context 不因重渲染失效） */
+const renderVizBlock = (block: Block): React.ReactNode => <RichBlock block={block} />
+
+/** 基础文本块：主气泡与流式预览共用（视觉块走 AnswerBlocks 的 RichBlock）。 */
+function BasicBlock({ block: b }: { block: Block }): React.JSX.Element | null {
+  if (b.t === 'steps') {
+    return (
+      <div style={{ opacity: 0.85 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, color: accentText(0.78, 0.85), fontSize: FS.tiny, fontWeight: 600, marginBottom: 3 }}>
+          <Wrench size={10.5} strokeWidth={1.75} style={{ flex: 'none' }} />
+          执行过程 · {(b.steps || []).length} 步
+        </div>
+        <Collapsible collapsedHeight={44}>
+          <StepsTimeline steps={(b.steps || []).map((s) => ({ ...s, done: true }))} />
+        </Collapsible>
+      </div>
+    )
+  }
+  if (b.t === 'h') return <h2><Inline text={b.text || ''} /></h2>
+  if (b.t === 'p') return <Markdown text={b.text || ''} />
+  if (b.t === 'ul') return <ul>{b.items?.map((item, j) => <li key={j}><Inline text={item} /></li>)}</ul>
+  if (b.t === 'code') return <CodeBlock code={b.text || ''} />
+  // note 与 callout 统一成引文式提示（历史回答里的 note 也一起换，避免同一气泡里两种提示样式）
+  if (b.t === 'note') return <RichBlock block={{ t: 'callout', tone: 'info', text: b.text || '' }} />
+  return null
+}
+
+/** 流式正文骨架：协议 JSON 只渲染已经闭合的块，未闭合的尾部用骨架占位，绝不把半截 JSON 糊进气泡。 */
+function StreamSkeleton(): React.JSX.Element {
+  return (
+    <div role="status" aria-live="polite" aria-label="生成中" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+      {[0.68, 0.94, 0.46].map((width, i) => (
+        <div
+          key={i}
+          style={{
+            height: 9, width: `${width * 100}%`, borderRadius: R.pill, background: fill(2),
+            animation: `ai-dotpulse 1.4s ease-in-out ${i * 0.12}s infinite`
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+/** 流式正文：云端模型走协议增量解析；本机 Agent 的 Markdown 照旧，但同样支持 island:viz 围栏。 */
+function AgentLiveText({ text }: { text: string }): React.JSX.Element {
+  const stream = useMemo(() => streamBlocks(text), [text])
+  const protocol = /^\s*(?:```(?:json)?\s*\r?\n)?[[{]/.test(text)
+  if (protocol && (stream.blocks.length > 0 || stream.pending)) {
+    return (
+      <AnswerProse>
+        <VizCtx.Provider value={renderVizBlock}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+            {stream.blocks.filter((b) => b.t !== 'think').map((b, i) => (
+              isRichBlock(b.t) ? <RichBlock key={i} block={b} /> : <BasicBlock key={i} block={b} />
+            ))}
+          </div>
+        </VizCtx.Provider>
+        {stream.pending && <StreamSkeleton />}
+      </AnswerProse>
+    )
+  }
+  return (
+    <AnswerProse>
+      <VizCtx.Provider value={renderVizBlock}>
+        <Markdown text={text} />
+      </VizCtx.Provider>
     </AnswerProse>
   )
 }
@@ -381,6 +442,7 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [panel, setPanel] = useState<'branches' | 'context' | 'council' | null>(null)
   const [advanceIdx, setAdvanceIdx] = useState<number | null>(null)
   const [messageMenuIdx, setMessageMenuIdx] = useState<number | null>(null)
+  const [exportIdx, setExportIdx] = useState<number | null>(null)
   const [pendingForkIdx, setPendingForkIdx] = useState<number | null>(null)
   const [editIdx, setEditIdx] = useState<number | null>(null)
   const [editText, setEditText] = useState('')
@@ -984,6 +1046,8 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                           else setPendingDeleteIdx(mi)
                         }}><X size={11} />{pendingDeleteIdx === mi ? '确认删除这一轮' : '删除这一轮'}</Button>
                       )}
+                      <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>分享</span>
+                      <Button variant="ghost" sm disabled={!blocksToText(m.blocks || []).trim()} onClick={() => { setExportIdx(mi); setMessageMenuIdx(null) }}><ImageIcon size={11} />导出卡片</Button>
                       <span style={{ gridColumn: '1 / -1', ...text.overline(), padding: '4px 3px 1px' }}>沉淀与复用</span>
                       {p.onSaveKnowledge && <Button variant="ghost" sm disabled={knowledgeBusy} onClick={() => { void saveKnowledge('message', mi); setMessageMenuIdx(null) }}><Library size={11} />保存到知识库</Button>}
                       {/* 存为提示词：门控——仅 assistant 最终回复气泡（非 typing/live）且正文非空；走 saveAskReplyPrompt 同语义 */}
@@ -994,6 +1058,10 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
                     </motion.div>
                   )}
                   {pendingForkIdx === mi && <ForkConfirmation onCancel={() => setPendingForkIdx(null)} onConfirm={() => { setPendingForkIdx(null); p.onFork?.(mi) }} />}
+                  {exportIdx === mi && (() => {
+                    const question = [...p.messages.slice(0, mi)].reverse().find((item) => item.role === 'user' && item.text?.trim())?.text?.trim() || ''
+                    return <ExportCardStudio blocks={m.blocks || []} title={question.slice(0, 90)} onClose={() => setExportIdx(null)} />
+                  })()}
                   {advanceIdx === mi && p.onAdvance && (() => {
                     const question = [...p.messages.slice(0, mi)].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text || ''
                     const catalog = p.analysisMethods || ANALYSIS_METHODS
