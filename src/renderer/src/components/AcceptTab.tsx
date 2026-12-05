@@ -298,9 +298,9 @@ function RecordCard(p: {
           <span style={{ ...text.faint(), fontSize: 10.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.headline}</span>
           {a.unverified.length > 0 && <span style={{ fontSize: 10, color: sem.warn, background: semBg(sem.warn, 0.14), padding: '0 5px', borderRadius: 4, flex: 'none' }}>未验证 {a.unverified.length}</span>}
         </div>
-        {/* 核心内容：不用点开也能知道这轮做了什么 */}
-        <div style={{ color: ink(2), fontSize: 10.5, lineHeight: 1.5, paddingLeft: 13, marginTop: 1, maxHeight: '3em', overflow: 'hidden' }} title={acceptanceDigest(r)}>
-          {acceptanceDigest(r)}
+        {/* 核心内容：不用点开也能知道这轮做了什么；用裁决色做左侧高亮，扫一眼就能区分 */}
+        <div style={{ color: v.color, fontSize: 10.5, lineHeight: 1.5, marginTop: 2, maxHeight: '3em', overflow: 'hidden', paddingLeft: 8, borderLeft: `2px solid ${v.color}` }} title={acceptanceDigest(r)}>
+          <span style={{ fontWeight: 750, opacity: 0.85 }}>核心 · </span>{acceptanceDigest(r)}
         </div>
       </div>
 

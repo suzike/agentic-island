@@ -2981,15 +2981,17 @@ export function App(): React.JSX.Element {
       const r = await island.fetchUrlText(input)
       if (!r.ok || !r.text) return `抓取网页失败：${r.error || '未知错误'}`
       source = input
-      const md = String(r.markdown || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
-      // 正文提取已含标题层级/列表/图片：直接落成便签，绝不再让 AI 摘要一遍（那会丢图、丢段落）
-      if (md.length >= 200) {
-        const now = Date.now()
-        const title = (r.title || md.split('\n').find((line) => line.trim()) || '网页剪藏').replace(/^#+\s*/, '').slice(0, 80)
-        setNotes((l) => [{ id: now, emoji: '🔗', title, md, color: 'sky', tags: ['剪藏'], createdAt: now, updatedAt: now, source }, ...l])
-        return `✓ 已剪藏「${title}」（${noteTextLength(md)} 字，含 ${(md.match(/!\[[^\]]*\]\([^)]+\)/g) || []).length} 张图）`
-      }
-      content = r.text
+      const markdownText = String(r.markdown || '').trim()
+      const plainText = String(r.text || '').trim()
+      // 有些站点 article 容器只抓到摘要，但纯文本兜底更完整：取更长的那份，宁全文不摘要
+      const md = (markdownText.length >= plainText.length ? markdownText : plainText)
+        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
+      // 剪藏永远不要走 AI 摘要：摘要会把完整原文变成“总结 + 链接”。提取不到正文就如实报错。
+      if (md.length < 80) return `抓取失败：${r.error || '网页正文为空（可能是动态渲染或需要登录）'}`
+      const now = Date.now()
+      const title = (r.title || md.split('\n').find((line) => line.trim()) || '网页剪藏').replace(/^#+\s*/, '').slice(0, 80)
+      setNotes((l) => [{ id: now, emoji: '🔗', title, md, color: 'sky', tags: ['剪藏'], createdAt: now, updatedAt: now, source }, ...l])
+      return `✓ 已剪藏「${title}」（${noteTextLength(md)} 字，含 ${(md.match(/!\[[^\]]*\]\([^)]+\)/g) || []).length} 张图）`
     }
     const L = llmRef.current
     if (!llmUsable(L, L.provider)) return '请先在 设置 › 问答助手模型 里配置模型（本地端点无需 Key）'

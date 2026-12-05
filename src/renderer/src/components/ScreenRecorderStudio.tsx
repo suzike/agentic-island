@@ -1077,6 +1077,24 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
     }
   }
 
+  // 录制中改设置要即时生效：drawLoop 的 rAF 闭包不能吃启动时那份 state
+  const drawOptionsRef = useRef({
+    motionMode, motionStrength, maxZoom, regionEnabled, region, fitMode,
+    cursorHalo, cursorHaloSize, cursorHaloColor, cursorTrail,
+    overlaySources, webcam, cameraSize, cameraFrame, cameraEffect, cameraMargin, cameraPosition,
+    cameraOpacity, cameraShadow, cameraBorder,
+    watermarkEnabled, watermarkText, watermarkPosition, watermarkOpacity,
+    showTimestamp, showSourceLabel, privacyTop, privacyBottom, keyframeIntervalSeconds
+  })
+  drawOptionsRef.current = {
+    motionMode, motionStrength, maxZoom, regionEnabled, region, fitMode,
+    cursorHalo, cursorHaloSize, cursorHaloColor, cursorTrail,
+    overlaySources, webcam, cameraSize, cameraFrame, cameraEffect, cameraMargin, cameraPosition,
+    cameraOpacity, cameraShadow, cameraBorder,
+    watermarkEnabled, watermarkText, watermarkPosition, watermarkOpacity,
+    showTimestamp, showSourceLabel, privacyTop, privacyBottom, keyframeIntervalSeconds
+  }
+
   const drawLoop = (video: HTMLVideoElement, canvas: HTMLCanvasElement, source: RecordingSource, preview = false): void => {
     window.cancelAnimationFrame(rafRef.current)
     const generation = ++drawGenerationRef.current
@@ -1087,6 +1105,7 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
     let lastPaintAt = 0
     const draw = (now: number): void => {
       if (generation !== drawGenerationRef.current) return
+      const o = drawOptionsRef.current
       if (video.readyState >= 2 && now - lastPaintAt >= frameInterval) {
         // 真实帧间隔：相机平滑按它换算系数，掉帧时跟随速度才不会跟着变慢
         const frameDelta = lastPaintAt ? now - lastPaintAt : frameInterval
@@ -1099,7 +1118,7 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
         }
         lastPaintAt = now
         const focus = focusRef.current
-        if (source.kind === 'screen' && motionMode !== 'off' && now - focus.pollAt > 80 && source.bounds && !cursorPollPendingRef.current) {
+        if (source.kind === 'screen' && o.motionMode !== 'off' && now - focus.pollAt > 80 && source.bounds && !cursorPollPendingRef.current) {
           focus.pollAt = now
           cursorPollPendingRef.current = true
           void island.recordingCursor().then((cursor) => {
@@ -1113,25 +1132,25 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
             focus.cursorX = nx; focus.cursorY = ny
           }).catch(() => {}).finally(() => { cursorPollPendingRef.current = false })
         }
-        const smoothing = 0.035 + motionStrength * 0.075
+        const smoothing = 0.035 + o.motionStrength * 0.075
         focus.x = recordingLerpTimed(focus.x, focus.cursorX, frameDelta, smoothing, frameInterval)
         focus.y = recordingLerpTimed(focus.y, focus.cursorY, frameDelta, smoothing, frameInterval)
-        const sourceRegion = regionEnabled
-          ? recordingRegionCrop(video.videoWidth, video.videoHeight, region)
+        const sourceRegion = o.regionEnabled
+          ? recordingRegionCrop(video.videoWidth, video.videoHeight, o.region)
           : { x: 0, y: 0, width: video.videoWidth, height: video.videoHeight }
         const cursorSourceX = focus.cursorX * video.videoWidth
         const cursorSourceY = focus.cursorY * video.videoHeight
         const cursorInsideRegion = cursorSourceX >= sourceRegion.x && cursorSourceX <= sourceRegion.x + sourceRegion.width
           && cursorSourceY >= sourceRegion.y && cursorSourceY <= sourceRegion.y + sourceRegion.height
-        const targetZoom = source.kind === 'screen' && cursorInsideRegion ? Math.min(maxZoom, recordingZoomForMotion(motionMode, focus.speed)) : 1
-        focus.zoom = recordingLerpTimed(focus.zoom, targetZoom, frameDelta, 0.035 + motionStrength * 0.04, frameInterval)
+        const targetZoom = source.kind === 'screen' && cursorInsideRegion ? Math.min(o.maxZoom, recordingZoomForMotion(o.motionMode, focus.speed)) : 1
+        focus.zoom = recordingLerpTimed(focus.zoom, targetZoom, frameDelta, 0.035 + o.motionStrength * 0.04, frameInterval)
         focus.speed *= 0.92
 
         ctx.fillStyle = '#090b0e'; ctx.fillRect(0, 0, canvas.width, canvas.height)
         let cursorOutput = { x: canvas.width / 2, y: canvas.height / 2, visible: cursorInsideRegion }
         let visibleSourceCrop = sourceRegion
         if (focus.zoom <= 1.02) {
-          const composition = recordingFitComposition(sourceRegion, canvas.width, canvas.height, fitMode)
+          const composition = recordingFitComposition(sourceRegion, canvas.width, canvas.height, o.fitMode)
           const sourceCrop = composition.source
           const destination = composition.destination
           visibleSourceCrop = sourceCrop
@@ -1153,15 +1172,15 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
           locator.setAttribute('height', String(visibleSourceCrop.height))
           locator.ownerSVGElement?.setAttribute('data-source-crop', `${visibleSourceCrop.x},${visibleSourceCrop.y},${visibleSourceCrop.width},${visibleSourceCrop.height}`)
         }
-        if (source.kind === 'screen' && cursorHalo && motionMode !== 'off' && cursorOutput.visible) {
+        if (source.kind === 'screen' && o.cursorHalo && o.motionMode !== 'off' && cursorOutput.visible) {
           const x = cursorOutput.x
           const y = cursorOutput.y
-          const radius = Math.max(54, Math.min(canvas.width, canvas.height) * cursorHaloSize)
-          const haloRgb = cursorHaloColor === 'blue' ? '87,176,255' : cursorHaloColor === 'white' ? '255,255,255' : '255,210,80'
+          const radius = Math.max(54, Math.min(canvas.width, canvas.height) * o.cursorHaloSize)
+          const haloRgb = o.cursorHaloColor === 'blue' ? '87,176,255' : o.cursorHaloColor === 'white' ? '255,255,255' : '255,210,80'
           const halo = ctx.createRadialGradient(x, y, 0, x, y, radius)
           halo.addColorStop(0, `rgba(${haloRgb},.2)`); halo.addColorStop(0.36, `rgba(${haloRgb},.08)`); halo.addColorStop(1, `rgba(${haloRgb},0)`)
           ctx.fillStyle = halo; ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
-          if (cursorTrail) {
+          if (o.cursorTrail) {
             const trail = cursorTrailRef.current
             trail.push({ x, y }); if (trail.length > 12) trail.shift()
             trail.forEach((point, index) => {
@@ -1171,7 +1190,7 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
           }
         }
         // 多画面叠加：每个叠加源按归一化矩形逐帧合成，最多 4 路。
-        for (const overlay of overlaySources) {
+        for (const overlay of o.overlaySources) {
           const overlayVideo = overlayVideosRef.current.get(overlay.id)
           if (!overlayVideo || overlayVideo.readyState < 2 || !overlayVideo.videoWidth) continue
           const x = Math.round(overlay.x * canvas.width)
@@ -1191,24 +1210,24 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
         const camera = cameraVideoRef.current
         const avatar = avatarImageRef.current
         const cameraReady = Boolean(camera?.readyState && camera.videoWidth > 0)
-        const avatarReady = cameraEffect === 'avatar' && Boolean(avatar?.naturalWidth)
-        if (webcam && (cameraReady || avatarReady)) {
-          const pipWidth = Math.round(canvas.width * cameraSize)
-          const squareFrame = cameraFrame === 'circle' || cameraEffect === 'avatar'
+        const avatarReady = o.cameraEffect === 'avatar' && Boolean(avatar?.naturalWidth)
+        if (o.webcam && (cameraReady || avatarReady)) {
+          const pipWidth = Math.round(canvas.width * o.cameraSize)
+          const squareFrame = o.cameraFrame === 'circle' || o.cameraEffect === 'avatar'
           const pipHeight = squareFrame ? pipWidth : Math.round(pipWidth * camera!.videoHeight / camera!.videoWidth)
-          const margin = Math.max(10, Math.round(canvas.width * cameraMargin))
-          const x = cameraPosition.endsWith('right') ? canvas.width - pipWidth - margin : margin
-          const y = cameraPosition.startsWith('bottom') ? canvas.height - pipHeight - margin : margin
-          const radius = cameraFrame === 'circle' ? pipWidth / 2 : Math.max(12, Math.round(pipWidth * 0.06))
+          const margin = Math.max(10, Math.round(canvas.width * o.cameraMargin))
+          const x = o.cameraPosition.endsWith('right') ? canvas.width - pipWidth - margin : margin
+          const y = o.cameraPosition.startsWith('bottom') ? canvas.height - pipHeight - margin : margin
+          const radius = o.cameraFrame === 'circle' ? pipWidth / 2 : Math.max(12, Math.round(pipWidth * 0.06))
           ctx.save()
-          ctx.globalAlpha = cameraOpacity
-          ctx.shadowColor = cameraShadow ? 'rgba(0,0,0,.52)' : 'transparent'; ctx.shadowBlur = cameraShadow ? Math.max(12, pipWidth * 0.05) : 0; ctx.shadowOffsetY = cameraShadow ? Math.max(5, pipWidth * 0.018) : 0
+          ctx.globalAlpha = o.cameraOpacity
+          ctx.shadowColor = o.cameraShadow ? 'rgba(0,0,0,.52)' : 'transparent'; ctx.shadowBlur = o.cameraShadow ? Math.max(12, pipWidth * 0.05) : 0; ctx.shadowOffsetY = o.cameraShadow ? Math.max(5, pipWidth * 0.018) : 0
           ctx.beginPath(); ctx.roundRect(x, y, pipWidth, pipHeight, radius); ctx.fillStyle = '#111'; ctx.fill()
           ctx.clip(); ctx.shadowColor = 'transparent'
           paintPersonaContent(ctx, x, y, pipWidth, pipHeight, now)
           ctx.restore()
-          if (cameraBorder !== 'none') {
-            ctx.save(); ctx.globalAlpha = cameraOpacity; ctx.beginPath(); ctx.roundRect(x, y, pipWidth, pipHeight, radius); ctx.strokeStyle = cameraBorder === 'accent' ? accent() : 'rgba(255,255,255,.76)'; ctx.lineWidth = Math.max(2, canvas.width / 960); ctx.stroke(); ctx.restore()
+          if (o.cameraBorder !== 'none') {
+            ctx.save(); ctx.globalAlpha = o.cameraOpacity; ctx.beginPath(); ctx.roundRect(x, y, pipWidth, pipHeight, radius); ctx.strokeStyle = o.cameraBorder === 'accent' ? accent() : 'rgba(255,255,255,.76)'; ctx.lineWidth = Math.max(2, canvas.width / 960); ctx.stroke(); ctx.restore()
           }
         }
         const overlayFont = Math.max(16, Math.round(canvas.width / 92))
@@ -1221,11 +1240,11 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
           ctx.globalAlpha = opacity; ctx.fillStyle = 'rgba(4,6,9,.74)'; ctx.beginPath(); ctx.roundRect(ox, oy, boxWidth, boxHeight, overlayPadding); ctx.fill()
           ctx.globalAlpha = Math.min(1, opacity + 0.2); ctx.fillStyle = '#fff'; ctx.fillText(label, ox + overlayPadding, oy + boxHeight - overlayPadding * 0.72); ctx.restore()
         }
-        if (watermarkEnabled && watermarkText.trim()) drawOverlay(watermarkText.trim().slice(0, 80), watermarkPosition, watermarkOpacity)
-        if (showTimestamp) drawOverlay(formatRecordingTime(preview ? 0 : currentElapsed()), 'top-left', 0.72)
-        if (showSourceLabel) drawOverlay(recordingSourceLabel(source), 'top-right', 0.68)
-        if (privacyTop > 0) { ctx.fillStyle = '#080a0d'; ctx.fillRect(0, 0, canvas.width, canvas.height * privacyTop) }
-        if (privacyBottom > 0) { ctx.fillStyle = '#080a0d'; ctx.fillRect(0, canvas.height * (1 - privacyBottom), canvas.width, canvas.height * privacyBottom) }
+        if (o.watermarkEnabled && o.watermarkText.trim()) drawOverlay(o.watermarkText.trim().slice(0, 80), o.watermarkPosition, o.watermarkOpacity)
+        if (o.showTimestamp) drawOverlay(formatRecordingTime(preview ? 0 : currentElapsed()), 'top-left', 0.72)
+        if (o.showSourceLabel) drawOverlay(recordingSourceLabel(source), 'top-right', 0.68)
+        if (o.privacyTop > 0) { ctx.fillStyle = '#080a0d'; ctx.fillRect(0, 0, canvas.width, canvas.height * o.privacyTop) }
+        if (o.privacyBottom > 0) { ctx.fillStyle = '#080a0d'; ctx.fillRect(0, canvas.height * (1 - o.privacyBottom), canvas.width, canvas.height * o.privacyBottom) }
         // 目标跟踪：低分辨率模板匹配；置信度低时冻结最后位置，避免遮罩乱跳。
         const tracked = privacyRegionsRef.current.filter((item) => item.tracking)
         if (tracked.length > 0) {
@@ -1294,7 +1313,7 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
           }
         }
         const at = currentElapsed()
-        if (statusRef.current === 'recording' && keyframeIntervalSeconds > 0 && at - frameCaptureAtRef.current >= keyframeIntervalSeconds * 1000) {
+        if (statusRef.current === 'recording' && o.keyframeIntervalSeconds > 0 && at - frameCaptureAtRef.current >= o.keyframeIntervalSeconds * 1000) {
           frameCaptureAtRef.current = at
           captureKeyframe(at, false)
         }

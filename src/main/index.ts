@@ -1176,11 +1176,16 @@ function startFollowLoop(): void {
 
 function createWindow(): void {
   const wa = screen.getPrimaryDisplay().workArea
+  // 远程会话/显示器刚断开时 workArea 可能是 0 或 NaN；CreateWindowEx 收到非法尺寸会直接 FATAL
+  const safeX = Number.isFinite(wa.x) ? Math.round(wa.x) : 0
+  const safeY = Number.isFinite(wa.y) ? Math.round(wa.y) : 0
+  const safeW = Math.max(640, Math.round(Number(wa.width) || 0))
+  const safeH = Math.max(480, Math.round(Number(wa.height) || 0))
   win = new BrowserWindow({
-    x: wa.x,
-    y: wa.y,
-    width: wa.width,
-    height: wa.height,
+    x: safeX,
+    y: safeY,
+    width: safeW,
+    height: safeH,
     frame: false,
     transparent: true,
     resizable: false,
