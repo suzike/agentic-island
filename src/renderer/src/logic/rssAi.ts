@@ -4,6 +4,14 @@
 import type { FeedItem, FeedSource } from '../types'
 
 /** 内置源预设（一键启停；也可添加任意自定义 RSS/Atom 链接）。含高质量个人技术博客。 */
+/** 默认 X 长文源：宝玉 @dotey（中文 AI 深度/翻译/长推），FxTwitter 提供全文 RSS */
+export const DEFAULT_X_LONG_FEED: FeedSource = {
+  id: 'x-long',
+  name: 'X 长文',
+  url: 'https://fxtwitter.com/dotey/feed.xml',
+  enabled: true
+}
+
 export const PRESET_FEEDS: FeedSource[] = [
   { id: 'ithome', name: 'IT之家', url: 'https://www.ithome.com/rss/', enabled: true },
   { id: '36kr', name: '36氪', url: 'https://36kr.com/feed', enabled: false },

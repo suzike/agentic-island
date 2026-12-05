@@ -14,7 +14,7 @@ import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds, normal
 import { BUILTIN_POOLS, barRefreshPrompt, parseBarRefresh } from './logic/barContent'
 import { ambientTextWindow, buildAmbientTextDeck, clampBarRotation, type AmbientTextItem, type AmbientTarget } from './logic/ambientBar'
 import { deriveAmbientCard, shouldRemind, type AmbientSnoozeLite } from './logic/ambientEngine'
-import { PRESET_FEEDS, DEFAULT_FEED_INTERESTS, linkId, dailyPrompt, parseDaily, processPrompt, parseProcess, titleBlocked, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt } from './logic/rssAi'
+import { PRESET_FEEDS, DEFAULT_FEED_INTERESTS, DEFAULT_X_LONG_FEED, linkId, dailyPrompt, parseDaily, processPrompt, parseProcess, titleBlocked, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt } from './logic/rssAi'
 import { capsuleSystemPrompt, parseCapsule, type CapsuleResult } from './logic/capsuleAi'
 import { Capsule } from './components/Capsule'
 import { ScreenshotAsk } from './components/ScreenshotAsk'
@@ -305,7 +305,7 @@ export function App(): React.JSX.Element {
   }, [])
   const ambientActiveRef = useRef(Date.now())
   // RSS 资讯（源/条目/隐藏列表持久化；AI 增强开关）
-  const [feedSources, setFeedSources] = useState<FeedSource[]>(PRESET_FEEDS)
+  const [feedSources, setFeedSources] = useState<FeedSource[]>([DEFAULT_X_LONG_FEED, ...PRESET_FEEDS])
   const [feedItems, setFeedItems] = useState<FeedItem[]>([])
   const [feedHidden, setFeedHidden] = useState<string[]>([])
   const [feedAiEnrich, setFeedAiEnrich] = useState(true)
@@ -609,6 +609,8 @@ export function App(): React.JSX.Element {
         if (Array.isArray(s.feedSources)) {
           const saved = s.feedSources as FeedSource[]
           const merged = [...saved, ...PRESET_FEEDS.filter((pf) => !saved.some((x) => x.id === pf.id))]
+          // 首次升级时补上默认 X 长文源（宝玉 @dotey，FxTwitter 全文 RSS）；用户清空后会保留空条目，不再强行加回
+          if (!merged.some((x) => x.id === 'x-long')) merged.unshift(DEFAULT_X_LONG_FEED)
           setFeedSources(merged)
         }
         if (Array.isArray(s.feedItems)) setFeedItems(s.feedItems as FeedItem[])
@@ -1918,7 +1920,7 @@ export function App(): React.JSX.Element {
           if (!recActive) { setShotStudio(null); island.capsuleClosed() }
           else setToast('录制进行中，请先结束录制再关闭工作台')
         }
-        else if (!typing && !pinned) snoozeNow()
+        else if (!typing && !pinned && !ambientHotzone) snoozeNow()
         return
       }
       if (typing || overlayRef.current) return
@@ -3129,7 +3131,8 @@ export function App(): React.JSX.Element {
     const clean = url.trim()
     setFeedSources((list) => {
       const rest = list.filter((s) => s.id !== 'x-long')
-      return clean ? [{ id: 'x-long', name: 'X 长文', url: clean, enabled: true }, ...rest] : rest
+      // 清空时保留一条禁用条目：既让用户明确关掉，也避免下次启动又被默认源加回来
+      return [{ id: 'x-long', name: 'X 长文', url: clean, enabled: !!clean }, ...rest]
     })
     setFeedSourceErrors((errs) => { const next = { ...errs }; delete next['x-long']; return next })
   }, [])

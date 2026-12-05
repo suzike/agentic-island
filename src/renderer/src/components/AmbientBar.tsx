@@ -171,6 +171,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
   // —— M3 插播（spec §5.2）：P0 新事件宽度 morph 展开，驻留 8s 自动收回 ——
   const [peak, setPeak] = useState<AmbientPeakState | null>(null)
   const [peakLeaving, setPeakLeaving] = useState(false)
+  const [peakTick, setPeakTick] = useState(0)
   const peakSeenRef = useRef<AmbientPeakState | null>(null)
   const collapseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // —— M2 专注搭档：倒计时/生长条走 ref（零 setState）；右键菜单 ——
@@ -235,6 +236,14 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
     return () => clearInterval(timer)
   }, [interacting, rotationSeconds, slots.length])
 
+  // 「稍后提醒」到期后必须重新评估一次，否则 effect 不重跑、插播永久不再出现
+  useEffect(() => {
+    if (status.remindAt == null) return
+    const delay = Math.max(0, status.remindAt - Date.now()) + 100
+    const timer = setTimeout(() => setPeakTick((value) => value + 1), Math.min(delay, 24 * 60 * 60_000))
+    return () => clearTimeout(timer)
+  }, [status.remindAt, status.kind, status.count])
+
   // —— 插播评估（spec §4.3）：P0 新事件经合并窗判定后展开；P0 退出清历史（同类新事件可再插播）；P1 静默更新永不插播 ——
   useEffect(() => {
     if (status.level !== 0) {
@@ -248,7 +257,7 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
       setPeak({ key: status.kind, at: nowTs })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status.kind, status.count, status.level, status.calm, status.urgent])
+  }, [status.kind, status.count, status.level, status.calm, status.urgent, status.remindAt, status.detail, peakTick])
 
   const collapsePeak = (): void => {
     setPeak(null)
@@ -332,16 +341,35 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
     const t = setInterval(report, 400) // 面板高度随内容变化（peek↔panel），400ms 轻量跟随
     return () => { clearInterval(t); onHotzoneChange?.(false) }
   }, [hotzoneOpen])
+  // 点面板外收起（此前只能点 X/Esc，用户以为卡住了）
+  useEffect(() => {
+    if (!hotzoneOpen) return
+    const close = (e: MouseEvent): void => {
+      const target = e.target
+      if (target instanceof Node && shellRef.current?.contains(target)) return
+      setPeekOpen(false)
+      setPanelKind(null)
+      setMenuX(null)
+      if (peak) collapsePeak()
+    }
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hotzoneOpen])
+
   // Esc 优先级：panel > peek > peak > 菜单（逐级回落）
   useEffect(() => {
     if (!peekOpen && !panelKind) return
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
+      // 只关迷你条最内层；不能冒泡到 App 触发全局 snooze（会静默 3 分钟到期待办）
+      e.stopPropagation()
+      if (e.isComposing) return
       if (panelKind) setPanelKind(null)
       else setPeekOpen(false)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [peekOpen, panelKind])
 
   // 右键菜单：点击条外/Esc 关闭
