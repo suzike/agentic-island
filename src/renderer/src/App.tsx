@@ -3106,23 +3106,40 @@ export function App(): React.JSX.Element {
         return
       }
       // 不同 RSS 桥给的 description 长度差别很大：FxTwitter 多数带全文，xgo/RSSHub 常常只有摘要。
-      // 先按预览筛一遍，短预览再逐条抓全文，最后只把 ≥600 字的真正长文送进模型。
+      // 先用所有长预览（最多 8 篇）——不能只看“最新的 30 条”，否则前面全是短推时，
+      // 更早的长文永远轮不到，用户会看到每轮都是 0 篇。
       const longOnes: { title: string; link: string; pubDate: number; text: string }[] = []
-      let inspected = 0
-      for (const it of unseen.slice(0, 30)) {
-        inspected += 1
-        let text = String(it.desc || '').trim()
-        if (text.length < 600) {
+      const screened: string[] = []
+      let examined = 0
+      for (const it of unseen) {
+        const text = String(it.desc || '').trim()
+        if (text.length < 600) continue
+        examined += 1
+        longOnes.push({ title: it.title, link: it.link, pubDate: it.pubDate, text })
+        if (longOnes.length >= 8) break
+      }
+      // 长预览不够时再逐条抓全文；抓完仍不足 600 字的短推记入 hidden，
+      // 下一次从更早的条目继续，避免同一批短推每轮重复抓、把后面的长文永久饿死。
+      if (longOnes.length < 8) {
+        let fetchedShort = 0
+        for (const it of unseen) {
+          if (String(it.desc || '').trim().length >= 600) continue
+          if (fetchedShort >= 20) break
+          fetchedShort += 1
+          examined += 1
+          let text = String(it.desc || '').trim()
           try {
             const full = await island.fetchUrlText(it.link)
             if (full.ok && full.text && full.text.length > text.length) text = full.text
           } catch { /* 抓不到全文就按短内容跳过，不影响其它条目 */ }
+          if (text.length >= 600) longOnes.push({ title: it.title, link: it.link, pubDate: it.pubDate, text })
+          else screened.push(linkId(it.link))
+          if (longOnes.length >= 8) break
         }
-        if (text.length >= 600) longOnes.push({ title: it.title, link: it.link, pubDate: it.pubDate, text })
-        if (longOnes.length >= 8) break
       }
+      if (screened.length) setFeedHidden((h) => [...screened, ...h].slice(0, 500))
       if (!longOnes.length) {
-        const note = `检查了 ${inspected} 条新内容，没有达到 600 字门槛的长文`
+        const note = `检查了 ${examined} 条新内容，没有达到 600 字门槛的长文`
         setXLongNote(note)
         showToast(`X 长文：${note}`)
         return
@@ -3166,7 +3183,7 @@ export function App(): React.JSX.Element {
       }
       const counted = `S ${grades.S} / A ${grades.A} / B ${grades.B} / C ${grades.C}`
       const scored = grades.S + grades.A + grades.B + grades.C
-      const note = `检查 ${inspected} 条新内容，评分 ${scored} 篇：${counted}${failed ? `；${failed} 篇评分失败（${lastError}）` : ''}`
+      const note = `检查 ${examined} 条新内容，评分 ${scored} 篇：${counted}${failed ? `；${failed} 篇评分失败（${lastError}）` : ''}`
       setXLongNote(note)
       showToast(added ? `X 长文：新增 ${added} 篇 S/A（${counted}）${failed ? `，${failed} 篇失败` : ''}` : `X 长文：本轮 0 篇 S/A（${counted}）${failed ? `，${failed} 篇失败` : ''}`)
     } catch (e) {

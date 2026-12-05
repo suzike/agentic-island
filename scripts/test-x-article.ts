@@ -41,6 +41,32 @@ ok(md.includes('**加粗**') && md.includes('*斜体*'), '行内样式')
 ok(md.includes('![](https://img.test/body.png)'), 'atomic 图片实体')
 ok(articleToMarkdown({ content: {} }) === '', '空 article 返回空串')
 
+// 真实 X Article：entityMap 是 [{key,value}] 数组，MEDIA 实体只给 mediaItems[].mediaId，
+// 图片 URL 在 article.media_entities。按数组下标取会拿错实体，图片全丢。
+const realShape = articleToMarkdown({
+  media_entities: [{ media_id: '42', media_info: { original_img_url: 'https://pbs.twimg.com/media/real.jpg' } }],
+  content: {
+    blocks: [
+      { type: 'unstyled', text: '正文' },
+      { type: 'atomic', text: ' ', entityRanges: [{ key: 4, offset: 0, length: 1 }] }
+    ],
+    entityMap: [
+      { key: '12', value: { type: 'TWEMOJI', data: { url: 'https://abs.twimg.com/emoji/v2/svg/1f4a1.svg' } } },
+      { key: '4', value: { type: 'MEDIA', data: { mediaItems: [{ mediaId: '42' }] } } }
+    ]
+  }
+})
+ok(realShape.includes('![](https://pbs.twimg.com/media/real.jpg)'), '数组 entityMap + media_entities 解析图片')
+
+// MARKDOWN 实体（实操模板）必须作为代码/文本保留，而不是丢掉
+const withMarkdownEntity = articleToMarkdown({
+  content: {
+    blocks: [{ type: 'atomic', text: ' ', entityRanges: [{ key: 1 }] }],
+    entityMap: [{ key: '1', value: { type: 'MARKDOWN', data: { markdown: '```text\n模板内容\n```' } } }]
+  }
+})
+ok(withMarkdownEntity.includes('模板内容'), 'MARKDOWN 实体保留')
+
 // 真实长文里 t.co 短链不应替代正文；这里只验证解析器不会把 20k 正文截断
 const long = articleToMarkdown({ content: { blocks: Array.from({ length: 500 }, (_, i) => ({ type: 'unstyled', text: `第 ${i} 段正文` })) } })
 ok(long.length > 4000 && long.includes('第 499 段正文'), '长文章完整保留')

@@ -9,7 +9,7 @@ import {
   ChevronRight, ClipboardType, Code, Combine, Copy, CornerDownRight, Dices, Download, Expand, Eye,
   FileCode, FileText, Heading2, HeartPulse, History, Image, Inbox, Languages, Layers, LayoutGrid,
   LayoutTemplate, Library, Lightbulb, Link, Link2, List, ListChecks, Lock, LockOpen, Merge,
-  MessageSquare, MonitorPlay, MoreHorizontal, Network, NotebookPen, Pause, Pencil, PictureInPicture2, Pin, Play,
+  MessageSquare, MonitorPlay, Network, NotebookPen, Pause, Pencil, PictureInPicture2, Pin, Play,
   Plus, Quote, Save, Search, Settings2, Shuffle, Sparkles, Sprout, SquareCode, Star, StickyNote as StickyNoteIco,
   Tag, Tags, Target, Trash2, TrendingUp, Type, Undo2, Wand2, Wrench, X
 } from 'lucide-react'
@@ -226,19 +226,6 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   // 标签输入用原始文本：逐键归一化会让空格无法输入（"会议 纪要" 会并成一个标签）
   const [tagText, setTagText] = useState('')
   const [escArmed, setEscArmed] = useState(false)
-  // 卡片操作条：只在点「更多」时以浮层出现。悬停展开会把卡片撑高、触发瀑布流重排（图片卡尤其明显）
-  const [actsOpenId, setActsOpenId] = useState<number | null>(null)
-  useEffect(() => {
-    if (actsOpenId == null) return
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') { e.stopPropagation(); setActsOpenId(null) } }
-    const onDown = (e: PointerEvent): void => {
-      const el = e.target as HTMLElement | null
-      if (!el?.closest?.('[data-note-acts]')) setActsOpenId(null)
-    }
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('pointerdown', onDown, true)
-    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onDown, true) }
-  }, [actsOpenId])
   // 彻底删除两段式确认：第一次点击进入待确认，2.5s 内再点才真的删（不可恢复）
   const [purgeArmId, setPurgeArmId] = useState<number | null>(null)
   useEffect(() => {
@@ -1606,7 +1593,6 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                 <span style={{ fontSize: 15, lineHeight: 1.2 }}>{n.emoji}</span>
                 <span style={{ flex: 1, color: ink(1), fontSize: FS.body - 0.5, fontWeight: 700, lineHeight: 1.35 }}>{n.pinned && <Pin size={10} strokeWidth={2.25} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: hueAccent(String(h)) }} />}{n.title}</span>
                 {!showTrash && <span className="hv" title={n.starred ? '取消收藏' : '收藏'} onClick={(e) => { e.stopPropagation(); p.onStar(n.id) }} style={{ flex: 'none', cursor: 'pointer', color: n.starred ? sem.warn : ink(4), display: 'inline-flex', marginTop: 1 }}><Star size={12.5} strokeWidth={2} fill={n.starred ? sem.warn : 'none'} /></span>}
-                <span className="hv" title="更多操作" aria-label="更多操作" onClick={(e) => { e.stopPropagation(); setActsOpenId(actsOpenId === n.id ? null : n.id) }} style={{ flex: 'none', cursor: 'pointer', color: actsOpenId === n.id ? ink(1) : ink(4), display: 'inline-flex', marginTop: 1 }}><MoreHorizontal size={13} strokeWidth={2.2} /></span>
               </div>
               {(layout === 'grid' || layout === 'timeline') && (
                 <div style={{ fontSize: FS.small }}>
@@ -1637,16 +1623,8 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                 ))}
                 <span style={{ marginLeft: 'auto', color: ink(4), fontSize: 10 }}>{noteTextLength(n.md)} 字 · {dayLabel(sortBy === 'updated' ? n.updatedAt : n.createdAt)}</span>
               </div>
-              {/* 操作：只在点「更多」时弹浮层。放在文档流里悬停展开会把卡片撑高、触发瀑布流重排 */}
-              {actsOpenId === n.id && toBody(
-                <div data-note-acts onClick={(e) => { e.stopPropagation(); setActsOpenId(null) }} style={{ position: 'fixed', inset: 0, zIndex: 12000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,.32)' }}>
-                  <motion.div variants={overlayPop} initial="initial" animate="animate" onClick={(e) => e.stopPropagation()} style={{ width: 'min(430px, calc(100vw - 32px))', maxHeight: '72vh', overflow: 'auto', padding: 12, borderRadius: R.overlay, background: 'oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .98)', border: `0.5px solid ${hairline(0.18)}`, boxShadow: '0 22px 60px -16px rgba(0,0,0,.6)' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 9 }}>
-                      <span style={{ color: ink(1), fontSize: FS.small, fontWeight: 750 }}>便签操作</span>
-                      <span style={{ flex: 1, color: ink(4), fontSize: 9.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{n.title}</span>
-                      <span className="hv" title="关闭" onClick={() => setActsOpenId(null)} style={{ cursor: 'pointer', color: ink(3), display: 'inline-flex' }}><X size={13} strokeWidth={2.2} /></span>
-                    </div>
-                    <div className="row-acts always" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-start', alignItems: 'center' }} onClick={(e) => { e.stopPropagation(); setActsOpenId(null) }}>
+              {/* 操作条固定在卡片底部：默认透明但保留高度，悬停只改透明度，不撑高卡片、不触发瀑布流重排 */}
+              <div className="row-acts" style={{ gap: 8, justifyContent: 'safe flex-end', alignItems: 'center', flexWrap: 'nowrap', overflowX: 'auto', overflowY: 'hidden' }} onClick={(e) => e.stopPropagation()}>
                 {showTrash ? (
                   <>
                     <Act icon={Undo2} title="恢复" onClick={() => p.onRestore(n.id)} color={sem.calm} />
@@ -1680,10 +1658,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                     <Act icon={Trash2} title={n.locked ? '已锁定，先解锁' : '移入回收站'} onClick={() => { if (n.locked) { flash('便签已锁定，先解锁再删'); return } p.onDelete(n.id) }} color={n.locked ? ink(4) : semBg(sem.danger, 0.8)} />
                   </>
                 )}
-                    </div>
-                  </motion.div>
-                </div>
-              )}
+              </div>
               {/* AI 增强菜单 */}
               {aiMenuId === n.id && !showTrash && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4, padding: 7, borderRadius: R.md, background: fill(3) }} onClick={(e) => e.stopPropagation()}>

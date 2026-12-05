@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.14.7](https://img.shields.io/badge/release-v1.14.7-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.7)
+[![Release v1.14.8](https://img.shields.io/badge/release-v1.14.8-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.8)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1147.png" alt="Agentic-Island v1.14.7 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
+<img src="screenshots/ask-v1148.png" alt="Agentic-Island v1.14.8 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
 
 </div>
 
@@ -35,14 +35,14 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.14.7 · X 长文评分修复 / 便签操作浮层
+## v1.14.8 · X 长文评分 / 图片剪藏 / 便签底栏
 
-实机反馈「X 长文评分总是失效」与「点图片便签整列狂闪」的修复版，同时补上 X 文章正文解析。
+实机反馈「X 长文评分总是失效」「X 文章剪藏丢图」「图片便签整列狂闪」「操作条藏得太深」的修复版。
 
-- **X 长文评分**：全文模式从 RSS 前 30 条放宽到 100 条；预览不足 600 字时自动抓全文；失败不再静默跳过，分区常驻显示检查数、评分篇数、S/A/B/C 分布与失败原因；兼容 `85/100`、`85 分`、只给 grade 等模型输出，思考预算被占满时自动降级重试。
-- **X 文章正文**：支持 FxTwitter `tweet.article` 的 Draft.js 结构，保留标题、列表、引用、代码、链接与图片；`/i/article/<id>` 公开镜像无全文时明确报错，不再把一段短摘要当全文存进便签。
-- **便签操作浮层**：卡片不再在悬停时展开 14 个图标（会撑高卡片、触发瀑布流重排）；改为标题栏「更多」按钮打开居中浮层，点外部或 Esc 关闭。
-- **验证**：112 个离线测试、typecheck、build 通过；`audit:notes` 验证图片便签阅读 900ms 内列表 DOM 变更 0 次、操作浮层不改变卡片高度。
+- **X 长文评分**：全文模式从 RSS 前 30 条放宽到 100 条；先扫描所有长预览（最多 8 篇），长预览不足再抓全文，抓完仍不足 600 字的短推记入已筛列表，下一次从更早条目继续——不会再被连续短推饿死。失败不再静默跳过，分区常驻显示检查数、评分篇数、S/A/B/C 分布与失败原因；兼容 `85/100`、`85 分`、只给 grade 等模型输出，思考预算被占满时自动降级重试。隔离实例真实评分复验：一次检查 8 条、评分 8 篇（A 4 / B 1 / C 3），新增 3 篇 A 级。
+- **X 文章完整剪藏**：修复真实 X Article 的 `entityMap` 数组形态、`media_entities` 图片映射与 `cover_media` 封面字段，并按 Unicode code point 处理行内样式偏移；实测 `x.com/heyshiwen/status/2128479514158322135` 得到 13.6k 字正文 + 5 张图（1 封面 + 4 正文图），不再丢图。`/i/article/<id>` 公开镜像无全文时明确报错，不拿短摘要冒充全文。
+- **便签底栏回归**：操作条回到卡片底部，不再藏在右上角「更多」入口；底栏高度常驻、悬停只改透明度，既不盖正文，也不会撑高卡片触发瀑布流重排。
+- **验证**：112 个离线测试、typecheck、build 通过；`audit:notes` 验证悬停显示操作条时卡片高度不变、图片便签阅读 900ms 内列表 DOM 变更 0 次；隔离实例真实验证 X 评分与 X Article 剪藏落库。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -76,27 +76,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1147.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v1147.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1148.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v1148.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v1147.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v1147.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v1148.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v1148.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v1147.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v1147.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v1148.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v1148.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v1147.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v1147.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v1148.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v1148.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v1147.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v1148.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v1147.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v1148.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -199,7 +199,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.14.7.exe
+Agentic-Island-Setup-1.14.8.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

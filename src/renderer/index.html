@@ -738,19 +738,26 @@
       .todo-row-acts:hover,
       .msg:hover .todo-row-acts,
       .msg:focus-within .todo-row-acts { opacity: 1; }
-      /* 便签卡片操作条：14 个图标窄卡放不下，但也不能浮在正文上挡内容。
-         改为悬停时在卡片底部按文档流展开（不覆盖正文/标签/AI 菜单），只在悬停期间占高。 */
+      /* 便签卡片操作条：回到卡片底部，但高度常驻、悬停只改透明度。
+         这样既不会盖住正文，也不会因 display:none→flex 撑高卡片、触发瀑布流重排。 */
       .notes-shell .ai-card { position: relative; }
       .notes-shell .row-acts {
         position: static;
-        display: none;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        row-gap: 2px;
-        margin-top: 5px;
-        padding-top: 5px;
+        display: flex;
+        flex-wrap: nowrap;
+        justify-content: safe flex-end;
+        gap: 8px;
+        height: 24px;
+        margin-top: 4px;
+        padding-top: 3px;
         border-top: 0.5px solid oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .14);
+        opacity: 0;
+        pointer-events: none;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
       }
+      .notes-shell .row-acts::-webkit-scrollbar { display: none; }
       .notes-shell .ai-card:focus-visible {
         outline: 1.5px solid oklch(0.78 0.13 var(--th) / .8);
         outline-offset: 2px;
@@ -758,8 +765,8 @@
       .notes-shell .ai-card:hover .row-acts,
       .notes-shell .ai-card:focus-within .row-acts,
       .notes-shell .row-acts:focus-within {
-        display: flex;
         opacity: 1;
+        pointer-events: auto;
       }
       /* 触屏设备没有 hover：操作条常显，否则永远点不到 */
       @media (hover: none) {
@@ -769,7 +776,10 @@
         .notes-shell .row-acts {
           position: static;
           display: flex;
+          height: auto;
           max-width: none;
+          opacity: 1;
+          pointer-events: auto;
           padding: 0;
           background: transparent;
           box-shadow: none;

@@ -11,47 +11,80 @@ export type FxArticleBlock = {
   inlineStyleRanges?: { style?: string; offset?: number; length?: number }[]
 }
 export type FxArticleEntity = { type?: string; data?: Record<string, unknown> }
+/** FxTwitter 的 entityMap 有两种形态：对象键值，或 [{key,value}] 数组（真实 X Article 常见后者）。 */
+type FxEntityEntry = { key?: string | number; value?: FxArticleEntity }
+export type FxArticleMedia = {
+  media_id?: string
+  media_info?: { original_img_url?: string }
+}
 export type FxArticle = {
   title?: string
   cover_image?: { original_img_url?: string }
-  content?: { blocks?: FxArticleBlock[]; entityMap?: Record<string, FxArticleEntity> | FxArticleEntity[] }
+  cover_media?: FxArticleMedia
+  media_entities?: FxArticleMedia[] | Record<string, FxArticleMedia>
+  content?: { blocks?: FxArticleBlock[]; entityMap?: Record<string, FxArticleEntity> | FxEntityEntry[] }
 }
 
 export function articleToMarkdown(article: FxArticle): string {
   const blocks = article.content?.blocks
   if (!Array.isArray(blocks) || !blocks.length) return ''
   const entityMap = article.content?.entityMap
-  const entity = (key: number | undefined): FxArticleEntity | undefined =>
-    key === undefined ? undefined : Array.isArray(entityMap) ? entityMap[key] : entityMap?.[String(key)]
+  const entity = (key: number | undefined): FxArticleEntity | undefined => {
+    if (key === undefined) return undefined
+    if (!Array.isArray(entityMap)) return entityMap?.[String(key)]
+    // 数组形态不是按下标，而是 [{key:"4",value:{...}}]；按下标取会拿到错实体（图片全丢）
+    const hit = entityMap.find((entry) => String(entry?.key) === String(key))
+    return hit?.value
+  }
+  const mediaUrl = (mediaId: string): string => {
+    const list = Array.isArray(article.media_entities)
+      ? article.media_entities
+      : Object.values(article.media_entities || {}) as FxArticleMedia[]
+    const media = list.find((item) => String(item?.media_id || '') === mediaId)
+    const url = String(media?.media_info?.original_img_url || '')
+    return /^https?:\/\//i.test(url) ? url : ''
+  }
   const inline = (block: FxArticleBlock): string => {
-    let text = String(block.text || '')
-    // 从后往前插入标记，避免前面的插入改变后面 range 的 offset
-    const ranges = [
-      ...(block.entityRanges || []).map((r) => ({ ...r, kind: 'entity' as const })),
-      ...(block.inlineStyleRanges || []).map((r) => ({ ...r, kind: 'style' as const, style: r.style }))
-    ].sort((a, b) => (b.offset || 0) - (a.offset || 0))
-    for (const r of ranges) {
-      const start = Math.max(0, Math.min(text.length, r.offset || 0))
-      const end = Math.max(start, Math.min(text.length, start + (r.length || 0)))
-      if (start === end) continue
-      const segment = text.slice(start, end)
-      let wrapped = segment
-      if (r.kind === 'style') {
-        const style = String(r.style || '').toUpperCase()
-        if (style === 'BOLD') wrapped = `**${segment}**`
-        else if (style === 'ITALIC') wrapped = `*${segment}*`
-        else if (style === 'CODE') wrapped = `\`${segment}\``
-      } else {
-        const e = entity(r.key)
-        const type = String(e?.type || '').toUpperCase()
-        if (type === 'LINK') {
-          const url = String(e?.data?.url || '')
-          if (/^https?:\/\//i.test(url)) wrapped = `[${segment}](${url})`
-        }
-      }
-      text = text.slice(0, start) + wrapped + text.slice(end)
+    const raw = String(block.text || '')
+    if (!block.entityRanges?.length && !block.inlineStyleRanges?.length) return raw
+    // X 的 offset/length 按 Unicode code point 计数，而 JS 字符串按 UTF-16 code unit。
+    // 含 emoji 的段落直接用 slice(offset) 会把粗体起点错到空格/半个 emoji 上，必须按 code point 分组。
+    const chars = Array.from(raw)
+    const styles = chars.map(() => new Set<string>())
+    const links = new Array<string>(chars.length).fill('')
+    const clamp = (n: number): number => Math.max(0, Math.min(chars.length, Math.floor(n)))
+    for (const r of block.inlineStyleRanges || []) {
+      const style = String(r.style || '').toUpperCase()
+      if (!style) continue
+      const start = clamp(r.offset || 0)
+      const end = clamp(start + (r.length || 0))
+      for (let i = start; i < end; i++) styles[i].add(style)
     }
-    return text
+    for (const r of block.entityRanges || []) {
+      const e = entity(r.key)
+      if (String(e?.type || '').toUpperCase() !== 'LINK') continue // TWEMOJI 等保留原字符
+      const url = String(e?.data?.url || '')
+      if (!/^https?:\/\//i.test(url)) continue
+      const start = clamp(r.offset || 0)
+      const end = clamp(start + (r.length || 0))
+      for (let i = start; i < end; i++) links[i] = url
+    }
+    let out = ''
+    let i = 0
+    while (i < chars.length) {
+      const key = `${[...styles[i]].sort().join('|')}|${links[i]}`
+      let j = i + 1
+      while (j < chars.length && `${[...styles[j]].sort().join('|')}|${links[j]}` === key) j += 1
+      let segment = chars.slice(i, j).join('')
+      const set = styles[i]
+      if (set.has('CODE')) segment = `\`${segment}\``
+      if (set.has('ITALIC')) segment = `*${segment}*`
+      if (set.has('BOLD')) segment = `**${segment}**`
+      if (links[i]) segment = `[${segment}](${links[i]})`
+      out += segment
+      i = j
+    }
+    return out
   }
   const out: string[] = []
   for (const block of blocks) {
@@ -71,12 +104,18 @@ export function articleToMarkdown(article: FxArticle): string {
     else if (type === 'ordered-list-item') out.push(`${indent}1. ${text}`)
     else if (type === 'divider') out.push('---')
     else if (type === 'atomic') {
-      // 图片/媒体通常没有 text，正文在 entityRanges 指向的 entityMap 里
+      // 图片/媒体通常没有 text，正文在 entityRanges 指向的 entityMap 里。
+      // 真实 X Article 的 MEDIA 实体只给 mediaItems[].mediaId，图片 URL 在 article.media_entities。
       for (const r of block.entityRanges || []) {
         const e = entity(r.key)
+        const data = e?.data || {}
         const type2 = String(e?.type || '').toUpperCase()
-        const src = String(e?.data?.src || e?.data?.url || e?.data?.original_img_url || '')
-        if ((type2 === 'IMAGE' || type2 === 'MEDIA') && /^https?:\/\//i.test(src)) out.push(`![](${src})`)
+        const mediaItems = Array.isArray(data.mediaItems) ? (data.mediaItems as { mediaId?: string }[]) : []
+        const mediaUrls = mediaItems.map((item) => mediaUrl(String(item?.mediaId || ''))).filter(Boolean)
+        const direct = String(data.src || data.url || data.original_img_url || '')
+        if (type2 === 'MEDIA' && mediaUrls.length) out.push(...mediaUrls.map((src) => `![](${src})`))
+        else if ((type2 === 'IMAGE' || type2 === 'MEDIA') && /^https?:\/\//i.test(direct)) out.push(`![](${direct})`)
+        else if (type2 === 'MARKDOWN' && typeof data.markdown === 'string' && data.markdown.trim()) out.push(data.markdown.trim())
         else if (text) out.push(text)
       }
     } else if (text) out.push(text)

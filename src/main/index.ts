@@ -1866,7 +1866,8 @@ async function fetchXPostMarkdown(url: string): Promise<{ ok: boolean; text?: st
     if (!t) return null
     const author = t.author?.name || t.author?.screen_name || 'X'
     const articleMd = t.article ? articleToMarkdown(t.article) : ''
-    const cover = t.article?.cover_image?.original_img_url
+    // X Article 的封面在 cover_media.media_info.original_img_url；cover_image 是少数镜像的旧字段
+    const cover = t.article?.cover_media?.media_info?.original_img_url || t.article?.cover_image?.original_img_url
     const body = articleMd || stripFrontmatter(String(t.text || ''))
     if (!body) {
       if (article) return { ok: false, error: '这篇 X 文章没有可公开读取的正文（可能需要登录或已删除）。' }

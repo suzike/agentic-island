@@ -1,4 +1,4 @@
-// 便签分区真实 Electron 审计：分页、脏数据水合、操作条不占位、阅读/闪卡/放映浮层、
+// 便签分区真实 Electron 审计：分页、脏数据水合、底部操作条不遮挡/不重排、阅读/闪卡/放映浮层、
 // AI 搜索失败回退提示、筛选空态与清空。运行：node scripts/audit-notes-ui.mjs
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -174,26 +174,30 @@ try {
   assert.ok((await evaluate(`document.querySelector('.notes-shell').innerText`)).includes('脏数据便签'), '缺字段的旧便签应被归一化后正常显示')
   console.log(`首屏 ${initial.count} 张卡，展开后 ${await evaluate(`document.querySelectorAll('.notes-shell .ai-card').length`)} 张；脏数据便签正常渲染`)
 
-  // 2) 操作条不放在卡片文档流里（悬停展开会撑高卡片、触发瀑布流重排），改由「更多」按钮开浮层
+  // 2) 操作条固定在卡片底部：高度常驻、悬停只改透明度，不盖正文也不触发瀑布流重排
   const acts = await evaluate(`(() => {
     const card = document.querySelector('.notes-shell .ai-card')
-    const more = card.querySelector('[aria-label="更多操作"]')
-    return { hasInlineActs: !!card.querySelector('.row-acts'), hasMore: !!more, cardHeight: card.getBoundingClientRect().height }
+    const acts = card.querySelector('.row-acts')
+    if (!acts) return null
+    const r = card.getBoundingClientRect(), a = acts.getBoundingClientRect()
+    return { display: getComputedStyle(acts).display, opacity: Number(getComputedStyle(acts).opacity), height: a.height, buttons: acts.querySelectorAll('button').length, cardHeight: r.height, cardBottom: r.bottom, actsBottom: a.bottom, x: r.left + r.width / 2, y: r.top + r.height / 2 }
   })()`)
-  assert.equal(acts.hasInlineActs, false, '卡片内不应再有会撑高布局的行内操作条')
-  assert.equal(acts.hasMore, true, '卡片应提供「更多操作」入口')
-  await evaluate(`(() => { const c = document.querySelector('.notes-shell .ai-card'); c.querySelector('[aria-label="更多操作"]').click(); return true })()`)
-  await until(`!!document.querySelector('[data-note-acts]')`, '更多操作浮层未打开')
-  const sheet = await evaluate(`(() => {
-    const panel = document.querySelector('[data-note-acts]')
+  assert.ok(acts, '卡片内应有底部操作条')
+  assert.equal(acts.display, 'flex', '操作条应常驻文档流（高度固定），避免悬停时重排')
+  assert.ok(acts.height > 10, `操作条应保留固定高度，实际 ${acts.height}`)
+  assert.ok(acts.buttons >= 10, `操作条应使用可聚焦按钮，实际 ${acts.buttons} 个`)
+  assert.ok(acts.actsBottom <= acts.cardBottom + 1, '操作条必须位于卡片内部，不能盖住正文')
+  assert.equal(Math.round(acts.opacity), 0, '未悬停时操作条应透明')
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: acts.x, y: acts.y })
+  await sleep(220)
+  const hovered = await evaluate(`(() => {
     const card = document.querySelector('.notes-shell .ai-card')
-    return { buttons: panel.querySelectorAll('button').length, cardHeight: card.getBoundingClientRect().height }
+    const acts = card.querySelector('.row-acts')
+    return { opacity: Number(getComputedStyle(acts).opacity), cardHeight: card.getBoundingClientRect().height }
   })()`)
-  assert.ok(sheet.buttons >= 10, `浮层操作项应使用可聚焦按钮，实际 ${sheet.buttons} 个`)
-  assert.equal(Math.round(sheet.cardHeight), Math.round(acts.cardHeight), '打开操作浮层不应改变卡片高度')
-  await closeOverlay()
-  await until(`!document.querySelector('[data-note-acts]')`, '操作浮层未关闭')
-  console.log(`操作浮层含 ${sheet.buttons} 个按钮；卡片高 ${Math.round(acts.cardHeight)}px 保持不变`)
+  assert.ok(hovered.opacity > 0.9, `悬停后操作条应可见，实际透明度 ${hovered.opacity}`)
+  assert.equal(Math.round(hovered.cardHeight), Math.round(acts.cardHeight), '悬停显示操作条不应改变卡片高度')
+  console.log(`底部操作条含 ${acts.buttons} 个按钮，高 ${Math.round(acts.height)}px；悬停后卡片高 ${Math.round(acts.cardHeight)}px 不变`)
 
   // 3) 阅读浮层：portal 到 body、居中、头部完整可见
   await evaluate(`(() => { const c = [...document.querySelectorAll('.notes-shell .ai-card')].find((x) => x.innerText.includes('长文测试')); c.click(); return true })()`)
@@ -204,7 +208,7 @@ try {
     if (!card) return null
     const r = card.getBoundingClientRect(), head = card.firstElementChild?.getBoundingClientRect()
     const scroller = card.querySelector('.ai-scroll')
-    return { w: Math.round(r.width), top: Math.round(r.top), centered: Math.abs((r.left + r.width / 2) - innerWidth / 2) < 3,
+    return { w: Math.floor(r.width), top: Math.round(r.top), centered: Math.abs((r.left + r.width / 2) - innerWidth / 2) < 3,
       headVisible: !!head && head.top >= r.top - 1 && head.bottom <= r.bottom + 1, scrollable: !!scroller && scroller.scrollHeight > scroller.clientHeight }
   })()`)
   assert.ok(read && read.centered && read.top > 0 && read.w <= 680, `阅读浮层应居中且不超过 680px：${JSON.stringify(read)}`)
