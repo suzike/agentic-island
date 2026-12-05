@@ -67,7 +67,8 @@ export function KnowledgePanel({ open, onClose, embedCfg, onSetEmbedConfig, onCh
     } else setErr(g.error || '生成失败')
   }
 
-  const embedReady = !!embedCfg.model.trim() && !!embedCfg.baseUrl.trim() && !!embedCfg.apiKey.trim()
+  // 本地 Ollama/LM Studio 无 Key 也要能建库；只要求端点 + 模型
+  const embedReady = !!embedCfg.model.trim() && !!embedCfg.baseUrl.trim()
   const totalDocs = sources.reduce((a, s) => a + s.docCount, 0)
 
   const after = (label: string, r: { ok?: boolean; canceled?: boolean; added?: number; skipped?: number; changed?: number; error?: string }): void => {
@@ -126,7 +127,7 @@ export function KnowledgePanel({ open, onClose, embedCfg, onSetEmbedConfig, onCh
           <Input value={embedCfg.model} onChange={(model) => onSetEmbedConfig({ model })} placeholder="text-embedding-3-small / bge-m3 / embedding-3" style={{ fontFamily: "'Cascadia Code', Consolas, ui-monospace, monospace" }} />
           <span style={{ color: ink(3), fontSize: FS.tiny, fontWeight: 600 }}>Base URL</span>
           <Input value={embedCfg.baseUrl} onChange={(baseUrl) => onSetEmbedConfig({ baseUrl })} placeholder="https://api.openai.com/v1" style={{ fontFamily: "'Cascadia Code', Consolas, ui-monospace, monospace" }} />
-          <span style={{ color: ink(3), fontSize: FS.tiny, fontWeight: 600 }}>API Key</span>
+          <span style={{ color: ink(3), fontSize: FS.tiny, fontWeight: 600 }}>API Key（本地端点可空）</span>
           <Input type="password" value={embedCfg.apiKey} onChange={(apiKey) => onSetEmbedConfig({ apiKey })} placeholder="仅保存在本机加密配置中" style={{ fontFamily: "'Cascadia Code', Consolas, ui-monospace, monospace" }} />
         </div>
         {!embedReady && <div style={{ padding: '7px 15px', color: sem.warn, fontSize: FS.tiny, background: semBg(sem.warn, 0.08), lineHeight: 1.5 }}>请完整填写独立的向量连接。它不会随问答模型切换，已有知识库可保持稳定检索。</div>}

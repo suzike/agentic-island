@@ -346,7 +346,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { tex
   return (
     <LightCtx.Provider value={!!light}>
       <WikiCtx.Provider value={onWikiLink || null}>
-        {answer ? <>{out}</> : <div style={{ color: cBody, fontSize: bodyFz }}>{out}</div>}
+        {answer ? <>{out}</> : <div style={{ color: cBody, fontSize: bodyFz, userSelect: 'text', WebkitUserSelect: 'text' }}>{out}</div>}
       </WikiCtx.Provider>
     </LightCtx.Provider>
   )

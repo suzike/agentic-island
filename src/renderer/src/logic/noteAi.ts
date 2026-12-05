@@ -119,7 +119,8 @@ export function parseAiNote(raw?: string): Pick<StickyNote, 'emoji' | 'title' | 
       .find(Boolean)
       ?.slice(0, 40) || ''
   const finish = (o: Record<string, unknown>): Pick<StickyNote, 'emoji' | 'title' | 'md' | 'tags' | 'color'> | null => {
-    const md = typeof o.md === 'string' ? o.md : ''
+    // 剪藏/模型偶尔把 YAML frontmatter 原样写进正文（title:/source:/author:），阅读器里非常脏
+    const md = (typeof o.md === 'string' ? o.md : '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
     const title = (typeof o.title === 'string' ? o.title.trim() : '') || deriveTitle(md)
     if (!md) return null
     return {

@@ -131,9 +131,19 @@ export class BridgeServer {
       if (event.kind === 'permission') {
         // 先等基线落定再登记审批：用户可能瞬间批准，基线必须早于任何改动
         await this.prepare?.(event).catch(() => {})
-        // 阻塞直到用户裁决；reason 会回传给 CLI 作为 deny 理由
-        const result = await this.store.handlePermission(event)
-        reply({ decision: result.decision, reason: result.reason })
+        // CLI 断开（Ctrl+C/关终端）时立刻取消挂起审批，别让卡片挂满 5 分钟并显示“已允许”
+        let answered = false
+        const onClose = (): void => { if (!answered && !res.writableEnded) this.store.cancelPendingForEvent(event, 'CLI 连接已断开，审批已取消') }
+        // 监听响应关闭而不是 req.close：request 正常读完 body 也会触发 close
+        res.on('close', onClose)
+        try {
+          // 阻塞直到用户裁决；reason 会回传给 CLI 作为 deny 理由
+          const result = await this.store.handlePermission(event)
+          answered = true
+          reply({ decision: result.decision, reason: result.reason })
+        } finally {
+          res.off('close', onClose)
+        }
       } else if (event.kind === 'stop') {
         this.store.handleStop(event)
         reply({ ok: true })

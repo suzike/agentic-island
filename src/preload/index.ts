@@ -54,6 +54,7 @@ const api: IslandBridgeApi = {
   githubCancel: (requestId: string) => ipcRenderer.invoke('github-cancel', requestId),
   githubReadme: (owner: string, repo: string, token?: string) => ipcRenderer.invoke('github-readme', owner, repo, token),
   rssFetch: (url: string) => ipcRenderer.invoke('rss-fetch', url),
+  rssFetchFull: (url: string) => ipcRenderer.invoke('rss-fetch-full', url),
   onCapsuleToggle: (cb: () => void): (() => void) => {
     const handler = (): void => cb()
     ipcRenderer.on('capsule-toggle', handler)

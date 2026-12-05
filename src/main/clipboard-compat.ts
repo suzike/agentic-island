@@ -23,10 +23,18 @@ export async function readClipboardImageDataUrl(): Promise<string> {
 
 /** 读剪贴板图片为 NativeImage；无图片返回 null（保留尺寸/缩放能力供轮询降采样用）。 */
 export async function readClipboardNativeImage(): Promise<Electron.NativeImage | null> {
-  const dataUrl = await readClipboardImageDataUrl()
-  if (!dataUrl) return null
-  const image = nativeImage.createFromDataURL(dataUrl)
-  return image.isEmpty() ? null : image
+  // 直接吃原始字节：不要先 base64 再 createFromDataURL（2560×3040 截图每 1.5s 一次全量编码/解码）
+  const items = await clipboard.read()
+  for (const item of items) {
+    const type = item.types.find((t) => t.startsWith('image/'))
+    if (!type) continue
+    const payload = await item.getType(type)
+    const bytes = Buffer.from(await (payload as Blob).arrayBuffer())
+    if (!bytes.length) return null
+    const image = nativeImage.createFromBuffer(bytes)
+    return image.isEmpty() ? null : image
+  }
+  return null
 }
 
 /** 把 dataURL 图片写入剪贴板；解码失败返回 false。 */

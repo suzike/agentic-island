@@ -29,7 +29,7 @@ const tagText = (block: string, tag: string): string => {
   return m ? m[1].trim() : ''
 }
 
-export function parseRss(xml: string): RssItem[] {
+export function parseRss(xml: string, descLimit = 300): RssItem[] {
   const out: RssItem[] = []
   // RSS 2.0 <item> 或 Atom <entry>
   const blocks = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || []
@@ -43,10 +43,31 @@ export function parseRss(xml: string): RssItem[] {
     }
     const dateRaw = tagText(b, 'pubDate') || tagText(b, 'published') || tagText(b, 'updated') || tagText(b, 'dc:date')
     const ts = dateRaw ? Date.parse(dateRaw.trim()) : NaN
-    const desc = stripTags(tagText(b, 'description') || tagText(b, 'summary') || tagText(b, 'content')).slice(0, 300)
+    // FxTwitter/xgo 等桥把长文全文放在 content:encoded；X 长文评分需要正文而不是 300 字摘要
+    const desc = stripTags(tagText(b, 'content:encoded') || tagText(b, 'description') || tagText(b, 'summary') || tagText(b, 'content')).slice(0, descLimit)
     if (title && link) out.push({ title, link: link.trim(), pubDate: Number.isFinite(ts) ? ts : Date.now(), desc })
   }
   return out
+}
+
+export async function fetchRssFull(url: string): Promise<RssItem[]> {
+  const { net } = await import('electron')
+  const { readBodyText } = await import('./http-client')
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 20000)
+  try {
+    const res = await net.fetch(url, {
+      signal: ctrl.signal,
+      headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) agentic-island-rss', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' }
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const xml = await readBodyText(res, 16 * 1024 * 1024)
+    const items = parseRss(xml, 20_000)
+    if (!items.length && !/<(rss|feed|rdf)[\s>]/i.test(xml)) throw new Error('返回内容不是 RSS/Atom 订阅源')
+    return items
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function fetchRss(url: string): Promise<RssItem[]> {

@@ -45,6 +45,21 @@ export function processPrompt(item: FeedItem, fullText: string, interests: strin
   )
 }
 
+/** X 长文专用评审（用户给定规则）：只有 S（85+）/ A（70-84）才允许入库推送 */
+export const X_LONG_REVIEW_SYSTEM =
+  '你是一位极其严苛的 X（Twitter）长文评审官。面对流量至上的爆文生态，你的唯一任务是通过量化打分，帮我在 5 秒内判断这篇文章是“真干货”还是“流量垃圾”。\n' +
+  '评分体系（满分 100）：\n' +
+  '一、客观内容质量（70 分）：1) 信息密度 20：干货与水分比例，每段有实质信息得高分，情绪铺垫/车轱辘话低分；2) 稀缺性与一手度 20：亲历复盘/独家数据/反直觉洞察得高分，二手搬运/热点拼凑/AI 洗稿直接 5 分以下；3) 可复用/实操性 15：具体步骤、工具、框架或可验证结论，正确但无用的大道理低分；4) 逻辑与诚实度 15：论证严谨、坦诚局限，幸存者偏差/以偏概全/强行归因低分。\n' +
+  '二、个人匹配度（30 分）：与用户职业、关注领域、当前目标的直接价值；没有用户背景时改评“普适启发性”。\n' +
+  '三、爆文毒点扣分（可扣至负分）：AI 味/洗稿味重 -10~-20；情绪煽动/贩卖焦虑 -10；软广/引流钩子 -15。\n' +
+  '评级：85-100 S 必读；70-84 A 值得看；50-69 B 鸡肋；<50 C 垃圾。\n' +
+  '只输出一个 JSON 对象，不要解释或 Markdown 围栏：\n' +
+  '{"score":0,"grade":"S|A|B|C","title":"≤40字标题","brief":"≤60字一句话判断（含最关键理由）","summary":"S/A 时写 200-400 字中文摘要，提炼核心观点、关键论据、可执行结论；B/C 给空字符串"}\n'
+
+export function xLongReviewPrompt(item: { title: string; sourceName: string }, fullText: string, interests: string): string {
+  return `用户背景/关注方向：${interests || '未提供；本项按普适启发性评分，并在 brief 末尾提示用户补充个人背景以开启精准打分。'}\n\n标题：${item.title}\n来源：${item.sourceName}\n\n正文：\n${fullText.slice(0, 20000)}`
+}
+
 export function parseProcess(raw?: string): { score: number; tag: string; brief: string; summary: string } | null {
   if (!raw) return null
   let t = String(raw).trim()

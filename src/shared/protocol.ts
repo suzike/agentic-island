@@ -454,7 +454,7 @@ export interface AgentState {
   /** 最近一轮的最终回复（会话结束前保留，供验收台留档） */
   lastReply?: string
   /** 计划模式提交的计划全文（ExitPlanMode）；批准/打回后仍保留，供验收对照 */
-  plan?: { text: string; at: number; decision?: Decision; reason?: string }
+  plan?: { text: string; at: number; decision?: Decision; reason?: string; truncated?: boolean }
   updatedAt: number
 }
 
@@ -1877,6 +1877,8 @@ export interface IslandBridgeApi {
   githubReadme: (owner: string, repo: string, token?: string) => Promise<{ ok: boolean; text?: string; error?: string }>
   /** RSS 资讯：抓取并解析单个订阅源 */
   rssFetch: (url: string) => Promise<{ ok: boolean; items?: { title: string; link: string; pubDate: number; desc: string }[]; error?: string }>
+  /** X 长文专用：保留正文全文（content:encoded / 长推文），不按 300 字摘要截断 */
+  rssFetchFull: (url: string) => Promise<{ ok: boolean; items?: { title: string; link: string; pubDate: number; desc: string }[]; error?: string }>
   /** 闪念胶囊：全局热键唤出（主进程 → 渲染层）/ 关闭后通知主进程还原点击穿透 */
   onCapsuleToggle: (cb: () => void) => () => void
   capsuleClosed: () => void
@@ -2073,7 +2075,7 @@ export interface IslandBridgeApi {
   /** 拉取并解析飞书日历 ICS 订阅链接 */
   fetchCalendar: (url: string) => Promise<{ ok: boolean; events?: CalendarEvent[]; error?: string }>
   /** 抓取网页正文纯文本（灵感便签：丢链接给 AI 整理） */
-  fetchUrlText: (url: string) => Promise<{ ok: boolean; text?: string; error?: string }>
+  fetchUrlText: (url: string) => Promise<{ ok: boolean; text?: string; title?: string; markdown?: string; error?: string }>
   /** 飞书日历 CalDAV 同步（官方支持：设置→日历→CalDAV 同步生成账号） */
   fetchCaldav: (cfg: { server: string; username: string; password: string }) => Promise<{ ok: boolean; events?: CalendarEvent[]; error?: string }>
   /** 屏幕理解：截取主屏返回 dataURL（先自动藏岛） */

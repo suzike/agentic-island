@@ -319,9 +319,15 @@ export function blockedBy(path: string, patterns: string[]): string | null {
 export function evaluateGate(record: AcceptanceRecord, analysis: AcceptanceAnalysis, gate?: AcceptanceGate): GateViolation[] {
   if (!gate) return []
   const out: GateViolation[] = []
-  if (gate.requireExitZero && analysis.failedChecks.length > 0) {
-    const list = analysis.failedChecks.slice(0, 3).map((c) => `${c.command}${c.exitCode !== undefined ? `（退出 ${c.exitCode}）` : ''}`)
-    out.push({ kind: 'exit', text: `验证未全部通过：${list.join('、')}` })
+  if (gate.requireExitZero) {
+    const failed = analysis.failedChecks
+    // Claude 的 hook 常常不回传退出码：requireExitZero 时“未知”不能当通过，否则失败的测试也可能过关
+    const unknown = analysis.latestChecks.filter((c) => c.exitCode === undefined && c.ok !== true)
+    if (failed.length > 0 || unknown.length > 0) {
+      const list = failed.slice(0, 3).map((c) => `${c.command}${c.exitCode !== undefined ? `（退出 ${c.exitCode}）` : ''}`)
+      const unknownText = unknown.length ? `${unknown.length} 条验证没有回传退出码` : ''
+      out.push({ kind: 'exit', text: [`验证未全部通过${list.length ? `：${list.join('、')}` : ''}`, unknownText].filter(Boolean).join('；') })
+    }
   }
   if (gate.minChecks > 0 && analysis.checks.length < gate.minChecks) {
     out.push({ kind: 'count', text: `验证记录不足：${analysis.checks.length}/${gate.minChecks} 条` })
@@ -406,6 +412,32 @@ export function analyzeAcceptance(record: AcceptanceRecord): AcceptanceAnalysis 
     : '本轮无文件改动'
 
   return { steps, declaredChecks, checks, latestChecks, checksObserved, failedChecks, followupCount, changed, outsidePlan, riskLines, unverified, notes, verdict, headline }
+}
+
+/** 列表行的一句话核心内容：优先最后回复，其次计划正文；去掉 Markdown 噪音，截 160 字 */
+export function acceptanceDigest(record: AcceptanceRecord): string {
+  const clean = (raw?: string): string => {
+    if (!raw) return ''
+    const text = raw
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+      .replace(/^\s*[-*+]\s+/gm, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/[*_`>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return text
+  }
+  const candidates = [record.lastReply, record.plan?.text, ...(record.followups || []).map((f) => f.lastReply)]
+  for (const candidate of candidates) {
+    const text = clean(candidate)
+    // 跳过“本轮完成/以下是……”这类没有信息量的开场白
+    const useful = text.replace(/^(本轮|这次|已完成|已经完成|好的[，,])[^。！？!?\n]{0,30}[。！？!?]\s*/g, '').trim()
+    const pick = (useful || text).slice(0, 160).trim()
+    if (pick) return pick
+  }
+  return '（没有留下文字总结，点开查看计划与改动）'
 }
 
 /** 会话结束 → 留档记录（不含人工处置状态） */

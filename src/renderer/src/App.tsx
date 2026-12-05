@@ -10,11 +10,11 @@ import { DEFAULT_QUICK_PROMPTS } from './logic/prompts'
 import { readAttachment, attachmentsToPrompt, downscaleDataUrl } from './logic/files'
 import { tagOf } from './logic/clip'
 import { CLUSTER_SYSTEM, clusterPrompt, parseClusters } from './logic/clipCluster'
-import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds, normalizeNote } from './logic/noteAi'
+import { noteSystemPrompt, parseAiNote, noteSearchPrompt, parseSearchIds, normalizeNote, noteTextLength } from './logic/noteAi'
 import { BUILTIN_POOLS, barRefreshPrompt, parseBarRefresh } from './logic/barContent'
 import { ambientTextWindow, buildAmbientTextDeck, clampBarRotation, type AmbientTextItem, type AmbientTarget } from './logic/ambientBar'
 import { deriveAmbientCard, shouldRemind, type AmbientSnoozeLite } from './logic/ambientEngine'
-import { PRESET_FEEDS, DEFAULT_FEED_INTERESTS, linkId, dailyPrompt, parseDaily, processPrompt, parseProcess, titleBlocked } from './logic/rssAi'
+import { PRESET_FEEDS, DEFAULT_FEED_INTERESTS, linkId, dailyPrompt, parseDaily, processPrompt, parseProcess, titleBlocked, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt } from './logic/rssAi'
 import { capsuleSystemPrompt, parseCapsule, type CapsuleResult } from './logic/capsuleAi'
 import { Capsule } from './components/Capsule'
 import { ScreenshotAsk } from './components/ScreenshotAsk'
@@ -311,6 +311,8 @@ export function App(): React.JSX.Element {
   const [feedAiEnrich, setFeedAiEnrich] = useState(true)
   const [feedRefreshing, setFeedRefreshing] = useState(false)
   const [feedLastRefresh, setFeedLastRefresh] = useState(0)
+  // 单个订阅源的最近失败原因：常驻在源管理面板里，自动刷新不再每轮弹 toast 打扰
+  const [feedSourceErrors, setFeedSourceErrors] = useState<Record<string, string>>({})
   // 关注方向画像（注入评分提示词）+ 最低分阈值（低于即不进精选）
   const [feedInterests, setFeedInterests] = useState(DEFAULT_FEED_INTERESTS)
   const [feedMinScore, setFeedMinScore] = useState(60)
@@ -318,6 +320,7 @@ export function App(): React.JSX.Element {
   const feedMinRef = useRef(feedMinScore); feedMinRef.current = feedMinScore
   // 逐条流水线状态（当前处理条目/进度）+ 按天的 AI 日报缓存
   const [feedProc, setFeedProc] = useState<{ active: boolean; current: string; done: number; total: number }>({ active: false, current: '', done: 0, total: 0 })
+  const [xLongBusy, setXLongBusy] = useState(false)
   const [feedDailies, setFeedDailies] = useState<Record<string, string>>({})
   const [newsWatches, setNewsWatches] = useState<NewsWatch[]>([])
   const feedSourcesRef = useRef(feedSources); feedSourcesRef.current = feedSources
@@ -801,6 +804,8 @@ export function App(): React.JSX.Element {
   const pomoMMSS = fmtMMSS(remainSecs(pomo, now))
   // 智能勿扰：会议检测 + 用户开关 → 最终勿扰态（静默弹窗与提示音，同专注）
   const dndActive = settings.meetingDnd && meetingActive
+  // 统一静默：会议勿扰 / 场景勿扰 / 专注模式 / 番茄工作期都不该被到期待办和会议提醒弹岛+响铃
+  const quietNow = dndActive || ambientScene === 'dnd' || focusActive || pomoWorking
 
   const hasDueTodo = dueCount > 0
   // 循环分区派生：待拍板的 ask 卡片数（角标/迷你条）。Tab 常显：未装中台时分区内部显示安装引导
@@ -1258,8 +1263,10 @@ export function App(): React.JSX.Element {
             return { ...t, notified: true }
           })
         )
-        if (settings.sound) island.playSound(soundMap.todo)
-        if (!overlayRef.current) { setRevealed(true); setTab('todos') }
+        if (!quietNow) {
+          if (settings.sound) island.playSound(soundMap.todo)
+          if (!overlayRef.current) { setRevealed(true); setTab('todos') }
+        }
         setToast(`⏰ 待办到时：${fresh[0].text}${fresh.length > 1 ? ` 等 ${fresh.length} 项` : ''}`)
         clearTimeout(toastTimer.current)
         toastTimer.current = setTimeout(() => setToast(null), 6000)
@@ -1268,7 +1275,7 @@ export function App(): React.JSX.Element {
     check()
     const t = setInterval(check, 15000)
     return () => clearInterval(t)
-  }, [todos, settings.sound, soundMap.todo])
+  }, [todos, settings.sound, soundMap.todo, quietNow])
 
   // ===== 飞书日历：CalDAV（主通道）或 ICS 订阅（备选），配置后立即 + 每 10 分钟刷新 =====
   const caldavReady = !!(caldav.server && caldav.username && caldav.password)
@@ -1298,8 +1305,10 @@ export function App(): React.JSX.Element {
         const lead = m.start - nowMs
         if (lead > 0 && lead <= 300000) {
           remindedRef.current.add(m.id)
-          if (settings.sound) island.playSound(soundMap.todo)
-          if (!overlayRef.current) { setRevealed(true); setTab('todos') }
+          if (!quietNow) {
+            if (settings.sound) island.playSound(soundMap.todo)
+            if (!overlayRef.current) { setRevealed(true); setTab('todos') }
+          }
           setToast(`📅 ${Math.max(1, Math.round(lead / 60000))} 分钟后开会：${m.title}`)
           clearTimeout(toastTimer.current)
           toastTimer.current = setTimeout(() => setToast(null), 8000)
@@ -1309,7 +1318,7 @@ export function App(): React.JSX.Element {
     check()
     const t = setInterval(check, 20000)
     return () => clearInterval(t)
-  }, [meetings, settings.sound, soundMap.todo])
+  }, [meetings, settings.sound, soundMap.todo, quietNow])
 
   // ===== 闪念胶囊：全局热键唤出/收起 =====
   useEffect(() => island.onCapsuleToggle(() => setCapsuleOpen((v) => !v)), [])
@@ -1402,7 +1411,7 @@ export function App(): React.JSX.Element {
   }, [settings.desktopWidget, llm.apiKey, llm.model, llm.provider, llm.baseUrl])
   // 最终勿扰态变化 → 告知主进程（真则不自动弹窗/响铃）+ 进入时提示一次
   useEffect(() => {
-    island.setDnd(dndActive)
+    island.setDnd(dndActive || ambientScene === 'dnd')
     if (dndActive) { setToast('🔕 检测到会议 · 已进入勿扰（不弹窗/不响铃）'); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(null), 4000) }
   }, [dndActive])
 
@@ -1447,7 +1456,10 @@ export function App(): React.JSX.Element {
       setNotes((l) => [{ id: n3, emoji: r.emoji || '💡', title: r.text.slice(0, 40), md: text, color: 'amber', tags: r.tags || [], createdAt: n3, updatedAt: n3 }, ...l])
       return { result: r, feedback: `已存为灵感便签` }
     }
-    // ask：切到问答并发送
+    // ask：切到问答并发送；正在生成时不能假装成功（pushAndReply 会拒收，文字会静默丢失）
+    if (conversationBusy(threadsRef.current.ask || [])) {
+      return { error: '当前回答尚未完成，胶囊内容未发送；请稍后再试或先记成便签' }
+    }
     setTab('ask')
     setRevealed(true)
     sendPreset('ask', r.text, askMode === 'deep')
@@ -1912,8 +1924,12 @@ export function App(): React.JSX.Element {
       if (typing || overlayRef.current) return
       // Y/N 只在岛展开、无修饰键时裁决：折叠/被 snooze 或被其它窗口挡住时不应误拍
       const plain = !e.ctrlKey && !e.metaKey && !e.altKey
-      if (isShown && plain && (e.key === 'y' || e.key === 'Y') && pending.length) { e.preventDefault(); decide(pending[0], 'allow') }
-      else if (isShown && plain && (e.key === 'n' || e.key === 'N') && pending.length) { e.preventDefault(); decide(pending[0], 'deny') }
+      // 快捷键跟随当前分区：验收台只裁决计划，Agents 只裁决命令审批，避免按 Y 放行了另一张卡
+      const shortcutTarget = tab === 'accept'
+        ? pending.find((a) => a.isPlan)
+        : tab === 'agents' ? pending.find((a) => !a.isPlan) : pending[0]
+      if (isShown && plain && (e.key === 'y' || e.key === 'Y') && shortcutTarget) { e.preventDefault(); decide(shortcutTarget, 'allow') }
+      else if (isShown && plain && (e.key === 'n' || e.key === 'N') && shortcutTarget) { e.preventDefault(); decide(shortcutTarget, 'deny') }
       else if ((e.key === '\\' || e.key === '`') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setRevealed((v) => !v) }
     }
     document.addEventListener('keydown', onKey)
@@ -2197,7 +2213,8 @@ export function App(): React.JSX.Element {
     const cfg = { baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }
     if (!cfg.model || (!cfg.apiKey && !providerIsKeyless(L.provider))) { settle([{ t: 'note', text: '请先在 设置 › 问答助手模型 里配置端点与模型（本地端点无需 API Key）。' }]); return }
     const em = embedConfigRef.current
-    if (!em.baseUrl.trim() || !em.apiKey.trim() || !em.model.trim()) { settle([{ t: 'note', text: '知识库检索需要独立的向量连接：请打开知识库面板，填写 Base URL、Embedding 模型和 API Key。' }]); return }
+    // 本地 Ollama/LM Studio 的 embedding 端点无 Key；只要求 URL + 模型，401 由端点如实报错
+    if (!em.baseUrl.trim() || !em.model.trim()) { settle([{ t: 'note', text: '知识库检索需要独立的向量连接：请打开知识库面板，填写 Base URL 与 Embedding 模型（本地端点无需 Key）。' }]); return }
     const sr = await island.kbSearch(em, query, 8)
     if (!sr.ok || !sr.hits?.length) { settle([{ t: 'note', text: '📚 ' + (sr.error || '知识库里没有检索到相关内容，可在知识库面板添加更多资料。') }]); return }
     const kbViz = /可视化|图表|图形|图示|信息图|卡片|看板|仪表盘|表格|对比图|流程图|思维导图/.test(query)
@@ -2561,7 +2578,7 @@ export function App(): React.JSX.Element {
 
   const saveAskKnowledge = useCallback(async (scope: 'message' | 'conversation' | 'selection', msgIndex?: number, selectedText?: string): Promise<{ ok: boolean; message: string }> => {
     const embed = embedConfigRef.current
-    if (!embed.baseUrl.trim() || !embed.apiKey.trim() || !embed.model.trim()) return { ok: false, message: '请先在知识库面板配置完整的向量连接' }
+    if (!embed.baseUrl.trim() || !embed.model.trim()) return { ok: false, message: '请先在知识库面板配置 Base URL 与 Embedding 模型（本地端点无需 Key）' }
     const msgs = threadsRef.current.ask || []
     let title = activeAskBranchRef.current.title || '问答会话'
     let content = ''
@@ -2956,16 +2973,24 @@ export function App(): React.JSX.Element {
   const noteBatchTrash = useCallback((ids: number[]): void => setNotes((l) => l.map((x) => (ids.includes(x.id) && !x.locked ? { ...x, trashed: true, trashedAt: Date.now() } : x))), [])
   // AI 生成：文本直接整理；URL 先抓正文再整理
   const aiCreateNote = useCallback(async (input: string): Promise<string> => {
-    const L = llmRef.current
-    if (!llmUsable(L, L.provider)) return '请先在 设置 › 问答助手模型 里配置模型（本地端点无需 Key）'
     let content = input
     let source: string | undefined
     if (/^https?:\/\/\S+$/i.test(input)) {
       const r = await island.fetchUrlText(input)
       if (!r.ok || !r.text) return `抓取网页失败：${r.error || '未知错误'}`
-      content = r.text
       source = input
+      const md = String(r.markdown || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
+      // 正文提取已含标题层级/列表/图片：直接落成便签，绝不再让 AI 摘要一遍（那会丢图、丢段落）
+      if (md.length >= 200) {
+        const now = Date.now()
+        const title = (r.title || md.split('\n').find((line) => line.trim()) || '网页剪藏').replace(/^#+\s*/, '').slice(0, 80)
+        setNotes((l) => [{ id: now, emoji: '🔗', title, md, color: 'sky', tags: ['剪藏'], createdAt: now, updatedAt: now, source }, ...l])
+        return `✓ 已剪藏「${title}」（${noteTextLength(md)} 字，含 ${(md.match(/!\[[^\]]*\]\([^)]+\)/g) || []).length} 张图）`
+      }
+      content = r.text
     }
+    const L = llmRef.current
+    if (!llmUsable(L, L.provider)) return '请先在 设置 › 问答助手模型 里配置模型（本地端点无需 Key）'
     // continueOnLength：长文排版输出超过模型上限时自动续写，避免只写回前 1/4
     const res = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, noteSystemPrompt(), content.slice(0, 24000), true, undefined, true)
     if (!res.ok) return `AI 请求失败：${res.error || '未知错误'}`
@@ -3047,7 +3072,69 @@ export function App(): React.JSX.Element {
     }
   }, [showToast])
 
-  const refreshFeeds = useCallback(async (): Promise<void> => {
+  // X 长文专用流水线：第三方 RSS 桥（FxTwitter/xgo/RSSHub）→ 全文 → 用户给定评分规则 → 只收 S/A
+  const xLongBusyRef = useRef(false)
+  const processXLong = useCallback(async (): Promise<void> => {
+    const src = feedSourcesRef.current.find((s) => s.id === 'x-long' && s.enabled && s.url.trim())
+    const L = llmRef.current
+    if (!src || xLongBusyRef.current || !feedAiRef.current || !llmUsable(L, L.provider)) return
+    xLongBusyRef.current = true
+    setXLongBusy(true)
+    try {
+      const res = await island.rssFetchFull(src.url.trim())
+      if (!res.ok) {
+        setFeedSourceErrors((e) => ({ ...e, 'x-long': String(res.error || 'X 长文源抓取失败').slice(0, 200) }))
+        showToast(`X 长文源抓取失败：${String(res.error || '未知错误').slice(0, 80)}`)
+        return
+      }
+      const known = new Set(feedItemsRef.current.map((i) => i.id))
+      const hidden = new Set(feedHiddenRef.current)
+      // 只要长文：短推/转推/回复没有评分价值；每次最多评 8 条控费
+      const candidates = (res.items || [])
+        .filter((it) => it.desc.length >= 600 && !known.has(linkId(it.link)) && !hidden.has(linkId(it.link)))
+        .slice(0, 8)
+      if (!candidates.length) { showToast('X 长文：没有新的长文可评分'); return }
+      let added = 0
+      let rejected = 0
+      for (const it of candidates) {
+        const r = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt({ title: it.title, sourceName: 'X' }, it.desc, feedInterestsRef.current), true)
+        const parsed = r.ok ? parseProcess(r.text) : null
+        const id = linkId(it.link)
+        if (!parsed) continue // 失败不拉黑，下次可重试
+        if (parsed.score < 70) {
+          rejected += 1
+          setFeedHidden((h) => [id, ...h].slice(0, 500))
+          continue
+        }
+        const grade = parsed.score >= 85 ? 'S' : 'A'
+        const item: FeedItem = {
+          id, sourceId: 'x-long', sourceName: 'X 长文', title: it.title.slice(0, 120), link: it.link,
+          pubDate: it.pubDate, desc: it.desc.slice(0, 2000), processed: true,
+          score: parsed.score, tag: 'X 长文', brief: `${grade} 级 · ${parsed.brief}`.slice(0, 100), summary: parsed.summary || undefined
+        }
+        setFeedItems((list) => [item, ...list])
+        added += 1
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+      showToast(added ? `X 长文：新增 ${added} 篇 S/A${rejected ? `，过滤 ${rejected} 篇低分` : ''}` : `X 长文：本轮没有达到 A 级的内容${rejected ? `（过滤 ${rejected} 篇）` : ''}`)
+    } catch (e) {
+      setFeedSourceErrors((errs) => ({ ...errs, 'x-long': String(e instanceof Error ? e.message : e).slice(0, 200) }))
+    } finally {
+      xLongBusyRef.current = false
+      setXLongBusy(false)
+    }
+  }, [showToast])
+
+  const setXLongSource = useCallback((url: string): void => {
+    const clean = url.trim()
+    setFeedSources((list) => {
+      const rest = list.filter((s) => s.id !== 'x-long')
+      return clean ? [{ id: 'x-long', name: 'X 长文', url: clean, enabled: true }, ...rest] : rest
+    })
+    setFeedSourceErrors((errs) => { const next = { ...errs }; delete next['x-long']; return next })
+  }, [])
+
+  const refreshFeeds = useCallback(async (manual = false): Promise<void> => {
     if (feedBusyRef.current) return
     feedBusyRef.current = true
     setFeedRefreshing(true)
@@ -3059,7 +3146,8 @@ export function App(): React.JSX.Element {
         setFeedItems((list) => list.filter((i) => !purged.includes(i.id)))
         setFeedHidden((h) => [...purged, ...h].slice(0, 500))
       }
-      const enabled = feedSourcesRef.current.filter((s) => s.enabled)
+      // X 长文走独立评分流水线，不能混进通用 RSS 的 300 字摘要评分
+      const enabled = feedSourcesRef.current.filter((s) => s.enabled && s.id !== 'x-long')
       // 每个源单独兜错：一个源 rejects 不能让整轮刷新中断，失败源要显式告诉用户
       const results = await Promise.all(enabled.map((s) => island.rssFetch(s.url)
         .then((r) => ({ s, r }))
@@ -3093,7 +3181,11 @@ export function App(): React.JSX.Element {
         })
       }
       const failures = results.filter((x) => !x.r.ok)
-      if (failures.length) {
+      const errors: Record<string, string> = {}
+      for (const x of failures) errors[x.s.id] = String(x.r.error || '抓取失败').slice(0, 200)
+      setFeedSourceErrors(errors)
+      // 自动轮询失败只在源管理里标记，避免每 30 分钟弹一次 toast；手动刷新才提示
+      if (failures.length && manual) {
         const names = failures.slice(0, 3).map((x) => x.s.name).join('、')
         showToast(`资讯源抓取失败 ${failures.length} 个：${names}${failures.length > 3 ? ' 等' : ''}`)
       }
@@ -3103,9 +3195,12 @@ export function App(): React.JSX.Element {
       feedBusyRef.current = false
       setFeedRefreshing(false)
     }
-    // 刷新后启动逐条流水线（今天的优先）
+    // 刷新后启动逐条流水线（今天的优先）；配置了 X 长文源时并行跑专用评分
     setTimeout(() => { void processPipeline() }, 400)
-  }, [processPipeline])
+    if (feedSourcesRef.current.some((s) => s.id === 'x-long' && s.enabled && s.url.trim())) {
+      setTimeout(() => { void processXLong() }, 1200)
+    }
+  }, [processPipeline, processXLong])
 
   // 启动后首刷 + 每 30 分钟自动刷新
   useEffect(() => {
@@ -4012,10 +4107,15 @@ export function App(): React.JSX.Element {
                 onSetInterests={setFeedInterests}
                 proc={feedProc}
                 onProcessNow={() => void processPipeline()}
+                sourceErrors={feedSourceErrors}
+                xSourceUrl={feedSources.find((s) => s.id === 'x-long')?.url || ''}
+                onSetXSource={setXLongSource}
+                onRefreshX={() => void processXLong()}
+                xBusy={xLongBusy}
                 llmReady={llmReady}
                 onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
                 dailies={feedDailies}
-                onRefresh={() => void refreshFeeds()}
+                onRefresh={() => void refreshFeeds(true)}
                 onToggleSource={(id) => {
                   const src = feedSources.find((s) => s.id === id)
                   setFeedSources((l) => l.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)))

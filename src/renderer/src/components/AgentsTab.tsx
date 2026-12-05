@@ -267,6 +267,9 @@ function AgentCard({
               </span>
             )}
           </div>
+          {a.plan?.truncated && (
+            <div style={{ color: sem.warn, fontSize: 9.5, lineHeight: 1.5, marginBottom: 6 }}>计划超过 20000 字，卡片只显示前 20000 字；完整内容请回到原会话查看。</div>
+          )}
           {/* 计划全文：Markdown 渲染 + 默认折叠（长计划不再撑爆面板） */}
           <div style={{ ...surface.inset(), padding: '8px 10px', marginBottom: 9 }}>
             <Collapsible collapsedHeight={140}>

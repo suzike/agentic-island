@@ -1042,6 +1042,8 @@ export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmR
   const renderForSource = (img: HTMLImageElement, mult = deco.scale, format: ScreenshotFormat = exportFormat, quality = exportQuality): string => {
     const base = bakeTransform(img, { ...DEFAULT_XFORM })
     const comp = composeBase(base, frame, bg, deco)
+    // 单张导出的水印也要出现在批量结果里（此前批量漏了这一步，外观不一致）
+    drawWatermark(comp.canvas.getContext('2d')!, comp.W, comp.H, deco)
     if (mult !== 1) {
       const up = document.createElement('canvas')
       up.width = comp.canvas.width * mult

@@ -103,6 +103,7 @@ export async function fetchCaldav(cfg: CaldavConfig, parseIcs: IcsParser): Promi
     '</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>'
 
   const all: CalendarEvent[] = []
+  let failedCalendars = 0
   for (const cal of calendars.slice(0, 6)) {
     try {
       const qXml = await DAV(auth, 'REPORT', abs(cal), '1', query)
@@ -123,7 +124,11 @@ export async function fetchCaldav(cfg: CaldavConfig, parseIcs: IcsParser): Promi
         if (cdata) ics = cdata[1]
         all.push(...parseIcs(decodeXml(ics)))
       }
-    } catch { /* 单个日历失败不影响其它 */ }
+    } catch { failedCalendars += 1 /* 单个日历失败不影响其它 */ }
+  }
+  // 全部日历都失败时不能伪装成“已同步 · 0 个日程”（会议提醒会全丢）
+  if (calendars.length > 0 && failedCalendars === Math.min(6, calendars.length) && all.length === 0) {
+    throw new Error(`全部 ${failedCalendars} 个日历同步失败，请检查 CalDAV 权限或网络`)
   }
   // 去重（同 uid+start 可能来自多个日历）+ 排序
   const seen = new Set<string>()

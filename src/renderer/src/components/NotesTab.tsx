@@ -286,6 +286,11 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [mergeBusy, setMergeBusy] = useState(false)
   // 功能补全：阅读浮层 / 近7天 / 无标签筛选
   const [readNote, setReadNote] = useState<StickyNote | null>(null)
+  // 阅读模式：选中文字 → 浮动 AI 工具条（批注/总结/金句）；结果面板可插回便签
+  const [readSel, setReadSel] = useState<{ text: string; x: number; y: number } | null>(null)
+  const [readAiBusy, setReadAiBusy] = useState('')
+  const [readAiOut, setReadAiOut] = useState<{ title: string; md: string } | null>(null)
+  const readBodyRef = useRef<HTMLDivElement | null>(null)
   const [recentOnly, setRecentOnly] = useState(false)
   const [noTagOnly, setNoTagOnly] = useState(false)
   // 多形态：灵感追加 / 速记收集箱 / 闪卡复习 / 放映 / 统计 / 稍后读 / AI 工具箱 / 金句海报
@@ -928,6 +933,48 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       flash(msg)
       if (msg.startsWith('✓')) showNewest()
     } catch { flash('无法读取剪贴板') }
+  }
+
+  // 阅读模式 AI：选中文字或整篇 → 批注 / 总结 / 金句；结果可插回便签或存为新便签
+  const readAi = async (kind: 'annotate' | 'summary' | 'quotes'): Promise<void> => {
+    const note = readNote
+    if (!note || readAiBusy) return
+    const selected = (readSel?.text || window.getSelection()?.toString() || '').trim()
+    const target = (selected || note.md).slice(0, 12000)
+    if (!target.trim()) { flash('先选中一段文字，或整篇阅读'); return }
+    const label = kind === 'annotate' ? 'AI 批注' : kind === 'summary' ? 'AI 总结' : '提炼金句'
+    setReadAiBusy(kind)
+    try {
+      const system = kind === 'annotate'
+        ? '你是严谨的阅读批注助手。为下面文字写 Markdown 批注：先用 1 句说清它在讲什么，再用 2-4 条指出关键概念、关键论据、可能的疑问或反例；不超过 350 字。只输出批注正文。'
+        : kind === 'summary'
+          ? '你是精炼的阅读助手。提炼下面内容的核心：3-5 条要点 + 一句结论，用 Markdown，不超过 300 字。只输出结果。'
+          : '从下面内容里提炼 1-3 句最有价值的原句（可轻度精简），每句一行，用 Markdown 引用块（> 开头）。只输出引用块。'
+      const r = await p.onAI(system, target)
+      if (!r.ok || !r.text) { flash(r.error || `${label}失败`); return }
+      setReadAiOut({ title: label, md: r.text.trim() })
+      setReadSel(null)
+    } catch (err) {
+      flash(`${label}失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally { setReadAiBusy('') }
+  }
+  const insertReadAi = (): void => {
+    if (!readNote || !readAiOut) return
+    const block = `\n\n## ${readAiOut.title}\n\n${readAiOut.md}`
+    p.onPatch(readNote.id, (cur) => ({ md: `${cur.md.trimEnd()}${block}` }))
+    setReadNote((prev) => (prev ? { ...prev, md: `${prev.md.trimEnd()}${block}` } : prev))
+    setReadAiOut(null)
+    flash('✓ 已插入便签文末')
+  }
+  const saveReadAi = (): void => {
+    if (!readNote || !readAiOut) return
+    const now = Date.now()
+    p.onAddNote({
+      id: now, emoji: '🖍', title: `${readNote.title} · ${readAiOut.title}`.slice(0, 40), md: readAiOut.md,
+      color: readNote.color, tags: ['阅读批注'], createdAt: now, updatedAt: now
+    })
+    setReadAiOut(null)
+    flash('✓ 已存为新便签')
   }
 
   const graph = useMemo(() => buildGraph(p.notes.filter((n) => !n.trashed)), [p.notes])
@@ -1664,7 +1711,23 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
               <Act icon={Pencil} title="编辑" onClick={() => { if (readNote.locked) { flash('便签已锁定，先解锁再编辑'); return } setReadNote(null); startEdit(readNote) }} color={ink(1)} />
               <Act icon={X} title="关闭" onClick={() => setReadNote(null)} color={ink(3)} />
             </div>
-            <div className="ai-scroll" style={{ flex: 1, overflowY: 'auto', padding: '18px 26px 26px', fontSize: FS.subtitle, lineHeight: 1.75 }}>
+            <div
+              ref={readBodyRef}
+              className="ai-scroll"
+              onMouseUp={(e) => {
+                const sel = window.getSelection()
+                const text = sel?.toString().trim() || ''
+                if (text.length >= 2 && sel?.anchorNode && e.currentTarget.contains(sel.anchorNode)) setReadSel({ text, x: e.clientX, y: e.clientY })
+                else setReadSel(null)
+              }}
+              onContextMenu={(e) => {
+                // Electron 无原生右键菜单：保留当前选区，弹出阅读/批注工具条
+                e.preventDefault()
+                const text = window.getSelection()?.toString().trim() || ''
+                setReadSel({ text, x: e.clientX, y: e.clientY })
+              }}
+              style={{ flex: 1, overflowY: 'auto', padding: '18px 26px 26px', fontSize: FS.subtitle, lineHeight: 1.75, userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text' }}
+            >
               <Markdown text={readNote.md} reader onWikiLink={(t) => { setReadNote(null); jumpToTitle(t) }} />
               {readNote.tags.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, marginTop: 16 }}>
@@ -1672,7 +1735,40 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                 </div>
               )}
             </div>
+            {readAiOut && (
+              <div style={{ flex: 'none', maxHeight: '42%', overflowY: 'auto', padding: '12px 18px 14px', borderTop: `0.5px solid ${hairline(0.14)}`, background: fill(1) }} className="ai-scroll">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <span style={{ ...text.overline(), flex: 1 }}>{readAiOut.title}</span>
+                  <Button sm variant="primary" onClick={insertReadAi}>插入文末</Button>
+                  <Button sm variant="ghost" onClick={saveReadAi}>存为新便签</Button>
+                  <Button sm variant="ghost" onClick={() => { void navigator.clipboard?.writeText(readAiOut.md).catch(() => {}) }}>复制</Button>
+                  <Act icon={X} title="关闭结果" onClick={() => setReadAiOut(null)} color={ink(3)} />
+                </div>
+                <Markdown text={readAiOut.md} reader />
+              </div>
+            )}
           </motion.div>
+          {readSel && (
+            <div
+              data-solid
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{
+                position: 'fixed', zIndex: 240,
+                left: Math.max(8, Math.min(readSel.x, window.innerWidth - 360)),
+                top: Math.max(8, Math.min(readSel.y + 12, window.innerHeight - 56)),
+                display: 'flex', alignItems: 'center', gap: 4, padding: 5,
+                borderRadius: R.md, background: fill(4), border: `0.5px solid ${hairline(0.18)}`,
+                boxShadow: '0 10px 28px rgba(0,0,0,.42)'
+              }}
+            >
+              {readSel.text && <Button sm variant="ghost" onClick={() => { void navigator.clipboard?.writeText(readSel.text).catch(() => {}); setReadSel(null) }}>复制</Button>}
+              <Button sm variant="ghost" onClick={() => { window.getSelection()?.selectAllChildren(readBodyRef.current!); setReadSel({ ...readSel, text: readNote.md }) }}>全选</Button>
+              {readSel.text && <Button sm variant="ghost" onClick={() => void readAi('annotate')}>{readAiBusy === 'annotate' ? '批注中…' : 'AI 批注'}</Button>}
+              <Button sm variant="ghost" onClick={() => void readAi('summary')}>{readAiBusy === 'summary' ? '总结中…' : 'AI 总结'}</Button>
+              <Button sm variant="ghost" onClick={() => void readAi('quotes')}>{readAiBusy === 'quotes' ? '提炼中…' : '提炼金句'}</Button>
+              <Act icon={X} title="关闭" onClick={() => setReadSel(null)} color={ink(3)} />
+            </div>
+          )}
         </motion.div>
       )}
 

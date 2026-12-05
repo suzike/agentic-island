@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import type { AcceptanceGate, AcceptanceRecord, AgentVM } from '../types'
 import {
-  analyzeAcceptance, buildAcceptanceCertificate, buildFollowUpPrompt, checkFailed, evaluateGate,
+  analyzeAcceptance, acceptanceDigest, buildAcceptanceCertificate, buildFollowUpPrompt, checkFailed, evaluateGate,
   fileStatusLabel, planTodoTexts, requirementIdsOf, searchTextOf, sessionIdOf, type AcceptanceAnalysis
 } from '../logic/acceptance'
 import { island } from '../bridge'
@@ -46,6 +46,40 @@ interface FollowupRunView {
   status: 'running' | 'done' | 'error'
   text: string
   exitCode?: number
+}
+
+// 补验证进程在主进程跑，不随 Tab 卸载；运行态/输出必须放在模块级，切回来还能看到并停止
+const followupRunStore = new Map<string, FollowupRunView>()
+const followupRunListeners = new Set<() => void>()
+let followupWired = false
+const emitFollowupRuns = (): void => { for (const listener of followupRunListeners) listener() }
+const ensureFollowupWired = (): void => {
+  if (followupWired) return
+  followupWired = true
+  island.onFollowupEvent((ev) => {
+    const cur = followupRunStore.get(ev.runId) || { status: 'running' as const, text: '' }
+    const append = (extra?: string): string => ((cur.text || '') + (extra || '')).slice(-6000)
+    if (ev.kind === 'start') followupRunStore.set(ev.runId, { status: 'running', text: '' })
+    else if (ev.kind === 'output') followupRunStore.set(ev.runId, { ...cur, status: 'running', text: append(ev.text) })
+    else if (ev.kind === 'done') followupRunStore.set(ev.runId, { status: cur.status === 'error' ? 'error' : 'done', text: append(ev.text), exitCode: ev.exitCode })
+    else followupRunStore.set(ev.runId, { status: 'error', text: append(ev.text ? `\n${ev.text}` : '') })
+    emitFollowupRuns()
+  })
+}
+const setFollowupRun = (id: string, view: FollowupRunView): void => {
+  ensureFollowupWired()
+  followupRunStore.set(id, view)
+  emitFollowupRuns()
+}
+function useFollowupRuns(): Record<string, FollowupRunView> {
+  const [, bump] = useState(0)
+  useEffect(() => {
+    ensureFollowupWired()
+    const listener = (): void => bump((value) => value + 1)
+    followupRunListeners.add(listener)
+    return () => { followupRunListeners.delete(listener) }
+  }, [])
+  return Object.fromEntries(followupRunStore)
 }
 
 const fmtWait = (secs: number): string => `已等待 ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
@@ -263,6 +297,10 @@ function RecordCard(p: {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 13, minWidth: 0 }}>
           <span style={{ ...text.faint(), fontSize: 10.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.headline}</span>
           {a.unverified.length > 0 && <span style={{ fontSize: 10, color: sem.warn, background: semBg(sem.warn, 0.14), padding: '0 5px', borderRadius: 4, flex: 'none' }}>未验证 {a.unverified.length}</span>}
+        </div>
+        {/* 核心内容：不用点开也能知道这轮做了什么 */}
+        <div style={{ color: ink(2), fontSize: 10.5, lineHeight: 1.5, paddingLeft: 13, marginTop: 1, maxHeight: '3em', overflow: 'hidden' }} title={acceptanceDigest(r)}>
+          {acceptanceDigest(r)}
         </div>
       </div>
 
@@ -557,20 +595,8 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
   const [armedDel, setArmedDel] = useState(false)
   const enterMulti = (): void => { setMulti(true); setMultiSel(new Set()); setArmedDel(false) }
   const exitMulti = (): void => { setMulti(false); setMultiSel(new Set()); setArmedDel(false) }
-  // 补验证的流式输出按记录 id 归集（主进程经 followup-event 推送）
-  const [runs, setRuns] = useState<Record<string, FollowupRunView>>({})
-  useEffect(() => island.onFollowupEvent((ev) => {
-    setRuns((map) => {
-      const cur = map[ev.runId] || { status: 'running' as const, text: '' }
-      const append = (extra?: string): string => ((cur.text || '') + (extra || '')).slice(-6000)
-      if (ev.kind === 'start') return { ...map, [ev.runId]: { status: 'running', text: '' } }
-      if (ev.kind === 'output') return { ...map, [ev.runId]: { ...cur, status: 'running', text: append(ev.text) } }
-      if (ev.kind === 'done') {
-        return { ...map, [ev.runId]: { status: cur.status === 'error' ? 'error' : 'done', text: append(ev.text), exitCode: ev.exitCode } }
-      }
-      return { ...map, [ev.runId]: { status: 'error', text: append(ev.text ? `\n${ev.text}` : '') } }
-    })
-  }), [])
+  // 补验证的流式输出按记录 id 归集（模块级 store：切 Tab 不丢运行态与停止按钮）
+  const runs = useFollowupRuns()
   const projects = useMemo(() => [...new Set(p.records.map((r) => r.proj).filter(Boolean))].sort(), [p.records])
   // 搜索文本按记录缓存：每次按键只做 includes，不重建全文
   const haystacks = useMemo(() => new Map(p.records.map((r) => [r.id, searchTextOf(r)])), [p.records])
@@ -714,7 +740,7 @@ export function AcceptTab(p: AcceptTabProps): React.JSX.Element {
                   cwd: r.cwd,
                   prompt
                 })
-                if (!res.ok) setRuns((map) => ({ ...map, [r.id]: { status: 'error', text: res.error || '启动失败' } }))
+                if (!res.ok) setFollowupRun(r.id, { status: 'error', text: res.error || '启动失败' })
                 return res
               }}
               onCancelFollow={() => island.cancelFollowup(r.id)}

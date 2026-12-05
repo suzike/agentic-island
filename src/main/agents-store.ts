@@ -123,7 +123,8 @@ export class AgentsStore extends EventEmitter {
         text: e.command.slice(0, 20000),
         at: same && prevPlan ? prevPlan.at : Date.now(),
         decision: same ? prevPlan?.decision : undefined,
-        reason: same ? prevPlan?.reason : undefined
+        reason: same ? prevPlan?.reason : undefined,
+        truncated: e.command.length > 20000
       }
     }
     // 活动轨迹：状态描述变化时记录时间线（取首行，最多 10 条）
@@ -244,11 +245,17 @@ export class AgentsStore extends EventEmitter {
       command: p.command,
       requestId: next,
       isPlan: p.isPlan,
-      plan: p.isPlan && p.command ? { text: p.command.slice(0, 20000), at: Date.now() } : agent.plan,
+      plan: p.isPlan && p.command ? { text: p.command.slice(0, 20000), at: Date.now(), truncated: p.command.length > 20000 } : agent.plan,
       updatedAt: Date.now()
     })
     this.emit('change')
     return true
+  }
+
+  /** hook 进程断开（Ctrl+C/关终端）时取消该会话当前审批，别让卡片挂满 5 分钟 */
+  cancelPendingForEvent(e: BridgeEvent, reason = 'CLI 连接已断开，审批已取消'): void {
+    const agent = this.agents.get(agentKey(e))
+    if (agent?.requestId) this.resolvePending(agent.requestId, 'ask', reason)
   }
 
   private resolvePending(requestId: string, decision: Decision, reason?: string): void {
@@ -277,7 +284,7 @@ export class AgentsStore extends EventEmitter {
         status: 'running',
         detail:
           decision === 'ask'
-            ? '等待超时，已交回 CLI 原生确认'
+            ? (reason || '等待超时，已交回 CLI 原生确认')
             : decision === 'deny'
               ? reason
                 ? '已把你的意见发给 Agent，正在据此调整…'

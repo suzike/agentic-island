@@ -7,8 +7,21 @@ import { readClipboardImageDataUrl, readClipboardNativeImage } from './clipboard
 const POLL_MS = 1500
 const MAX_LEN = 100_000 // 超长文本（如整文件二进制粘贴）跳过
 
+/** 密码管理器/系统隐私标记：命中时不采集，避免密码进入问答剪贴板面板 */
+const privacyBlocked = (): boolean => {
+  try {
+    const api = clipboard as unknown as { readBuffer?: (format: string) => Buffer }
+    if (!api.readBuffer) return false
+    if (api.readBuffer('ExcludeClipboardContentFromMonitorProcessing')?.length) return true
+    const canInclude = api.readBuffer('CanIncludeInClipboardHistory')
+    if (canInclude && canInclude.length >= 4 && canInclude.readUInt32LE(0) === 0) return true
+  } catch { /* 非 Windows/格式不存在 */ }
+  return false
+}
+
 /** 文本读取（Electron 44 起为 Promise）；失败返回空串交给轮询静默跳过 */
 const readTextSafe = async (): Promise<string> => {
+  if (privacyBlocked()) return ''
   try { return await clipboard.readText() } catch { return '' }
 }
 

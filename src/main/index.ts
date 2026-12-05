@@ -31,7 +31,8 @@ import { captureBaseline, diffSinceBaseline } from './git-baseline'
 import { fetchIcs, parseIcs } from './calendar-ics'
 import { fetchCaldav } from './calendar-caldav'
 import { getMediaInfo, mediaKey } from './media'
-import { fetchRss } from './rss'
+import { fetchRss, fetchRssFull } from './rss'
+import { extractArticle } from './article-extract'
 import { netFetch, readBodyText } from './http-client'
 import { setPtySink, setPtyLostSink, setPtySpawnFailHook, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll, ptySuspend, ptyAliveCount, ptyAliveIds, createPtyDataCoalescer, detectTerminalShells } from './term-pty'
 import { createTerminalWorkspaceStore, normalizeTerminalWorkspace, terminalWorkspaceExportState } from './terminal-workspace-store'
@@ -1823,23 +1824,54 @@ setInterval(() => { if (nightQuietTick()) scheduleSuperPush(false) }, 60_000).un
 // 外部抓取（网页正文等）响应体上限：慢速流式响应也能在超限后立刻中止，防主进程 OOM
 const MAX_FETCH_BYTES = 8 * 1024 * 1024
 
-async function fetchPageText(url: string, cap = 30000): Promise<{ ok: boolean; text?: string; title?: string; error?: string }> {
+const stripFrontmatter = (s: string): string => s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
+
+// X/Twitter 单条长文：页面本身需登录且是 JS 渲染，直接抓 HTML 只能拿到壳。
+// 走 FxTwitter 的公开状态 API 拿全文与图片（第三方只读镜像，不读取用户登录态）。
+async function fetchXPostMarkdown(url: string): Promise<{ ok: boolean; text?: string; title?: string; markdown?: string; error?: string } | null> {
+  const m = url.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/i)
+  if (!m) return null
+  try {
+    const res = await netFetch(`https://api.fxtwitter.com/status/${m[1]}`, { timeoutMs: 15_000, headers: { accept: 'application/json', 'user-agent': 'agentic-island' } })
+    if (!res.ok) return null // 交给通用 HTML 抓取兜底（通常也失败，但错误更明确）
+    const data = (await res.json()) as { tweet?: { text?: string; url?: string; created_at?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url?: string; altText?: string }[]; videos?: unknown[] } } }
+    const t = data.tweet
+    if (!t?.text) return null
+    const author = t.author?.name || t.author?.screen_name || 'X'
+    const photos = (t.media?.photos || []).map((photo) => photo.url).filter((u): u is string => !!u)
+    const md = [stripFrontmatter(t.text), ...photos.map((src, i) => `![图片 ${i + 1}](${src})`)].join('\n\n')
+    return {
+      ok: true,
+      text: md,
+      markdown: md,
+      title: `${t.text.split('\n')[0].slice(0, 80) || `${author} 的 X 长文`} · ${author}`
+    }
+  } catch { return null }
+}
+
+async function fetchPageText(url: string, cap = 30000): Promise<{ ok: boolean; text?: string; title?: string; markdown?: string; error?: string }> {
   try {
     if (!/^https?:\/\//i.test(url)) return { ok: false, error: '仅支持 http/https 链接' }
+    const xPost = await fetchXPostMarkdown(url)
+    if (xPost) return xPost
     const res = await netFetch(url, { timeoutMs: 20000, redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' } })
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
     const html = await readBodyText(res, MAX_FETCH_BYTES)
-    const title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim().slice(0, 120)
-    const text = html
+    const article = extractArticle(html, url)
+    if (article.markdown.length > 50) {
+      return { ok: true, text: article.markdown.slice(0, cap), markdown: article.markdown.slice(0, cap), title: article.title }
+    }
+    // 兜底：极简 HTML 或无 article/main 的页面，退回纯文本
+    const text = stripFrontmatter(html
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/&(nbsp|#160);/g, ' ')
       .replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" })[m] || ' ')
-      .replace(/\s{2,}/g, ' ')
+      .replace(/\s{2,}/g, ' '))
       .trim()
       .slice(0, cap)
-    return text.length > 50 ? { ok: true, text, title } : { ok: false, error: '未能提取到正文（可能是动态渲染页面/需登录）' }
+    return text.length > 50 ? { ok: true, text, title: article.title } : { ok: false, error: '未能提取到正文（可能是动态渲染页面/需登录）' }
   } catch (err) {
     return { ok: false, error: String(err instanceof Error ? err.message : err) }
   }
@@ -1897,6 +1929,14 @@ function wireIpc(): void {
     try {
       if (!/^https?:\/\//i.test(String(url))) return { ok: false, error: '链接需以 http(s):// 开头' }
       return { ok: true, items: await fetchRss(String(url)) }
+    } catch (err) {
+      return { ok: false, error: String(err instanceof Error ? err.message : err) }
+    }
+  })
+  ipcMain.handle('rss-fetch-full', async (_e, url: string) => {
+    try {
+      if (!/^https?:\/\//i.test(String(url))) return { ok: false, error: '链接需以 http(s):// 开头' }
+      return { ok: true, items: await fetchRssFull(String(url)) }
     } catch (err) {
       return { ok: false, error: String(err instanceof Error ? err.message : err) }
     }

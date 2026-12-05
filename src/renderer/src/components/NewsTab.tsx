@@ -37,6 +37,13 @@ interface NewsTabProps {
   /** 流水线状态 */
   proc: { active: boolean; current: string; done: number; total: number }
   onProcessNow: () => void
+  /** 各订阅源最近一次抓取失败原因（常驻在源管理面板，自动轮询不再弹 toast） */
+  sourceErrors?: Record<string, string>
+  /** X 长文 RSS 桥（FxTwitter / xgo / RSSHub），专用评分流水线只收 S/A */
+  xSourceUrl?: string
+  onSetXSource: (url: string) => void
+  onRefreshX: () => void
+  xBusy?: boolean
   /** 问答模型是否可用：不可用时队列条必须说明原因，不能点「继续处理」空转 */
   llmReady: boolean
   onOpenLlmSettings: () => void
@@ -94,9 +101,10 @@ const dailyToMd = (stored: string): string => {
   return `${r.intro}\n\n${r.highlights.map((h, i) => `## ${i + 1}. ${h.headline}\n${h.insight}`).join('\n\n')}\n\n> 🔭 ${r.outlook}`
 }
 
-type View = 'picks' | 'signals' | 'radar' | 'all' | 'daily' | 'topics' | 'favs'
+type View = 'picks' | 'signals' | 'radar' | 'all' | 'daily' | 'topics' | 'favs' | 'x-long'
 const VIEWS: { key: View; label: string; icon: LucideIcon }[] = [
   { key: 'picks', label: '精选', icon: Star },
+  { key: 'x-long', label: 'X 长文', icon: Zap },
   { key: 'signals', label: '信号', icon: Activity },
   { key: 'radar', label: '雷达', icon: Radar },
   { key: 'all', label: '全部', icon: Inbox },
@@ -111,6 +119,8 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
   const [manage, setManage] = useState(false)
   const [srcName, setSrcName] = useState('')
   const [srcUrl, setSrcUrl] = useState('')
+  const [xUrlDraft, setXUrlDraft] = useState(p.xSourceUrl || '')
+  useEffect(() => { setXUrlDraft(p.xSourceUrl || '') }, [p.xSourceUrl])
   const [dailyBusy, setDailyBusy] = useState(false)
   const [dailyErr, setDailyErr] = useState('')
   const [savedTip, setSavedTip] = useState(false)
@@ -130,7 +140,9 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
   const todayKey = dayKey(Date.now())
 
   // 精选池 = 过阈值的高质量条目（收藏永远保留）
-  const picks = useMemo(() => p.items.filter((i) => i.fav || (i.score !== undefined && i.score >= p.minScore)), [p.items, p.minScore])
+  // X 长文独立成区：只收用户规则里的 S/A（≥70），不混入普通精选的 minScore
+  const xLongItems = useMemo(() => p.items.filter((i) => i.sourceId === 'x-long').sort((a, b) => b.pubDate - a.pubDate), [p.items])
+  const picks = useMemo(() => p.items.filter((i) => i.sourceId !== 'x-long' && (i.fav || (i.score !== undefined && i.score >= p.minScore))), [p.items, p.minScore])
   const watchMap = useMemo(() => watchMatches(p.items, p.watches), [p.items, p.watches])
   const trend = useMemo(() => intelligenceTrend(p.items, 7), [p.items])
   const activeProject = useMemo(() => p.projects.find((project) => project.id === p.activeProjectId), [p.projects, p.activeProjectId])
@@ -143,6 +155,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
   const listData = useMemo(() => {
     let list: FeedItem[]
     if (view === 'picks') list = picks
+    else if (view === 'x-long') list = xLongItems
     else if (view === 'signals') list = p.items.filter((item) => item.signalStatus === 'tracking' || item.signalStatus === 'actioned' || watchMap.has(item.id)).filter((item) => !p.activeProjectId || item.projectIds?.includes(p.activeProjectId) || (watchMap.get(item.id) || []).some((id) => p.watches.find((watch) => watch.id === id)?.projectId === p.activeProjectId))
     else if (view === 'all') list = p.items
     else if (view === 'favs') list = p.items.filter((i) => i.fav)
@@ -150,7 +163,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
     else list = []
     if (dayFilter !== 'all') list = list.filter((i) => dayKey(i.pubDate) === dayFilter)
     return [...list].sort((a, b) => b.pubDate - a.pubDate)
-  }, [view, picks, p.items, p.activeProjectId, p.watches, watchMap, topicTag, dayFilter])
+  }, [view, picks, xLongItems, p.items, p.activeProjectId, p.watches, watchMap, topicTag, dayFilter])
 
   // 可浏览的日期（库里实际存在的天）
   const availableDays = useMemo(() => {
@@ -493,7 +506,7 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
       {manage && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, ...surface.section() }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {p.sources.map((s) => (
+            {p.sources.filter((s) => s.id !== 'x-long').map((s) => (
               <Chip key={s.id} active={s.enabled} onClick={() => p.onToggleSource(s.id)} title={s.url}>
                 {s.name}
                 {s.id.startsWith('u') && (
@@ -504,6 +517,15 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
               </Chip>
             ))}
           </div>
+          {Object.keys(p.sourceErrors || {}).length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, padding: '6px 8px', borderRadius: R.sm, background: semBg(sem.warn, 0.08), border: `0.5px solid ${semBg(sem.warn, 0.2)}` }}>
+              {Object.entries(p.sourceErrors || {}).map(([id, error]) => (
+                <div key={id} style={{ color: sem.warn, fontSize: FS.tiny, lineHeight: 1.45, wordBreak: 'break-all' }}>
+                  <b>{p.sources.find((s) => s.id === id)?.name || id}</b>：{error}
+                </div>
+              ))}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <Input value={srcName} onChange={setSrcName} placeholder="源名称" style={{ width: 116 }} />
             <Input value={srcUrl} onChange={setSrcUrl} placeholder="RSS/Atom 链接（技术博客也行）" style={{ flex: 1 }} />
@@ -663,12 +685,33 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
         </div>
       )}
 
+      {/* X 长文：第三方 RSS 桥 + 用户给定评分规则（只收 S/A） */}
+      {view === 'x-long' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, ...surface.card() }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ color: ink(1), fontSize: FS.subtitle, fontWeight: 750 }}>X 长文 · 只推送 S / A 级</span>
+            <span style={{ ...text.faint(), fontSize: 10 }}>信息来源：第三方 RSS 桥（FxTwitter / xgo / RSSHub）</span>
+            <span style={{ flex: 1 }} />
+            {p.xSourceUrl && <Button sm variant="ghost" icon={Zap} disabled={p.xBusy || !p.llmReady || !p.aiEnrich} onClick={p.onRefreshX}>{p.xBusy ? '评分中…' : !p.llmReady ? '先配置模型' : !p.aiEnrich ? '先开启 AI 流水线' : '刷新并评分'}</Button>}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <Input value={xUrlDraft} onChange={setXUrlDraft} placeholder="https://fxtwitter.com/<账号>/feed.xml 或 xgo.ing / RSSHub 的 X 列表 RSS" style={{ flex: 1 }} />
+            <Button sm variant="primary" onClick={() => p.onSetXSource(xUrlDraft)}>保存源</Button>
+          </div>
+          <div style={{ ...text.faint(), fontSize: 10, lineHeight: 1.55 }}>
+            例：`https://fxtwitter.com/dotey/feed.xml`（单账号全文）；xgo.ing 的 160 个精选科技账号 RSS 也可直接粘贴。
+            抓取后按你的规则逐篇评分：85+ 为 S、70-84 为 A，低于 70 直接丢弃；长文门槛 600 字。
+            {p.xSourceUrl ? ' 已配置，可点「刷新并评分」。' : ' 保存源后才会抓取；不会读取你的 X 登录态。'}
+          </div>
+        </div>
+      )}
+
       {/* 空态 */}
       {view !== 'daily' && view !== 'radar' && listData.length === 0 && (
         <EmptyState
           icon={view === 'favs' ? Star : Radar}
-          title={view === 'favs' ? '还没有收藏' : view === 'picks' ? (p.items.length ? '精选还在路上——流水线正在逐条审稿' : '还没有资讯') : '暂无内容'}
-          desc={view === 'picks' && p.items.length === 0 ? '点右上角刷新按钮拉取订阅源' : undefined}
+          title={view === 'favs' ? '还没有收藏' : view === 'picks' ? (p.items.length ? '精选还在路上——流水线正在逐条审稿' : '还没有资讯') : view === 'x-long' ? (p.xSourceUrl ? '还没有 S / A 级长文' : '先配置 X 长文 RSS 源') : '暂无内容'}
+          desc={view === 'picks' && p.items.length === 0 ? '点右上角刷新按钮拉取订阅源' : view === 'x-long' ? '在下方粘贴第三方 RSS 桥地址并保存，然后点「刷新并评分」' : undefined}
         />
       )}
 

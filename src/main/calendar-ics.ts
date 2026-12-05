@@ -107,6 +107,8 @@ const expandRrule = (rrule: string, start: number, dur: number, exdates: Set<num
 export function parseIcs(text: string, now: number = Date.now()): CalendarEvent[] {
   const lines = unfold(text)
   const events: CalendarEvent[] = []
+  // 周期会议的“仅此一次改期/取消”：RECURRENCE-ID 指向原实例，必须在展开后剔除原时间那一场
+  const cancelledInstances = new Set<string>()
   let cur: Record<string, { params: Record<string, string>; value: string }[]> | null = null
 
   const flush = (ev: NonNullable<typeof cur>): void => {
@@ -131,6 +133,21 @@ export function parseIcs(text: string, now: number = Date.now()): CalendarEvent[
         if (t) exdates.add(t.ts)
       }
     }
+    const status = (get('STATUS')?.value || '').toUpperCase()
+    const recurrence = get('RECURRENCE-ID') ? parseIcsTime(get('RECURRENCE-ID')!.value) : null
+    if (status === 'CANCELLED') {
+      // 取消整个事件：直接跳过；取消单个周期实例：把它从主事件的展开里剔除
+      if (recurrence) cancelledInstances.add(`${uid}@${recurrence.ts}`)
+      return
+    }
+    if (recurrence) {
+      // 单次改期：override 只生成新时间这一场，原实例由 cancelledInstances 在主事件展开后剔除
+      if (st.ts + dur >= now - 3600_000 && st.ts <= now + WINDOW_MS) {
+        events.push({ id: `${uid}@override-${recurrence.ts}`, title, start: st.ts, end: st.ts + dur, allDay: st.allDay, link: link || undefined, location: location || undefined })
+      }
+      cancelledInstances.add(`${uid}@${recurrence.ts}`)
+      return
+    }
     const rrule = get('RRULE')?.value
     const spans = rrule
       ? expandRrule(rrule, st.ts, dur, exdates, now)
@@ -151,7 +168,10 @@ export function parseIcs(text: string, now: number = Date.now()): CalendarEvent[
       if (p) (cur[p.key] = cur[p.key] || []).push({ params: p.params, value: p.value })
     }
   }
-  return events.sort((a, b) => a.start - b.start).slice(0, 120)
+  const visible = cancelledInstances.size
+    ? events.filter((event) => !cancelledInstances.has(event.id))
+    : events
+  return visible.sort((a, b) => a.start - b.start).slice(0, 120)
 }
 
 /** 拉取并解析 ICS 订阅链接（webcal:// 自动转 https://） */
