@@ -13,6 +13,7 @@ import type { FeishuApprovalConfig, FeishuApprovalStatus, FeishuApprovalTestResu
 import { buildFeishuAgentApprovalCard, buildFeishuRuleCard, buildFeishuTestCard, parseFeishuActionValue, type FeishuRuleAction } from './card.ts'
 import { DEFAULT_FEISHU_CONFIG, feishuConfigErrors, feishuConfigWarning, feishuOperatorAllowed, normalizeFeishuConfig } from './config.ts'
 import type { ChildHandle, FeishuWhoami } from './cli'
+import { APPROVAL_DANGER_RE } from '../approval-policy.ts'
 
 export interface FeishuApprovalSource {
   requestId: string
@@ -57,6 +58,8 @@ interface SentCard {
   tool: string
   proj?: string
   isPlan: boolean
+  /** 危险命令不在飞书直接放行：必须回桌面端二次确认 */
+  danger?: boolean
   /** 配置代次：收件人/白名单/展示开关变化后旧卡立即失效 */
   gen: number
   handledAt?: number
@@ -386,7 +389,7 @@ export class FeishuApprovalGateway {
         this.nextAttempt.set(a.requestId, now + 30_000)
         continue
       }
-      this.state.sent[a.requestId] = { nonce: pending.nonce, messageId: r.messageId, at: now, agentId: a.agentId, tool: a.tool, proj: a.proj, isPlan: a.isPlan, gen }
+      this.state.sent[a.requestId] = { nonce: pending.nonce, messageId: r.messageId, at: now, agentId: a.agentId, tool: a.tool, proj: a.proj, isPlan: a.isPlan, danger: !a.isPlan && APPROVAL_DANGER_RE.test(a.command || ''), gen }
       delete this.state.pending[a.requestId]
       this.nextAttempt.delete(a.requestId)
       await this.persistState()
@@ -490,6 +493,13 @@ export class FeishuApprovalGateway {
     if (sent.handledAt) {
       await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '重复动作' })
       await this.receipt('这条审批已经在飞书处理过了。')
+      this.pushStatus()
+      return false
+    }
+    // 破坏性命令不允许在飞书一键放行：远程入口没有本地的二次确认态
+    if (action.action === 'allow' && sent.danger) {
+      await this.audit({ eventId, ok: false, requestId: action.requestId, action: action.action, operator, reason: '危险命令需桌面端确认' })
+      await this.receipt('这是危险命令，飞书不能直接放行；请回桌面端二次确认。')
       this.pushStatus()
       return false
     }

@@ -92,7 +92,13 @@ export function queueBacklogHint(items: DecisionQueueItem[]): string | null {
   const byKind = new Map<string, number>()
   for (const i of items) byKind.set(i.kind, (byKind.get(i.kind) || 0) + 1)
   for (const [kind, n] of byKind) {
-    if (n >= QUEUE_BACKLOG) return `${KIND_LABEL[kind] || kind} 积压 ${n} 项 · 批量处理或冻结来源`
+    if (n >= QUEUE_BACKLOG) {
+      // 普通命令审批也被 kind='danger' 收纳；只有真正危险项才用「危险审批」文案
+      const label = kind === 'danger' && items.filter((i) => i.kind === 'danger').every((i) => i.danger === false)
+        ? '命令审批'
+        : KIND_LABEL[kind] || kind
+      return `${label} 积压 ${n} 项 · 批量处理或冻结来源`
+    }
   }
   return null
 }

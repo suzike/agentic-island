@@ -77,6 +77,7 @@ export function Capsule({ onSubmit, onClose }: CapsuleProps): React.JSX.Element 
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() }
                 else if (e.key === 'Escape') onClose()
               }}

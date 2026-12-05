@@ -484,7 +484,7 @@ export interface RecordingClickSample {
 export interface RecordingIdleOptions {
   /** 连续静止多久算空闲（毫秒） */
   idleMs?: number
-  /** 光标位移小于该像素数视为静止 */
+  /** 归一化坐标下的位移阈值（cursorTrack 的 x/y 是 0..1；历史名保留兼容） */
   moveEpsilonPx?: number
   /** 头部/尾部静止区保留的时长，避免把开场和收尾整段剪掉 */
   edgeKeepMs?: number
@@ -506,7 +506,9 @@ export function recordingIdleRanges(
   options: RecordingIdleOptions = {}
 ): RecordingIdleRange[] {
   const idleMs = Math.max(500, options.idleMs ?? 3_000)
-  const epsilon = Math.max(0, options.moveEpsilonPx ?? 3)
+  // cursorTrack 存的是 0..1 归一化坐标，不是像素：默认阈值必须按归一化单位取
+  //（0.002 ≈ 1440px 屏上的 3px）。此前用 3 会把所有样本都判成“静止”，整段录制被剪到只剩首尾。
+  const epsilon = Math.max(0, options.moveEpsilonPx ?? 0.002)
   const edgeKeep = Math.max(0, options.edgeKeepMs ?? 1_000)
   const total = Math.max(0, durationMs)
   if (!samples.length || total <= 0) return []

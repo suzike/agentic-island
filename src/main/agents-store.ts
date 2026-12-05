@@ -276,11 +276,13 @@ export class AgentsStore extends EventEmitter {
         ...decided,
         status: 'running',
         detail:
-          decision === 'deny'
-            ? reason
-              ? '已把你的意见发给 Agent，正在据此调整…'
-              : '已拒绝，已通知 Agent'
-            : '已允许，继续执行中…',
+          decision === 'ask'
+            ? '等待超时，已交回 CLI 原生确认'
+            : decision === 'deny'
+              ? reason
+                ? '已把你的意见发给 Agent，正在据此调整…'
+                : '已拒绝，已通知 Agent'
+              : '已允许，继续执行中…',
         command: undefined,
         requestId: undefined,
         updatedAt: Date.now()

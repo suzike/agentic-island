@@ -412,6 +412,8 @@ export function recordingHasEdits(request: RecordingExportRequest): boolean {
     || (Number(request.outputWidth) > 0 && Math.round(Number(request.outputWidth)) !== Math.round(request.width))
     || (Number(request.outputHeight) > 0 && Math.round(Number(request.outputHeight)) !== Math.round(request.height))
     || (Number(request.outputFps) > 0 && Math.round(Number(request.outputFps)) !== Math.round(request.fps))
+    // 角标是导出期叠加的视觉内容：copy/remux 会让它以“无剪辑”名义被完全丢掉
+    || (request.badges?.length || 0) > 0
   if (!edit) return deliveryEdit
   const segments = normalizedSegments(request)
   const segmentEdit = segments.length !== 1 || segments[0].startMs > 0 || segments[0].endMs < request.durationMs
@@ -625,6 +627,11 @@ export function buildRecordingFfmpegArgs(
       graphParts.push(`[${videoSource}]${videoFilters.length ? videoFilters.join(',') : 'null'}[vout]`)
       if (includeAudio) graphParts.push(`[${audioSource}]${audioFilters.length ? audioFilters.join(',') : 'anull'}[aout]`)
     }
+  }
+  // 多段无音轨 WebM：graph 里只有 [vcut]，既没有 videoFilters 也没有 audio → 必须补一趟 null 桥接，
+  // 否则 -map [vout] 找不到标签，FFmpeg 直接失败。
+  if (!videoFinalized && (graph.length > 0 || audioFilters.length > 0) && !graphParts.some((part) => part.endsWith('[vout]'))) {
+    graphParts.push(`[${videoSource}]null[vout]`)
   }
   // 没有分段裁剪/音轨滤镜时仍走简洁的 -vf 路径（保持既有行为，滤镜图只在需要时出现）
   const complex = graph.length > 0 || audioFilters.length > 0 || videoFinalized

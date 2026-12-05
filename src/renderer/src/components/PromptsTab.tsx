@@ -33,6 +33,8 @@ export interface PromptsTabProps {
   cfg: { baseUrl: string; apiKey: string; model: string }
   /** LLM 就绪水位（P1-4）：AI 起草未配置时置灰提示；缺省回退按 apiKey 判 */
   llmReady?: boolean
+  /** 提示词库读取失败（文件损坏/解密失败）：显示恢复提示，绝不自动播种覆盖 */
+  loadError?: string | null
   /** 收录/入库后的视图联动：非空时清过滤切「全部」并选中该条目（用户停在空分组时也看得见收录结果） */
   focusPromptId?: string | null
   /** 定位请求处理完 → 父层清空，避免每次重新进入分区都强制回跳 */
@@ -1113,6 +1115,11 @@ ${index}`)
           <Button variant="primary" sm icon={Ico.add} onClick={() => newPrompt()}>新建</Button>
         </div>
         <Input value={query} onChange={setQuery} placeholder="搜索标题 / 标签 / 正文…" icon={Ico.search} />
+        {p.loadError && (
+          <div style={{ marginTop: -SP.xs, padding: '7px 9px', borderRadius: R.sm, background: semBg(sem.warn, 0.12), color: sem.warn, fontSize: 10.5, lineHeight: 1.5 }}>
+            {p.loadError}。原文件未被覆盖：修复或从 `.bad.json` 备份导入即可恢复；在恢复前新增的条目会保存到当前文件。
+          </div>
+        )}
         {importNote && (
           <div style={{ marginTop: -SP.xs, ...text.faint(), fontSize: 10.5, color: sem.calm }}>{importNote}</div>
         )}

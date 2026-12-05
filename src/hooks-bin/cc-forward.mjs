@@ -55,11 +55,24 @@ const trace = (msg) => {
 const readStdin = () =>
   new Promise((resolve) => {
     let data = ''
+    let done = false
+    let idleTimer = null
+    const finish = () => {
+      if (done) return
+      done = true
+      if (idleTimer) clearTimeout(idleTimer)
+      resolve(data)
+    }
+    // 无 stdin 的事件不能等太久；但一旦开始收到 data，就必须等 end（大计划/长回复可能跨多个 chunk）。
+    // 用“无数据 1s”兜底，而不是固定 50ms 把半截 JSON 提前解析。
+    const bump = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(finish, 1000)
+    }
     process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (c) => (data += c))
-    process.stdin.on('end', () => resolve(data))
-    // 若无 stdin（某些事件），50ms 后放行
-    setTimeout(() => resolve(data), 50)
+    process.stdin.on('data', (c) => { data += c; bump() })
+    process.stdin.on('end', finish)
+    bump()
   })
 
 // WP-18 循环拉起标记：上游 autoloop 直接拉起的会话进程带 AGENT_AUTOLOOP_RUN=<runId>（嵌套会话不继承），

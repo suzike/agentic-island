@@ -61,8 +61,13 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
     const keys = new Set<string>([todayKey])
     p.activities.forEach((a) => keys.add(dayKey(a.ts)))
     p.todos.forEach((t) => { if (t.done && t.doneAt) keys.add(dayKey(t.doneAt)) })
-    return [...keys].sort().reverse().slice(0, 14)
-  }, [p.activities, p.todos, todayKey])
+    // 已生成过复盘/晨报/周报的日期也要有入口（活动流水早已超 14 天时仍能回看）
+    for (const key of Object.keys(p.reviews)) {
+      const d = key.slice(2)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d)) keys.add(d)
+    }
+    return [...keys].sort().reverse().slice(0, 30)
+  }, [p.activities, p.todos, p.reviews, todayKey])
 
   // 验收记录 → 复盘用的最小事实（未验证项数由验收逻辑算，避免 review 依赖它）
   const acceptanceFacts = useMemo(() => p.acceptance.map((r) => ({
@@ -75,15 +80,20 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
 
   const facts: DayFacts = useMemo(() => buildFacts(sel, p.todos, p.activities, acceptanceFacts), [sel, p.todos, p.activities, acceptanceFacts])
 
-  // 本周（近 7 天）事实
+  // 本周（周一到今天）事实：之前是滚动 7 天，周一生成会主要覆盖上周
   const weekFacts: DayFacts[] = useMemo(() => {
+    const start = new Date()
+    start.setDate(start.getDate() - ((start.getDay() + 6) % 7))
+    start.setHours(0, 0, 0, 0)
     const out: DayFacts[] = []
     for (let i = 0; i < 7; i++) {
-      const k = dayKey(Date.now() - i * 86400_000)
+      const ts = start.getTime() + i * 86400_000
+      const k = dayKey(ts)
+      if (k > todayKey) break
       out.push(buildFacts(k, p.todos, p.activities, acceptanceFacts))
     }
     return out
-  }, [p.todos, p.activities, acceptanceFacts])
+  }, [p.todos, p.activities, acceptanceFacts, todayKey])
 
   const dayReviewKey = `d:${sel}`
   // 周报按"本周起始日"存：按生成当天做 key 会导致隔天打开就看不到
@@ -94,11 +104,12 @@ export function ReviewTab(p: ReviewTabProps): React.JSX.Element {
   })()
   const weekReviewKey = `w:${weekStartKey}`
   const dayMd = p.reviews[dayReviewKey]
+  // 周一打开时当前周还没有周报：回退到最近一篇已生成的周报，而不是让上周内容凭空消失
   const weekMd = p.reviews[weekReviewKey] ?? Object.keys(p.reviews)
-    .filter((k) => k.startsWith('w:'))
+    .filter((k) => k.startsWith('w:') && k.slice(2) <= todayKey)
     .sort().reverse()
-    .map((k) => ({ k, md: p.reviews[k] }))
-    .find(({ k }) => k.slice(2) >= weekStartKey && k.slice(2) <= todayKey)?.md
+    .map((k) => p.reviews[k])
+    .find(Boolean)
   const morningKey = `m:${todayKey}`
   const morningMd = p.reviews[morningKey]
 

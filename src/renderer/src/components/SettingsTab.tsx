@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-    Activity, CalendarClock, ChevronDown, GlassWater, ListChecks, MessageSquare, Minus, PanelTop, Palette, RefreshCw, ShieldCheck,
+    Activity, CalendarClock, Check, ChevronDown, GlassWater, ListChecks, MessageSquare, Minus, PanelTop, Palette, RefreshCw, ShieldCheck,
   Moon, Pencil, Play, Plug, Plus, Power, Settings2, Sparkles, Sun, Terminal, TimerReset, TriangleAlert,
   Waves, Wind, Wrench, X, Zap
 } from 'lucide-react'
@@ -189,7 +189,6 @@ const GENERAL: { key: keyof SettingsFlags; label: string; desc: string }[] = [
   { key: 'multiMonitor', label: '跟随鼠标所在显示器', desc: '开启后随鼠标切换显示器；关闭则固定在下方选中的显示器' },
   { key: 'largeSize', label: '大尺寸工作台', desc: '更大的面板与内容区，适合待办 / 问答等重度使用' },
   { key: 'sound', label: '声音提醒', desc: '需要处理时播放提示音' },
-  { key: 'silentBg', label: '空闲时完全静默', desc: '无待办时隐藏胶囊' },
   { key: 'clipWatch', label: '剪贴板助手', desc: '记录剪贴板历史（仅内存不落盘），问答区 📋 面板可一键翻译/解释/清洗' },
   { key: 'ambientBar', label: '常驻迷你条', desc: '岛收起后保留实时状态舱与动态内容条；关闭则完全收回' },
   { key: 'ambientRemindMaster', label: '迷你条智能提醒', desc: '休息提醒 / 晨间简报速报等主动提醒的总开关；关闭后迷你条只被动显示，绝不主动找你' },
@@ -383,7 +382,6 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
   // CalDAV 草稿：点「保存并同步」才生效
   const [cdDraft, setCdDraft] = useState(p.caldav)
   useEffect(() => setCdDraft(p.caldav), [p.caldav])
-  const enabledTools = TOOLS.filter((t) => p.settings[t.key]).length
   const activeProvider = PROVIDERS.find((x) => x.key === p.llm.provider) || PROVIDERS[0]
   const providerLabel = activeProvider.label
   const llmSummary = `${providerLabel} · ${p.llm.model || '未设置'}`
@@ -1105,27 +1103,26 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
       </Section>
 
       {/* 已支持工具 */}
-      <Section icon={Terminal} title="已支持的工具" extra={<Badge>{enabledTools}/4 启用</Badge>}>
+      <Section icon={Terminal} title="已支持的工具" extra={<Badge>4 种 · 统一接入</Badge>}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: SP.sm }}>
           {TOOLS.map((t) => {
-            const on = p.settings[t.key]
             const isApp = /App$/.test(t.key)
-            const dotColor = on ? accent() : ink(4)
             return (
-              <div key={t.key} onClick={() => p.onToggle(t.key)} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: R.md, background: on ? semBg(accent(), 0.1) : fill(1), border: on ? `0.5px solid ${accent(0.7, 0.35)}` : 'none', cursor: 'pointer', transition: 'background .15s' }}>
+              <div key={t.key} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: R.md, background: semBg(accent(), 0.1), border: `0.5px solid ${accent(0.7, 0.35)}` }}>
                 {isApp ? (
                   <div style={{ width: 17, height: 17, flex: 'none', borderRadius: 5, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <div style={{ width: 10, height: 8, border: `1px solid ${dotColor}`, borderRadius: 2, overflow: 'hidden' }}><div style={{ height: 2, background: dotColor }} /></div>
+                    <div style={{ width: 10, height: 8, border: `1px solid ${accent()}`, borderRadius: 2, overflow: 'hidden' }}><div style={{ height: 2, background: accent() }} /></div>
                   </div>
                 ) : (
-                  <div style={{ width: 17, height: 17, flex: 'none', borderRadius: 5, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: dotColor, fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: 9.5, fontWeight: 700 }}>›_</div>
+                  <div style={{ width: 17, height: 17, flex: 'none', borderRadius: 5, background: 'rgba(0,0,0,.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: accent(), fontFamily: "ui-monospace,'Cascadia Code',monospace", fontSize: 9.5, fontWeight: 700 }}>›_</div>
                 )}
-                <span style={{ color: on ? ink(1) : ink(3), fontSize: FS.small, fontWeight: 500 }}>{t.label}</span>
+                <span style={{ color: ink(1), fontSize: FS.small, fontWeight: 500 }}>{t.label}</span>
+                <Check size={11} strokeWidth={2.5} style={{ marginLeft: 'auto', color: accent(), flex: 'none' }} />
               </div>
             )
           })}
         </div>
-        <div style={{ ...text.faint(), marginTop: 9 }}>当前支持 Claude Code、Codex 的 CLI 与桌面端，共 4 种。</div>
+        <div style={{ ...text.faint(), marginTop: 9, lineHeight: 1.5 }}>CLI 与桌面端统一接入，不能按端单独关闭；需要停止监控时用上方「暂时断开」（可随时恢复）。</div>
       </Section>
 
       {/* 退出应用（右下角托盘图标同样可退出/重启） */}

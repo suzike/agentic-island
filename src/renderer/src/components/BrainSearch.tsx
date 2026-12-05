@@ -93,7 +93,7 @@ export function BrainSearch({ open, sources, onClose, onGenerate, onJump, llmRea
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void search() } else if (e.key === 'Escape') onClose() }}
+            onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { e.preventDefault(); void search() } else if (e.key === 'Escape') onClose() }}
             placeholder="问你的第二大脑：我之前关于 X 的笔记 / 结论…"
             style={{ flex: 1, minWidth: 0, background: 'transparent', border: 'none', outline: 'none', color: ink(1), fontSize: FS.subtitle, fontFamily: 'var(--font)' }}
           />

@@ -849,6 +849,13 @@ export interface PromptLibrary {
   updatedAt: number
 }
 
+/** 提示词库文件损坏/解密失败：保留 .bad.json 备份，渲染层不得自动播种或覆盖原文件 */
+export interface PromptLibraryLoadFailure {
+  loadFailed: true
+  backupPath?: string
+  error?: string
+}
+
 export interface TerminalProjectTask {
   id: string
   label: string
@@ -2280,7 +2287,7 @@ export interface IslandBridgeApi {
   /** 只生成 dry-run 预览，绝不发送真实消息 */
   feishuApprovalTest: () => Promise<FeishuApprovalTestResult>
   /** 提示词资产层：全量加载/保存（独立 store userData/prompts.json，DPAPI 加密） */
-  promptsLoad: () => Promise<PromptLibrary | null>
+  promptsLoad: () => Promise<PromptLibrary | PromptLibraryLoadFailure | null>
   promptsSave: (library: PromptLibrary) => void
   /** Alt+P 全局面板：主进程 → 渲染层展开提示词分区 */
   onPromptPanelToggle: (handler: () => void) => () => void

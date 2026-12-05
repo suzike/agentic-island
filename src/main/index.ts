@@ -815,7 +815,9 @@ function getRulesStore(): AutoloopRulesStore {
     spawnImpl: autoloopCli,
     // P12 弹药库：规则 prompt 的 @prompt:<id> 下发前替换为提示词库正文（R7，永不悬空）
     promptResolver: (id) => {
-      const hit = promptLibrary.load().prompts.find((x) => x.id === id && !x.trashed)
+      const lib = promptLibrary.load()
+      if (!lib || 'loadFailed' in lib) return null
+      const hit = lib.prompts.find((x) => x.id === id && !x.trashed)
       return hit && !hit.locked ? hit.body : null
     }
   })
@@ -1061,14 +1063,18 @@ function onDisplayChange(): void {
     monitorIndex = Math.min(monitorIndex, Math.max(0, n - 1))
     if (win && !win.isDestroyed()) positionWindow(win, true)
     if (widgetWin && !widgetWin.isDestroyed()) placeWidget(widgetWin)
-    // 钉屏截图也要跟着走：换屏/改分辨率后若留在原坐标，就会跑到不存在的显示器上
-    for (const pinned of pinnedShots.values()) {
-      if (pinned.isDestroyed()) continue
-      const area = targetDisplay().workArea
-      const bounds = pinned.getBounds()
-      const x = Math.min(Math.max(bounds.x, area.x), area.x + Math.max(0, area.width - bounds.width))
-      const y = Math.min(Math.max(bounds.y, area.y), area.y + Math.max(0, area.height - bounds.height))
-      if (x !== bounds.x || y !== bounds.y) pinned.setBounds({ ...bounds, x, y })
+    // 钉屏截图/桌面临时便签按各自所在的显示器 clamp；不能统一挪到岛所在屏
+    for (const target of [...pinnedShots.values(), ...stickyWins.values()]) {
+      if (target.isDestroyed()) continue
+      const bounds = target.getBounds()
+      const area = screen.getDisplayMatching(bounds).workArea
+      const width = Math.min(bounds.width, area.width)
+      const height = Math.min(bounds.height, area.height)
+      const x = Math.min(Math.max(bounds.x, area.x), area.x + Math.max(0, area.width - width))
+      const y = Math.min(Math.max(bounds.y, area.y), area.y + Math.max(0, area.height - height))
+      if (x !== bounds.x || y !== bounds.y || width !== bounds.width || height !== bounds.height) {
+        target.setBounds({ x, y, width, height })
+      }
     }
   } catch {
     /* 显示器枚举竞态期忽略 */
@@ -2795,7 +2801,9 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
           request.glow = null
         }
       }
-      if (format === 'mp3' && !request.hasAudio) return { ok: false, error: '该录制没有音轨，无法导出 MP3' }
+      if (format === 'mp3' && (!request.hasAudio || request.edit?.muteAudio)) {
+        return { ok: false, error: request.edit?.muteAudio ? '音频轨已静音，无法导出 MP3（先取消静音或改导视频）' : '该录制没有音轨，无法导出 MP3' }
+      }
       const label = format === 'gif' ? 'GIF 动图' : format === 'mp4' ? 'MP4 视频' : format === 'mp3' ? 'MP3 音频' : 'WebM 视频'
       const save = await showOwnedSaveDialog({
         title: '导出录屏',

@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
-import type { Prompt, PromptGroup, PromptLibrary } from '../shared/protocol'
+import type { Prompt, PromptGroup, PromptLibrary, PromptLibraryLoadFailure } from '../shared/protocol'
 
 // 提示词资产层 store：独立文件 userData/prompts.json（DPAPI 可用时整体加密）。
 // 不进 config.json——带版本快照会到 MB 级，不能拖累全岛 700ms 全量保存链路（spec 关键决策 4）。
@@ -93,23 +93,25 @@ export function createPromptLibraryStore(options: {
   filePath: () => string
   encrypt?: (plain: string) => string
   decrypt?: (cipher: string) => string
-}): { load(): PromptLibrary; save(lib: PromptLibrary): PromptLibrary; gcTrashed(): PromptLibrary } {
+}): { load(): PromptLibrary | PromptLibraryLoadFailure; save(lib: PromptLibrary): PromptLibrary; gcTrashed(): PromptLibrary } {
   const atomicWrite = (data: string): void => {
     const path = options.filePath()
     const temp = path + '.tmp'
     writeFileSync(temp, data, { mode: 0o600 })
     try { renameSync(temp, path) } catch { writeFileSync(path, data, { mode: 0o600 }) }
   }
-  const load = (): PromptLibrary => {
+  const load = (): PromptLibrary | PromptLibraryLoadFailure => {
     const path = options.filePath()
     if (!existsSync(path)) return { version: 1, groups: [], prompts: [], updatedAt: Date.now() }
     try {
       const text = readFileSync(path, 'utf8')
       const json = text.startsWith('enc:') && options.decrypt ? options.decrypt(text.slice(4)) : text
       return normalizePromptLibrary(JSON.parse(json))
-    } catch {
-      try { copyFileSync(path, path.replace(/\.json$/, '.bad.json')) } catch { /* 留证 */ }
-      return { version: 1, groups: [], prompts: [], updatedAt: Date.now() }
+    } catch (e) {
+      const backupPath = path.replace(/\.json$/, '.bad.json')
+      try { copyFileSync(path, backupPath) } catch { /* 留证 */ }
+      // 不能当空库返回：渲染层会把“空库”当首次启动并播种，直接覆盖原文件
+      return { loadFailed: true, backupPath, error: e instanceof Error ? e.message : String(e) }
     }
   }
   const save = (lib: PromptLibrary): PromptLibrary => {
@@ -131,6 +133,8 @@ export function createPromptLibraryStore(options: {
   }
   const gcTrashed = (): PromptLibrary => {
     const lib = load()
+    // 读取失败时绝不 save：那会把损坏文件覆盖成空库，直接毁掉恢复机会
+    if ('loadFailed' in lib) return { version: 1, groups: [], prompts: [], updatedAt: Date.now() }
     const cutoff = Date.now() - 30 * 86_400_000
     return save({ ...lib, prompts: lib.prompts.filter((p) => !(p.trashed && (p.trashedAt || 0) < cutoff)) })
   }

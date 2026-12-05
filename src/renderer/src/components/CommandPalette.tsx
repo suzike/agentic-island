@@ -70,6 +70,7 @@ export function CommandPalette({ open, commands, onClose }: { open: boolean; com
         animate="animate"
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return
           if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(s + 1, filtered.length - 1)) }
           else if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => Math.max(s - 1, 0)) }
           else if (e.key === 'Enter') { e.preventDefault(); exec(filtered[sel]) }

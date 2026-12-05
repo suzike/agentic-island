@@ -160,7 +160,7 @@ export function LearnCenter(p: Props): React.JSX.Element | null {
                   style={{ flex: 1 }}
                   value={radarName}
                   onChange={setRadarName}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && radarName.trim()) { p.onAddRadar(radarName.trim(), 'assess'); setRadarName('') } }}
+                  onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter' && radarName.trim()) { p.onAddRadar(radarName.trim(), 'assess'); setRadarName('') } }}
                   placeholder="添加技术/工具/方法（默认进「评估」）"
                 />
                 <Button variant="primary" icon={Ico.add} onClick={() => { if (radarName.trim()) { p.onAddRadar(radarName.trim(), 'assess'); setRadarName('') } }} aria-label="添加" />

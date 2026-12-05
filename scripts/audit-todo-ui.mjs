@@ -175,7 +175,10 @@ try {
 
   // 6) 看板：排除归档 + 搜索生效
   await evaluate(`[...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '看板')?.click(); true`)
-  await until(`document.querySelectorAll('.board-card').length > 0`, '看板未渲染')
+  // 看板默认折叠三列（先看计数分布，需要时再展开）
+  await until(`document.querySelectorAll('.board-card').length === 0 && document.body.innerText.includes('已完成')`, '看板应默认折叠')
+  await evaluate(`[...document.querySelectorAll('[title="展开此栏"]')].forEach((el) => el.click()); true`)
+  await until(`document.querySelectorAll('.board-card').length > 0`, '展开列后看板未渲染')
   assert.ok(!(await bodyText()).includes('始终归档'), '看板不应显示归档任务')
   const boardAll = await evaluate(`document.querySelectorAll('.board-card').length`)
   await setInput('搜索', '唯一搜索词任务')

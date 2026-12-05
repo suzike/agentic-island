@@ -580,6 +580,8 @@ const AI_ACTIONS: AIAction[] = [
 // ────────────────────────────── 组件 ──────────────────────────────
 export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmReady, llmConfig, onAskImage, onAIVision, onRetake, onCreateTodo, onCreateNote }: Props): React.JSX.Element {
   const [workspace, setWorkspace] = useState<'image' | 'record'>(initialMode)
+  // 工坊已打开时从外部再按录屏/截图热键：必须跟随入口切换工作区，不能停在旧模式
+  useEffect(() => { setWorkspace(initialMode) }, [initialMode])
   const [sourceData, setSourceData] = useState(dataUrl)
   const [sourceVersion, setSourceVersion] = useState(0)
   const [sourceName, setSourceName] = useState(() => {
@@ -723,7 +725,14 @@ export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmR
   const render = (mult = deco.scale, format: ScreenshotFormat = exportFormat, quality = exportQuality): string => {
     const img = imgRef.current
     if (!img) return sourceData
-    if (untouched && mult === 1 && format === 'png' && sourceData.startsWith('data:image/png')) return sourceData
+    if (untouched && mult === 1 && format === 'png' && sourceData.startsWith('data:image/png')) {
+      // 原图路径也必须更新 composedRef：否则标注/取色/贴屏仍按上一套边框的几何换算，坐标全偏
+      const canvas = document.createElement('canvas')
+      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight
+      canvas.getContext('2d')!.drawImage(img, 0, 0)
+      composedRef.current = { canvas, imgX: 0, imgY: 0, imgW: canvas.width, imgH: canvas.height, W: canvas.width, H: canvas.height }
+      return sourceData
+    }
     const base = bakeTransform(img, xf)
     const comp = composeBase(base, frame, bg, deco)
     composedRef.current = comp

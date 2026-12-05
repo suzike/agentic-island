@@ -211,14 +211,17 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
   const mode = slots[slot % slots.length]
   const petOverlay = !compact && modes.includes('pet') && mode !== 'pet' && !VISUAL_MODES.includes(mode)
   const text = useMemo(() => {
-    if (mode === 'brief') return brief.length ? brief[textIdx % brief.length] : '今日暂无日程与到期待办 · 一切安静'
+    // 索引必须非负取模：goSlot 的“上一项”会把 textIdx 减成负数，
+    // 负数索引返回 undefined 会让 renderText 取 .length 时整岛崩成空白。
+    const pick = (list: string[]): string => list[((textIdx % list.length) + list.length) % list.length]
+    if (mode === 'brief') return brief.length ? pick(brief) : '今日暂无日程与到期待办 · 一切安静'
     const pool = pools[mode] || []
     if (!pool.length) {
       if (mode === 'github') return '正在拉取 GitHub 本周热门…'
       if (mode === 'custom') return '在设置中添加自定义主题，AI 会持续生成内容'
       return '保持专注，下一条动态即将到来'
     }
-    return pool[textIdx % pool.length]
+    return pick(pool)
   }, [mode, textIdx, pools, brief])
 
   useEffect(() => {
@@ -471,16 +474,17 @@ export function AmbientBar({ cfg, media, brief, pools, width, bottomR, status, o
     : undefined
 
   const renderText = (value: string): React.JSX.Element => {
+    const safe = String(value || '')
     const available = barW - (showStatus ? (compact ? 104 : 176) : 92) - (petOverlay ? 30 : 0)
-    const marquee = value.length * 10.5 > available
+    const marquee = safe.length * 10.5 > available
     return marquee ? (
-      <div className="ambient-text-clip" key={`${mode}-${textIdx}`} title={value}>
-        <div className="ambient-marquee" style={{ animationDuration: `${Math.max(11, value.length * 0.34)}s` }}>
-          <span>{value}</span><span aria-hidden>{value}</span>
+      <div className="ambient-text-clip" key={`${mode}-${textIdx}`} title={safe}>
+        <div className="ambient-marquee" style={{ animationDuration: `${Math.max(11, safe.length * 0.34)}s` }}>
+          <span>{safe}</span><span aria-hidden>{safe}</span>
         </div>
       </div>
     ) : (
-      <div className="ambient-copy" key={`${mode}-${textIdx}`}>{value}</div>
+      <div className="ambient-copy" key={`${mode}-${textIdx}`}>{safe}</div>
     )
   }
 

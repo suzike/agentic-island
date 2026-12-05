@@ -204,11 +204,17 @@ const freezeSet = new Set<string>()
 const frozenWrites = new Map<string, string>()
 // 岛侧发送历史（快捷命令面板数据源）：所有提交过的命令（含面板/预设/注入），去重置顶，上限 100
 const sendLog: TerminalSendEntry[] = []
-// 跨分区注入队列：快捷分区「在终端执行」等先入队再切到终端，PTY 就绪后逐条落盘到当前会话
-const terminalInjections: string[] = []
+// 跨分区注入队列：绑定投递时的目标会话，避免挂起/切会话后在别的会话里突然执行
+const terminalInjections: Array<{ command: string; sessionId: string | null }> = []
+let drainInjectionObserver: ((sessionId: string | null) => void) | null = null
 /** 供其他分区（快捷/命令面板）投递命令：返回队列长度；终端不可达时命令排队，可达即执行。 */
 export function enqueueTerminalCommands(commands: string[]): number {
-  for (const command of commands) { const clean = command.trim(); if (clean) terminalInjections.push(clean) }
+  const target = persisted.active || null
+  // 目标会话已挂起：不再静默排队（会在未来某个时刻突然执行），明确让调用方提示用户重连
+  if (target && suspendedSessions.has(target)) return -1
+  for (const command of commands) { const clean = command.trim(); if (clean) terminalInjections.push({ command: clean, sessionId: target }) }
+  // 终端已挂载时立即尝试排空；未挂载则由 mount 后的 effect 排空
+  if (drainInjectionObserver) setTimeout(() => drainInjectionObserver?.(target), 0)
   return terminalInjections.length
 }
 
@@ -745,7 +751,11 @@ function getSession(id: string): Session {
       }
     }
     touchPtyActivity(id) // R6：用户输入也是活动
-    if (suspendedSessions.delete(id)) notifySuspendChange() // R6：任意输入（含回车）即重连，摘掉挂起角标
+    if (suspendedSessions.delete(id)) {
+      notifySuspendChange() // R6：任意输入（含回车）即重连，摘掉挂起角标
+      // 等 ptyInput 的自动重启就绪后再执行排队的注入
+      setTimeout(() => drainInjectionObserver?.(id), 150)
+    }
     island.ptyInput(id, data)
     // R4 广播：开关开时同一输入回显到所有其他会话 PTY（本会话照常；角标逐会话提示）
     if (broadcastOn.enabled) {
@@ -1627,11 +1637,11 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
   // R7 危险命令确认闸：内置识别 + 用户自定义拦截表（glob 通配）同权重——命中一律进确认弹窗，
   // 不直接执行。面板运行/启动任务/跨分区注入共用这一个闸。
   // R8-4 审批卡带最近输出上下文：命中时附当前会话输出尾 3 行，裁决时不必切屏回看现场。
-  const gateDangerCommand = useCallback((command: string): boolean => {
-    const context = (outputTails.get(active) || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(-3)
+  const gateDangerCommand = useCallback((command: string, sessionId = active): boolean => {
+    const context = (outputTails.get(sessionId) || '').split('\n').map((line) => line.trim()).filter(Boolean).slice(-3)
     const custom = matchTerminalDangerPattern(command, dangerPatternsMirror.patterns)
-    if (custom) { setPendingCommand({ command, reason: `命中自定义危险命令模式：${custom}`, sessionId: active, context }); return true }
-    if (isDangerousTerminalCommand(command)) { setPendingCommand({ command, reason: '内置危险命令识别：可能删除、覆盖或发布内容', sessionId: active, context }); return true }
+    if (custom) { setPendingCommand({ command, reason: `命中自定义危险命令模式：${custom}`, sessionId, context }); return true }
+    if (isDangerousTerminalCommand(command)) { setPendingCommand({ command, reason: '内置危险命令识别：可能删除、覆盖或发布内容', sessionId, context }); return true }
     return false
   }, [active])
 
@@ -1644,6 +1654,34 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
     if (gateDangerCommand(expanded)) return
     executeCommand(expanded)
   }, [executeCommand, gateDangerCommand])
+
+  // 排空跨分区注入：只执行绑定到该会话（或未绑定）的命令；挂起/未就绪时保留到重连
+  const drainInjections = useCallback((targetId: string | null): void => {
+    const sid = targetId || active
+    if (!sid || suspendedSessions.has(sid) || !sessions.has(sid)) return
+    const matched = terminalInjections.filter((item) => !item.sessionId || item.sessionId === sid)
+    if (!matched.length) return
+    for (const item of matched) {
+      const index = terminalInjections.indexOf(item)
+      if (index >= 0) terminalInjections.splice(index, 1)
+    }
+    const commands = matched.map((item) => item.command)
+    for (let i = 0; i < commands.length; i++) {
+      if (gateDangerCommand(commands[i], sid)) {
+        // 需要人工确认：后续命令放回队列，确认后再由下一次排空执行
+        for (const rest of commands.slice(i + 1)) terminalInjections.push({ command: rest, sessionId: sid })
+        break
+      }
+      recordCommand(sid, commands[i])
+      island.ptyInput(sid, `${commands[i]}\r`)
+    }
+  }, [active, gateDangerCommand, recordCommand])
+  useEffect(() => {
+    drainInjectionObserver = drainInjections
+    // 挂载时排空此前排队的命令（可能来自快捷分区/命令面板）
+    drainInjections(persisted.active || null)
+    return () => { if (drainInjectionObserver === drainInjections) drainInjectionObserver = null }
+  }, [drainInjections])
 
   const changeDirectory = (): void => {
     const path = cwdDraft.trim()
@@ -2165,15 +2203,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
                 island.ptyInput(active, `${command}\r`)
               }
             }
-            // R4 跨分区注入：快捷分区「在终端执行」等在切分区前入队的命令，PTY 就绪后逐条执行
-            if (terminalInjections.length) {
-              const batch = terminalInjections.splice(0, terminalInjections.length)
-              for (const command of batch) {
-                if (gateDangerCommand(command)) continue // R7：跨分区注入同样过闸
-                recordCommand(active, command)
-                island.ptyInput(active, `${command}\r`)
-              }
-            }
+            // R4 跨分区注入：PTY 就绪后执行绑定到该会话的命令（危险命令闸同样生效）
+            drainInjections(active)
           })
         }
       } catch { /* */ }
@@ -2225,7 +2256,7 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       clearInterval(blockBeat)
       if (blockRafRef.current) { cancelAnimationFrame(blockRafRef.current); blockRafRef.current = 0 }
     }
-  }, [active, tall, full, searchOpen, workspaceReady, recordCommand, gateDangerCommand, onKeyboardActivity, syncBlockUi, syncImeUi])
+  }, [active, tall, full, searchOpen, workspaceReady, recordCommand, gateDangerCommand, drainInjections, onKeyboardActivity, syncBlockUi, syncImeUi])
 
   const addTab = (): void => {
     onKeyboardActivity?.()

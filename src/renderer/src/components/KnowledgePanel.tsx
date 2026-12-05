@@ -139,7 +139,7 @@ export function KnowledgePanel({ open, onClose, embedCfg, onSetEmbedConfig, onCh
         </div>
         {showUrl && (
           <div style={{ display: 'flex', gap: 6, padding: '0 15px 8px' }}>
-            <Input autoFocus value={urlInput} onChange={setUrlInput} onKeyDown={(e) => { if (e.key === 'Enter') addUrl() }} placeholder="https://… 粘贴要收进知识库的网页" icon={Ico.link} style={{ flex: 1 }} />
+            <Input autoFocus value={urlInput} onChange={setUrlInput} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') addUrl() }} placeholder="https://… 粘贴要收进知识库的网页" icon={Ico.link} style={{ flex: 1 }} />
             <Button variant="primary" onClick={addUrl}>抓取</Button>
           </div>
         )}

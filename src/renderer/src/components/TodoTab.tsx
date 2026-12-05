@@ -132,7 +132,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
   // 看板列内快速添加 + 列折叠
   const [addingCol, setAddingCol] = useState<'todo' | 'doing' | 'done' | null>(null)
   const [addText, setAddText] = useState('')
-  const [colCollapse, setColCollapse] = useState<Record<string, boolean>>({})
+  // 看板默认折叠三列：先看计数与分布，需要时再展开某一列，避免一进看板就被长列表拉满
+  const [colCollapse, setColCollapse] = useState<Record<string, boolean>>({ todo: true, doing: true, done: true })
   const [query, setQuery] = useState('')
   const [openId, setOpenId] = useState<number | null>(null)
   // 行内编辑（Electron 里 window.prompt 不可用——之前双击编辑没反应就是这个原因）
@@ -948,7 +949,7 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                   onDragLeave={(e) => { e.stopPropagation(); setDropCol((c) => (c === key ? null : c)) }}
                   onDrop={(e) => { e.preventDefault(); e.stopPropagation(); if (dragId != null) p.onSetStatus(dragId, key); setDragId(null); setDropCol(null) }}
                   style={{
-                    flex: '1 0 150px', minWidth: 150, display: 'flex', flexDirection: 'column', gap: 7, padding: 8, borderRadius: R.lg, minHeight: 180,
+                    flex: '1 0 150px', minWidth: 150, display: 'flex', flexDirection: 'column', gap: 7, padding: 8, borderRadius: R.lg, minHeight: colCollapse[key] ? 56 : 180,
                     background: `linear-gradient(180deg, ${semBg(col, active ? 0.2 : 0.09)}, ${semBg(col, 0.03)})`,
                     border: active ? `1.5px dashed ${semBg(col, 0.7)}` : `0.5px solid ${semBg(col, 0.2)}`,
                     boxShadow: active ? `inset 0 0 24px ${semBg(col, 0.16)}` : 'none', transition: 'all .18s'
@@ -961,8 +962,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
                     <span style={{ flex: 1, minWidth: 0, color: col, fontSize: FS.small, fontWeight: 800, whiteSpace: 'nowrap' }}>{label}</span>
                     {wip && <span title="进行中过多，注意 WIP" style={{ color: sem.warn, fontSize: 9, display: 'inline-flex', alignItems: 'center', gap: 2 }}><Ico.approval size={9} strokeWidth={2} />WIP</span>}
                     <span style={{ flex: 'none', minWidth: 18, textAlign: 'center', padding: '1px 7px', borderRadius: R.pill, background: wip ? semBg(sem.warn, 0.3) : semBg(col, 0.2), color: wip ? sem.warn : col, fontSize: 9.5, fontWeight: 700 }}>{items.length}</span>
-                    <span className="hv" onClick={() => { setAddingCol(addingCol === key ? null : key); setAddText('') }} title="添加到此栏" style={{ cursor: 'pointer', color: col, display: 'flex' }}><Ico.add size={13} strokeWidth={2.25} /></span>
-                    <span className="hv" onClick={() => setColCollapse((c) => ({ ...c, [key]: !c[key] }))} style={{ cursor: 'pointer', color: ink(3), display: 'flex', transform: ccol ? 'rotate(-90deg)' : 'none', transition: 'transform .18s' }}><Ico.expand size={10} strokeWidth={2} /></span>
+                    <span className="hv" onClick={() => { setAddingCol(addingCol === key ? null : key); setAddText(''); setColCollapse((c) => ({ ...c, [key]: false })) }} title="添加到此栏" style={{ cursor: 'pointer', color: col, display: 'flex' }}><Ico.add size={13} strokeWidth={2.25} /></span>
+                    <span className="hv" role="button" tabIndex={0} aria-label={ccol ? `展开${label}栏` : `收起${label}栏`} title={ccol ? '展开此栏' : '收起此栏'} onClick={() => setColCollapse((c) => ({ ...c, [key]: !c[key] }))} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setColCollapse((c) => ({ ...c, [key]: !c[key] })) } }} style={{ cursor: 'pointer', color: ink(3), display: 'flex', transform: ccol ? 'rotate(-90deg)' : 'none', transition: 'transform .18s' }}><Ico.expand size={10} strokeWidth={2} /></span>
                   </div>
                   ) })()}
                   {/* 列内快速添加输入 */}

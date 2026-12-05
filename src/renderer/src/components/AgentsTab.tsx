@@ -74,7 +74,9 @@ const fmtClock = (ts: number): string => {
 
 export function AgentsTab(props: AgentsTabProps): React.JSX.Element {
   const { agents, ...cardProps } = props
-  const groups = [
+  // 顶部三段是仪表也是筛选器：再次点击当前段回到全部
+  const [groupFilter, setGroupFilter] = useState<'needs' | 'running' | 'done' | null>(null)
+  const groups: { key: 'needs' | 'running' | 'done'; label: string; items: AgentVM[]; tone: string }[] = [
     { key: 'needs', label: '需要你', items: agents.filter((a) => a.status === 'needs_approval' || a.status === 'waiting'), tone: sem.warn },
     { key: 'running', label: '运行中', items: agents.filter((a) => a.status === 'running'), tone: accent() },
     { key: 'done', label: '已结束', items: agents.filter((a) => a.status === 'done'), tone: ink(3) }
@@ -96,6 +98,12 @@ export function AgentsTab(props: AgentsTabProps): React.JSX.Element {
               return (
                 <div
                   key={g.key}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={groupFilter === g.key}
+                  title={groupFilter === g.key ? `只看「${g.label}」· 再点返回全部` : `只看「${g.label}」`}
+                  onClick={() => { if (lit || groupFilter === g.key) setGroupFilter((current) => (current === g.key ? null : g.key)) }}
+                  onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); if (lit || groupFilter === g.key) setGroupFilter((current) => (current === g.key ? null : g.key)) } }}
                   style={{
                     flex: 1,
                     minWidth: 0,
@@ -105,7 +113,11 @@ export function AgentsTab(props: AgentsTabProps): React.JSX.Element {
                     gap: 5,
                     minHeight: 26,
                     borderRadius: R.pill,
-                    background: g.key === 'needs' && lit ? semBg(sem.warn, 0.12) : 'transparent'
+                    cursor: lit || groupFilter === g.key ? 'pointer' : 'default',
+                    background: groupFilter === g.key
+                      ? semBg(g.tone, 0.16)
+                      : g.key === 'needs' && lit ? semBg(sem.warn, 0.12) : 'transparent',
+                    transition: 'background .15s'
                   }}
                 >
                   <span style={{ width: 5, height: 5, borderRadius: 999, flex: 'none', background: lit ? g.tone : ink(4), boxShadow: g.key === 'running' && lit ? `0 0 5px ${accent(0.7, 0.35)}` : undefined }} />
@@ -115,7 +127,7 @@ export function AgentsTab(props: AgentsTabProps): React.JSX.Element {
               )
             })}
           </div>
-          {groups.filter((g) => g.items.length > 0).map((g) => (
+          {groups.filter((g) => g.items.length > 0 && (!groupFilter || g.key === groupFilter)).map((g) => (
             <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: SP.sm - 1 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 2px' }}>
                 <span style={{ ...text.overline(), color: g.key === 'needs' ? sem.warn : ink(3) }}>{g.label}</span>
@@ -341,7 +353,7 @@ function AgentCard({
             <Button variant="ghost" onClick={() => setDenyOpen(true)} style={{ flex: 1 }}>拒绝并说明</Button>
           </div>
           {denyBox}
-          {a.command && (
+          {a.command && !a.isPlan && risk.level !== 'danger' && (
             <div style={{ display: 'flex', justifyContent: 'center', marginTop: 8 }}>
               <Button variant="ghost" sm onClick={() => onSessionAllow(a)} title="本会话内相同命令不再询问（记入策略审计流水）">本会话放行此命令</Button>
             </div>

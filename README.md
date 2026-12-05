@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.14.2](https://img.shields.io/badge/release-v1.14.2-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.2)
+[![Release v1.14.3](https://img.shields.io/badge/release-v1.14.3-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.14.3)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1142.png" alt="Agentic-Island v1.14.2 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
+<img src="screenshots/ask-v1143.png" alt="Agentic-Island v1.14.3 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
 
 </div>
 
@@ -35,17 +35,15 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.14.2 · 跨模块审查：安全闸、终端/循环稳定性与细节体验
+## v1.14.3 · 交互细节 + 录屏/审批安全加固
 
-在 v1.14.1 的基础上继续做多智能体审查 + 隔离 Electron 实测，修复审批闸绕过、TUI 退出码错位、循环流水线只播第一条、提示词 AI 结果错位等真实问题，并补齐窄面板容器查询与多中台历史分页。
+根据实机使用反馈继续精修：Agents 顶部仪表改为可点击筛选，看板默认折叠；同时修复录屏启动取消、滚动长截图、提示词库损坏恢复与飞书/审批安全边界。
 
-- **安全与审批**：危险命令识别补 PowerShell 删除别名、换行后的第二条命令、`bash -c`/`cmd /c` 包装与管道执行；规则命中但含 `; & | > <` 或 `$()` 时一律人工审批；修正 `/etc` 重定向保护被 HTML 实体写坏；只读自动放行不再被 `ls && curl | sh` 前缀绕过。
-- **终端与录屏**：TUI（alternate buffer）内的回车不再记成 shell 命令，退出码/队列不再错位；历史 id 达上限不再撞号；OSC 633 退出码支持跨 PTY 分片；切换目录等提示符确认；关闭/导入会话彻底释放 PTY、xterm、快照与诊断态；录屏启动阶段卸载会释放全局钩子与叠加采集轨，录制中 Esc 不再绕过锁定关闭。
-- **便签 / 待办 / 快捷**：便签 AI 搜索旧结果不再覆盖新查询，含图便签整篇润色会拒绝而非丢图，回收站批量删除改为永久删除两段确认；待办标签可再次点击取消并显示筛选 Chip，已完成视图新增自动切回，批量导入项目 id/名称一致，AI 操作连点去重；快捷运行中后台切分区不再打断 await/丢草稿，跳转延迟到运行结束，Esc 防 IME 与冒泡，日志/确认卡自动滚动。
-- **问答 / 导出 / 提示词**：编辑重发删除后续轮次前先确认；生成中禁止分析卡追问；坏块只跳过自身，后续正文保留；图表支持 `1.2万`/`8千`/`1.5亿`；Markdown 导出保留表格与有序列表；导出中禁止关闭/改版式；提示词 AI 结果绑定目标条目，搜索排序与竞态修复，失败/截断有提示，嵌套围栏不被排版破坏，PromptPack 正确识别，草稿跨分区保留。
-- **资讯 / 复盘 / 仓库 / 设置**：停用源保留信号/项目情报；关闭 AI 流水线立即停止后续调用；未配模型时队列条给出原因与跳转；空分数不再被当 0 分拉黑；持久化条数 200→800；跨午夜会话不再重复计入两天；GitHub Token 失效明确提示，热门/搜索请求隔离并补 12 秒超时；hooks 接入按真实结果提示；浅色主题终端配色、主题设计器 Esc 回滚、首次启动开机自启与声音设置误触发轮询修复。
-- **循环与全局布局**：流水线事实依次播放（不再停在第一条）；上游 seq 回退视为重置；停用/改地址广播空快照；多中台历史分页独立到底；编排保存期间的新编辑不被覆盖；窄面板头部/标签/待办条改用 `@container`，468px 规则真实生效。
-- **验证**：111 个离线测试、typecheck、生产构建；`audit:notes` / `audit:todo` / `audit:shortcuts` / `audit:ask` / `audit:terminal` / `audit:acceptance` / `audit:features` / `audit:startup` / `audit:super` 通过；`audit:contrast` 硬失败 0。
+- **Agents / 看板**：顶部「需要你 / 运行中 / 已结束」三段现在可点击筛选（再点回到全部，支持键盘）；看板三列默认折叠，先看数量分布，点箭头展开，点「+」添加自动展开，避免长「已完成」列表把页面拉满。
+- **审批安全**：「本会话放行」不再对危险命令显示/生效；飞书审批卡遇到危险命令只回执要求桌面端确认；审批超时显示真实结果（交回 CLI 原生确认）；Y/N 只在岛展开且无修饰键时生效。
+- **录屏 / 截图**：倒计时/启动阶段关闭工坊会真正取消，不再留下无界面隐藏录制；滚动长截图改为增量拼接（三帧后高度冻结已修），取消不再归档部分长图，启动失败会停止采集轨；「剪除空白」改用归一化阈值；只开按键角标强制重编码；MP3 静音拒绝导出；多段无音轨 WebM 修复 `[vout]` 映射；截图工坊跟随入口切换工作区、「原图」路径几何修正、多屏钉屏按各自显示器 clamp。
+- **提示词 / 资讯 / 设置**：提示词库损坏时返回 `loadFailed` + `.bad.json` 路径并展示恢复提示，不再自动播种覆盖；资讯「今日日程」按 `start` 与当天过滤；迷你条负索引崩溃、右键菜单点击、停止番茄钟、终端退出码 HUD 修复；浮层 IME 守卫；hook stdin 不再 50ms 截断大计划；设置里的假开关改为只读统一接入状态。
+- **验证**：111 个离线测试、typecheck、build 通过；`audit:todo`（默认折叠/展开）、`audit:notes`、`audit:shortcuts` 通过。
 
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
@@ -79,27 +77,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1142.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v1142.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1143.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v1143.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v1142.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v1142.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v1143.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v1143.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v1142.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v1142.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v1143.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v1143.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v1142.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v1142.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v1143.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v1143.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v1142.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v1143.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v1142.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v1143.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -202,7 +200,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.14.2.exe
+Agentic-Island-Setup-1.14.3.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

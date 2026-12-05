@@ -33,10 +33,23 @@ const trace = (msg) => {
 const readStdin = () =>
   new Promise((resolve) => {
     let data = ''
+    let done = false
+    let idleTimer = null
+    const finish = () => {
+      if (done) return
+      done = true
+      if (idleTimer) clearTimeout(idleTimer)
+      resolve(data)
+    }
+    // 收到 data 后必须等 end；只在完全无数据 1s 时兜底（固定 50ms 会截断大计划/长回复）
+    const bump = () => {
+      if (idleTimer) clearTimeout(idleTimer)
+      idleTimer = setTimeout(finish, 1000)
+    }
     process.stdin.setEncoding('utf8')
-    process.stdin.on('data', (c) => (data += c))
-    process.stdin.on('end', () => resolve(data))
-    setTimeout(() => resolve(data), 50)
+    process.stdin.on('data', (c) => { data += c; bump() })
+    process.stdin.on('end', finish)
+    bump()
   })
 
 const postEvent = (bridge, payload, timeoutMs = 10 * 60 * 1000) =>

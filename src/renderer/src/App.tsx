@@ -213,6 +213,7 @@ export function App(): React.JSX.Element {
   // 灵感便签（AI 知识卡片，持久化）
   const [notes, setNotes] = useState<StickyNote[]>([])
   const [promptLib, setPromptLib] = useState<PromptLibrary | null>(null)
+  const [promptLoadError, setPromptLoadError] = useState<string | null>(null)
   const [promptClip, setPromptClip] = useState<string | null>(null) // 剪贴板收录候选（T1 收集时刻）
   const [promptClipWarn, setPromptClipWarn] = useState<string | null>(null)
   const [focusPromptId, setFocusPromptId] = useState<string | null>(null) // 收录入库后的视图联动（PromptsTab 清过滤选中该条）
@@ -242,7 +243,17 @@ export function App(): React.JSX.Element {
   }, [promptClip])
   // 提示词库水合（独立 store，一次）与防抖保存（spec P1）
   // 水合：首装走 R6 种子（含方法目录）；老库（P5 时代建库、无方法条目）补种一次，问答选择器读库才有数据
-  useEffect(() => { void island.promptsLoad().then((lib) => { if (!lib) return; const seeded = applySeedIfEmpty(lib, methodSeedsFromCatalog()) || ensureMethodSeeds(lib); setPromptLib(seeded || lib); if (seeded) island.promptsSave(seeded) }) }, [])
+  useEffect(() => { void island.promptsLoad().then((lib) => {
+    if (!lib) return
+    if ('loadFailed' in lib) {
+      // 文件损坏/解密失败：保持空状态并提示备份路径，绝不自动播种覆盖原文件
+      setPromptLoadError(`提示词库读取失败${lib.error ? `：${lib.error}` : ''}${lib.backupPath ? `（已备份到 ${lib.backupPath}）` : ''}`)
+      return
+    }
+    const seeded = applySeedIfEmpty(lib, methodSeedsFromCatalog()) || ensureMethodSeeds(lib)
+    setPromptLib(seeded || lib)
+    if (seeded) island.promptsSave(seeded)
+  }) }, [])
   // 问答方法选择器数据源 = 提示词库 kind='method' 条目（§F.5.4）；库为空/无方法条目时 answerMethodsFromLibrary 回退出厂目录
   const answerMethodDefs = useMemo(() => answerMethodsFromLibrary(promptLib), [promptLib])
   // 分析中心数据源 = 出厂目录 + 提示词库 kind='analysis' 自定义方法
@@ -1476,7 +1487,7 @@ export function App(): React.JSX.Element {
    * 滚动截图会话：框选区域 → 起抓帧循环 → 小窗显示进度 → 用户停手（或点完成）→ 拼成一张长图进工坊。
    * 循环跑在渲染层（媒体流在渲染层），主进程只管窗口与进度转发。
    */
-  const scrollSessionRef = useRef<{ stop: () => void; finished: Promise<{ dataUrl: string; width: number; height: number; segments: number; skipped: number } | null> } | null>(null)
+  const scrollSessionRef = useRef<{ stop: (reason?: 'finish' | 'cancel') => void; finished: Promise<{ dataUrl: string; width: number; height: number; segments: number; skipped: number } | null> } | null>(null)
   const runScrollCapture = useCallback(async (sourceId: string, region: { x: number; y: number; width: number; height: number }, scaleFactor: number): Promise<void> => {
     island.openScrollHud()
     island.updateScrollHud({ state: 'capturing', segments: 0, height: 0 })
@@ -1504,9 +1515,9 @@ export function App(): React.JSX.Element {
     }
   }, [])
   useEffect(() => island.onScrollHudAction((action) => {
-    if (action === 'cancel') { scrollSessionRef.current?.stop(); return }
+    if (action === 'cancel') { scrollSessionRef.current?.stop('cancel'); return }
     // "完成"＝停止取样，已拼到的部分照常交付
-    scrollSessionRef.current?.stop()
+    scrollSessionRef.current?.stop('finish')
   }), [])
 
   // 全局热键：主进程只转发请求，抓帧在渲染层（媒体流给原生尺寸，见 logic/screenshot 的说明）
@@ -1899,8 +1910,10 @@ export function App(): React.JSX.Element {
         return
       }
       if (typing || overlayRef.current) return
-      if ((e.key === 'y' || e.key === 'Y') && pending.length) { e.preventDefault(); decide(pending[0], 'allow') }
-      else if ((e.key === 'n' || e.key === 'N') && pending.length) { e.preventDefault(); decide(pending[0], 'deny') }
+      // Y/N 只在岛展开、无修饰键时裁决：折叠/被 snooze 或被其它窗口挡住时不应误拍
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+      if (isShown && plain && (e.key === 'y' || e.key === 'Y') && pending.length) { e.preventDefault(); decide(pending[0], 'allow') }
+      else if (isShown && plain && (e.key === 'n' || e.key === 'N') && pending.length) { e.preventDefault(); decide(pending[0], 'deny') }
       else if ((e.key === '\\' || e.key === '`') && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setRevealed((v) => !v) }
     }
     document.addEventListener('keydown', onKey)
@@ -1928,10 +1941,12 @@ export function App(): React.JSX.Element {
   // 审批卡片「本会话放行」：记住该会话的这条命令（主进程策略），并放行当前请求
   const sessionAllow = useCallback((a: AgentVM): void => {
     if (!a.requestId || !a.command) return
+    // 危险命令必须走人工二次确认，绝不能从「本会话放行」旁路；计划正文也不能当命令缓存
+    if (a.isPlan || riskOf(a.command).level === 'danger') { showToast('危险命令/计划不支持本会话放行，请逐次确认'); return }
     island.approvalSessionAllow(a.id, a.command)
     island.decide({ requestId: a.requestId, decision: 'allow' })
     if (settings.ambientBar) setAmbientCelebrate({ tier: 'mid', at: Date.now() })
-  }, [settings.ambientBar])
+  }, [settings.ambientBar, showToast])
   const decide = useCallback((a: AgentVM, d: 'allow' | 'deny', reason?: string): void => {
     if (!a.requestId) return
     const risk = riskOf(a.command)
@@ -3424,6 +3439,12 @@ export function App(): React.JSX.Element {
 
   // 命令面板的命令集：跳分区 + 快捷动作 + 切主题（run 里直接调 App 的动作）
   const goTab = (k: Tab): void => { setRevealed(true); setTab(k) }
+  // 跨分区投递终端命令：目标会话挂起时明确提示，不能静默排队到未来某个时刻执行
+  const queueTerminalCommands = (commands: string[]): void => {
+    if (!commands.length) return
+    if (enqueueTerminalCommands(commands) < 0) { showToast('终端当前会话已挂起，请先在终端按回车重连'); return }
+    goTab('term')
+  }
   // R8-2 终端标题栏「在仓库分区定位」：已收录才切分区+滚动高亮；未收录轻提示
   const handleLocateInRepos = useCallback((cwd: string): void => {
     const hit = matchRepoByCwd(cwd)
@@ -3532,7 +3553,7 @@ export function App(): React.JSX.Element {
     ...(promptLib?.prompts || []).filter((x) => !x.trashed).slice(0, 60).map((item): Command => ({ id: `prompt:${item.id}`, title: `提示词 · ${item.title || "未命名"}`, hint: "复制正文到剪贴板", icon: "🔖", group: "提示词", keywords: `prompt ${item.tags.join(" ")}`, run: () => { void island.clipWriteText(item.body); setPromptLib((l) => l ? { ...l, prompts: l.prompts.map((x) => x.id === item.id ? { ...x, useCount: x.useCount + 1, lastUsedAt: Date.now() } : x) } : l) } })),
     // R8-5 终端历史命令进全局命令面板：岛侧发送历史（R4 存储快照，最近 24 条）→ 重发到当前终端会话
     // （终端不可达时入队待执行；执行仍过终端危险命令闸，与终端内运行同闸）
-    ...terminalSendLogSnapshot(24).map((entry, index): Command => ({ id: `termcmd:${index}:${entry.ts}`, title: `终端 · ${entry.command.length > 60 ? entry.command.slice(0, 60) + '…' : entry.command}`, hint: '重发到当前终端会话执行', icon: '⌨️', group: '终端', keywords: `terminal cmd mingling zhongduan ${entry.command}`, run: () => { enqueueTerminalCommands([entry.command]); goTab('term') } })),
+    ...terminalSendLogSnapshot(24).map((entry, index): Command => ({ id: `termcmd:${index}:${entry.ts}`, title: `终端 · ${entry.command.length > 60 ? entry.command.slice(0, 60) + '…' : entry.command}`, hint: '重发到当前终端会话执行', icon: '⌨️', group: '终端', keywords: `terminal cmd mingling zhongduan ${entry.command}`, run: () => queueTerminalCommands([entry.command]) })),
     { id: 'act:ask', title: '新提问', hint: '打开问答分区', icon: '💬', group: '动作', keywords: 'ask wenda tiwen', run: () => goTab('ask') },
     { id: 'act:note', title: '新建灵感便签', hint: '新建一张便签并前往', icon: '💡', group: '动作', keywords: 'note bianqian xinjian', run: () => { noteAdd(); goTab('notes') } },
     { id: 'act:studio', title: 'Markdown 工作台', hint: '全屏编辑/阅读 Markdown 文档', icon: '✍️', group: '动作', keywords: 'markdown studio wendang bianji', run: () => { setRevealed(true); setStudio({ id: null, title: '未命名文档', md: '' }) } },
@@ -3584,7 +3605,8 @@ export function App(): React.JSX.Element {
           panel={{
             termRecent: terminalSendLogSnapshot(24).slice(0, 4).map((e) => ({ command: e.command, ok: true, at: e.ts })),
             termRunning: termAmbient.running > 0,
-            meetings: meetings.filter((m) => (m as unknown as { at?: number }).at ? (m as unknown as { at: number }).at > Date.now() - 3600_000 : true).slice(0, 5).map((m) => ({ title: m.title, at: (m as unknown as { at?: number }).at || Date.now() })),
+            // CalendarEvent 的字段是 start，不是 at——之前强转 at 导致取不到值，7 天日程全塞进“今日”且时间都显示为此刻
+            meetings: meetings.filter((m) => dayKey(m.start) === dayKey(Date.now())).slice(0, 5).map((m) => ({ title: m.title, at: m.start })),
             todosToday: ambientTodos.slice(0, 6).map((t) => ({ id: t.id, title: t.text, done: false })),
             todosDone: todosDoneToday,
             loop: superSnap ? { rules: Array.isArray(superSnap.rules) ? superSnap.rules.length : 0, todayRuns: Number((superSnap as unknown as { totals?: { todayRuns?: number } }).totals?.todayRuns ?? 0), pending: Number(needsYouLoud ?? 0) } : undefined
@@ -3595,12 +3617,16 @@ export function App(): React.JSX.Element {
           scene={ambientScene}
           celebrate={ambientCelebrate}
           onRestBreak={() => { startRestBreak(); setAmbientLastReminders((m) => ({ ...m, rest: Date.now() })) }}
-          onRerunCommand={(command) => { enqueueTerminalCommands([command]); goTab('term') }}
+          onRerunCommand={(command) => queueTerminalCommands([command])}
           onHotzoneChange={(open, rect) => { setAmbientHotzone(open); setAmbientHotzoneRect(rect || null) }}
           onPomoToggle={() => setPomo(POMO_IDLE)}
           onNextTodoSwap={() => { if (ambientStatus.todoId != null) setAmbientTodoExclude(ambientStatus.todoId) }}
           onBarCommand={(cmd, value) => {
-            if (cmd === 'focus25') toggleFocus()
+            if (cmd === 'focus25') {
+              // 菜单在番茄运行时显示「停止番茄钟」：必须真的停番茄，而不是去切换专注模式
+              if (pomo.phase !== 'idle') setPomo(POMO_IDLE)
+              else toggleFocus()
+            }
             else if (cmd === 'stow30') setAmbientStowUntil(Date.now() + 30 * 60 * 1000)
             else if (cmd === 'settings') { setTab('settings'); setRevealed(true) }
             else if (cmd === 'appearance' && value) setBarCfg((c) => ({ ...c, appearance: value as BarConfig['appearance'] }))
@@ -4074,6 +4100,7 @@ export function App(): React.JSX.Element {
                 onOpenTerminal={(text) => { void island.clipWriteText(text); goTab('term') }}
                 cfg={{ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }}
                 llmReady={llmReady}
+                loadError={promptLoadError}
                 focusPromptId={focusPromptId}
                 onFocusPromptDone={() => setFocusPromptId(null)}
               />
@@ -4117,7 +4144,11 @@ export function App(): React.JSX.Element {
                 autoRunId={shortcutRunId}
                 onAutoRunDone={() => setShortcutRunId(null)}
                 automations={automations} onSetAutomations={setAutomations}
-                onRunInTerminal={(commands) => { if (!commands.length) return; enqueueTerminalCommands(commands); shortcutJumpRef.current = 'term' }}
+                onRunInTerminal={(commands) => {
+                  if (!commands.length) return
+                  if (enqueueTerminalCommands(commands) < 0) { showToast('终端当前会话已挂起，命令未投递；请先在终端按回车重连'); return }
+                  shortcutJumpRef.current = 'term'
+                }}
                 onRunDone={() => {
                   const jump = shortcutJumpRef.current
                   shortcutJumpRef.current = null

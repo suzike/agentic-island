@@ -48,8 +48,8 @@ const dir = mkdtempSync(join(tmpdir(), 'island-prompts-'))
 const file = join(dir, 'prompts.json')
 const store = createPromptLibraryStore({ filePath: () => file })
 {
-  const lib = store.load()
-  ok(lib.version === 1 && lib.prompts.length === 0, '无文件 → 空库')
+  const lib0 = store.load() as { version: number; prompts: unknown[] }
+  ok(lib0.version === 1 && lib0.prompts.length === 0, '无文件 → 空库')
   store.save({
     version: 1, updatedAt: Date.now(),
     groups: [{ id: 'g1', name: '研发', parentId: null, order: 0 }],
@@ -64,16 +64,16 @@ const store = createPromptLibraryStore({ filePath: () => file })
   ok(lib2.prompts[0].versions!.length === 1, '版本往返一致')
 }
 
-// ---- 坏文件恢复：坏 JSON → .bad.json 备份 + 空库 ----
+// ---- 坏文件恢复：坏 JSON → .bad.json 备份 + 明确 loadFailed（绝不自动播种） ----
 {
   writeFileSync(file, '{broken json!!')
-  const lib = store.load()
-  ok(lib.prompts.length === 0, '坏 JSON → 空库不抛错')
+  const lib = store.load() as { loadFailed?: boolean }
+  ok(lib.loadFailed === true, '坏 JSON → 返回 loadFailed 而不是伪装空库')
   ok(existsSync(file.replace(/\.json$/, '.bad.json')), '坏文件备份 .bad.json 留证')
 }
 // ---- 回收站 30 天惰性清理 ----
 {
-  const lib = store.load()
+  const lib = { version: 1 as const, groups: [], prompts: [], updatedAt: Date.now() }
   store.save({ ...lib, prompts: [
     { id: 'live', title: '活条目', body: 'L', versions: [{ id: 'v0', body: '初版', at: 0 }] },
     { id: 'fresh', title: '新删', body: 'B', trashed: true, trashedAt: Date.now() - 5 * 86400000 },

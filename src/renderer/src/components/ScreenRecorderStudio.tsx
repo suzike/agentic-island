@@ -409,6 +409,9 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
   const lastAutoMarkerAtRef = useRef(0)
   const stopReasonRef = useRef('')
   const countdownTokenRef = useRef(0)
+  // 组件卸载后仍可能处在 getUserMedia/play/recorder.start 的 await 中：必须用 alive 标记
+  // 阻止“无界面隐藏录制”，否则用户关闭工坊后屏幕仍在被采集。
+  const aliveRef = useRef(true)
   const focusRef = useRef({ x: 0.5, y: 0.5, zoom: 1, cursorX: 0.5, cursorY: 0.5, speed: 0, pollAt: 0, lastX: 0.5, lastY: 0.5 })
   const cursorTrailRef = useRef<Array<{ x: number; y: number }>>([])
   // 拍摄与后期分离：录制期只观测光标（不动画面），轨迹落进工程供剪辑/导出重建运镜
@@ -801,6 +804,8 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
       setCameraDevices(devices.filter((device) => device.kind === 'videoinput'))
     }).catch(() => {})
     return () => {
+      aliveRef.current = false
+      countdownTokenRef.current++
       sourcePreviewRequestRef.current++
       drawGenerationRef.current++
       recorderRef.current?.state !== 'inactive' && recorderRef.current?.stop()
@@ -1339,7 +1344,7 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
       projectIdRef.current = ''; setProjectId(''); setProjectSaveState('idle')
       for (let value = countdownSeconds; value > 0; value--) {
         setCountdown(value); await sleep(1000)
-        if (countdownToken !== countdownTokenRef.current) return
+        if (!aliveRef.current || countdownToken !== countdownTokenRef.current) return
       }
       setCountdown(0)
       updateStatus('starting'); setStartupMessage('正在连接屏幕画面…')
@@ -1360,6 +1365,11 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
         flash('系统声音不可用，已继续录制画面')
       }
       sourceStreamRef.current = desktopStream
+      if (!aliveRef.current || countdownToken !== countdownTokenRef.current) {
+        desktopStream.getTracks().forEach((track) => track.stop())
+        sourceStreamRef.current = null
+        return
+      }
       desktopStream.getVideoTracks()[0]?.addEventListener('ended', () => {
         const recorder = recorderRef.current
         if (!recorder || recorder.state === 'inactive') return
@@ -1484,6 +1494,8 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
         destination.stream.getAudioTracks().forEach((track) => output.addTrack(track))
       }
 
+      // 最后一次取消检查：此前任何 await 期间关闭工坊，都不能再创建编码器/落盘会话
+      if (!aliveRef.current || countdownToken !== countdownTokenRef.current) { cleanupMedia(); return }
       setStartupMessage('正在启动高清编码器…')
       const mimeType = selectRecorderMime((mime) => MediaRecorder.isTypeSupported(mime), output.getAudioTracks().length > 0)
       setRecordingHasAudio(output.getAudioTracks().length > 0)
@@ -1594,6 +1606,13 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
         setClickTrack([...clickSamplesRef.current])
         setKeyTrack([...keySamplesRef.current])
         if (stopReason) flash(stopReason)
+      }
+      if (!aliveRef.current || countdownToken !== countdownTokenRef.current) {
+        const sessionId = recordingSessionIdRef.current
+        recordingSessionIdRef.current = ''
+        if (sessionId) void island.discardRecordingSession(sessionId).catch(() => {})
+        cleanupMedia()
+        return
       }
       startAtRef.current = performance.now(); pausedAtRef.current = 0; pausedTotalRef.current = 0; elapsedRef.current = 0; frameCaptureAtRef.current = 0; lastAutoMarkerAtRef.current = 0; stopReasonRef.current = ''
       // 运镜关 = 画面稳定 → 这段素材的运镜可以在导出期按轨迹重建（改了参数不用重录）

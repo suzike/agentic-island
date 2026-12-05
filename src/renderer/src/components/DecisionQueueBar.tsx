@@ -33,7 +33,7 @@ export function DecisionQueueBar({ items, hint, onOpen, onDecide }: DecisionQueu
   const [expanded, setExpanded] = useState(false)
   if (!items.length) return null // 队列空 = 岛安静
   const shown = expanded ? items : items.slice(0, CAP)
-  const danger = items.some((i) => i.kind === 'danger')
+  const danger = items.some((i) => i.kind === 'danger' && i.danger !== false)
   return (
     <div
       data-solid
