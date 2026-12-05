@@ -19,6 +19,10 @@ import { tidyPromptText, parsePromptPack, parsePromptsCsv, buildPromptsCsv, plan
 import { ANALYSIS_METHOD_GROUPS, type AnalysisMethodGroup } from '../logic/methodologies'
 import { PROMPT_TIDY_SYSTEM, parseAiTidy, PROMPT_POLISH_SYSTEM, polishInstruction, parseAiPolish, POLISH_PRESETS, PROMPT_AUDIT_SYSTEM, PROMPT_DRAFT_SYSTEM, parseAiDraft, PROMPT_SEARCH_SYSTEM, searchIndexLines, parseAiSearch, PROMPT_META_SYSTEM, parseAiMeta, parseAiAudit, type AiAuditIssue, type AiTidyResult, type AiPolishResult, type AiDraftResult } from '../logic/promptAi'
 
+// 列表分页：默认只露前 3 条（提示词一多整列会很长），按批展开、可随时收起
+const PAGE_INITIAL = 3
+const PAGE_STEP = 12
+
 // 编辑草稿跨分区切换保留（组件卸载/重挂不丢未保存内容）；模块级而非 useRef
 const promptDraftStash = new Map<string, Prompt>()
 import { Markdown } from './Markdown'
@@ -569,8 +573,19 @@ ${index}`)
     if (groupId) pool = pool.filter((x) => x.groupId === groupId)
     return sortPromptsDefault(pool)
   }, [prompts, query, groupId, showTrash, aiSearchHits])
-  const [page, setPage] = useState(8)
-  useEffect(() => { setPage(8) }, [query, groupId, showTrash])
+  // 列表默认只露前 3 条：提示词一多，整列会很长；需要时再逐批展开（也可随时收起）
+  const [page, setPage] = useState(PAGE_INITIAL)
+  // 从别处（AI 搜索/收录/问答方法选择器）选中一条时，如果它排在收起区，自动展开到能看见它。
+  // 只在“选中项变化”时展开一次——否则用户点「收起」会被立刻重新展开。
+  const revealedSelRef = useRef<string | null>(null)
+  useEffect(() => { setPage(PAGE_INITIAL); revealedSelRef.current = null }, [query, groupId, showTrash])
+  useEffect(() => {
+    if (!selId) { revealedSelRef.current = null; return }
+    if (revealedSelRef.current === selId) return
+    revealedSelRef.current = selId
+    const idx = listPrompts.findIndex((x) => x.id === selId)
+    if (idx >= page) setPage(idx + 1)
+  }, [selId, listPrompts, page])
   // 用户改了搜索词/分组/回收站视图就退出 AI 语义结果，否则筛选永远被这组 id 接管
   useEffect(() => { aiSearchSeq.current++; setAiSearchHits(null) }, [query, groupId, showTrash])
   // 切分组/搜索/回收站过滤后，选中项不在当前列表 → 清除选中（右侧不再挂过滤掉的旧提示词；编辑中的草稿不受影响）
@@ -739,8 +754,15 @@ ${index}`)
           ) : undefined}
         />
       )}
-      {listPrompts.length > page && (
-        <Button variant="ghost" sm onClick={() => setPage((v) => v + 12)}>展开更多（{listPrompts.length - page}）</Button>
+      {listPrompts.length > PAGE_INITIAL && (
+        <div style={{ display: 'flex', gap: 6, justifyContent: 'center', alignItems: 'center', flex: 'none' }}>
+          {listPrompts.length > page && (
+            <Button variant="ghost" sm onClick={() => setPage((v) => v + PAGE_STEP)}>展开更多（{listPrompts.length - page}）</Button>
+          )}
+          {page > PAGE_INITIAL && (
+            <Button variant="ghost" sm onClick={() => setPage(PAGE_INITIAL)}>收起</Button>
+          )}
+        </div>
       )}
     </div>
   )
