@@ -33,6 +33,7 @@ import { fetchCaldav } from './calendar-caldav'
 import { getMediaInfo, mediaKey } from './media'
 import { fetchRss, fetchRssFull } from './rss'
 import { extractArticle } from './article-extract'
+import { articleToMarkdown, type FxArticle } from './x-article'
 import { netFetch, readBodyText } from './http-client'
 import { setPtySink, setPtyLostSink, setPtySpawnFailHook, ptyEnsure, ptyInput, ptyResize, ptyKill, ptyKillAll, ptySuspend, ptyAliveCount, ptyAliveIds, createPtyDataCoalescer, detectTerminalShells } from './term-pty'
 import { createTerminalWorkspaceStore, normalizeTerminalWorkspace, terminalWorkspaceExportState } from './terminal-workspace-store'
@@ -1834,22 +1835,52 @@ const stripFrontmatter = (s: string): string => s.replace(/^---\r?\n[\s\S]*?\r?\
 // X/Twitter 单条长文：页面本身需登录且是 JS 渲染，直接抓 HTML 只能拿到壳。
 // 走 FxTwitter 的公开状态 API 拿全文与图片（第三方只读镜像，不读取用户登录态）。
 async function fetchXPostMarkdown(url: string): Promise<{ ok: boolean; text?: string; title?: string; markdown?: string; error?: string } | null> {
-  const m = url.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/i)
-  if (!m) return null
+  const status = url.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/i)
+  // X Article 的独立链接（/i/article/<id>）不是 status id；公开镜像没有对应接口。
+  // 仍先按 status 试一次：部分文章链接里的 id 同时是可解析的推文 id。
+  const article = url.match(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/i\/article\/(\d+)/i)
+  const id = status?.[1] || article?.[1]
+  if (!id) return null
   try {
-    const res = await netFetch(`https://api.fxtwitter.com/status/${m[1]}`, { timeoutMs: 15_000, headers: { accept: 'application/json', 'user-agent': 'agentic-island' } })
-    if (!res.ok) return null // 交给通用 HTML 抓取兜底（通常也失败，但错误更明确）
-    const data = (await res.json()) as { tweet?: { text?: string; url?: string; created_at?: string; author?: { name?: string; screen_name?: string }; media?: { photos?: { url?: string; altText?: string }[]; videos?: unknown[] } } }
+    const res = await netFetch(`https://api.fxtwitter.com/status/${id}`, { timeoutMs: 15_000, headers: { accept: 'application/json', 'user-agent': 'agentic-island' } })
+    if (!res.ok) {
+      if (article) {
+        return {
+          ok: false,
+          error: '这篇 X 文章需要登录 X 才能读取正文，公开镜像（FxTwitter）不提供该文章 ID 的全文。已取消剪藏，避免只保存一段短摘要；请在浏览器打开后全选复制正文再新建便签。'
+        }
+      }
+      return null // 普通推文交给通用 HTML 抓取兜底（通常也失败，但错误更明确）
+    }
+    const data = (await res.json()) as {
+      tweet?: {
+        text?: string
+        url?: string
+        created_at?: string
+        author?: { name?: string; screen_name?: string }
+        media?: { photos?: { url?: string; altText?: string }[]; videos?: unknown[] }
+        article?: FxArticle
+      }
+    }
     const t = data.tweet
-    if (!t?.text) return null
+    if (!t) return null
     const author = t.author?.name || t.author?.screen_name || 'X'
+    const articleMd = t.article ? articleToMarkdown(t.article) : ''
+    const cover = t.article?.cover_image?.original_img_url
+    const body = articleMd || stripFrontmatter(String(t.text || ''))
+    if (!body) {
+      if (article) return { ok: false, error: '这篇 X 文章没有可公开读取的正文（可能需要登录或已删除）。' }
+      return null
+    }
     const photos = (t.media?.photos || []).map((photo) => photo.url).filter((u): u is string => !!u)
-    const md = [stripFrontmatter(t.text), ...photos.map((src, i) => `![图片 ${i + 1}](${src})`)].join('\n\n')
+    const coverMd = cover && /^https?:\/\//i.test(cover) && !body.includes(cover) ? `![封面](${cover})` : ''
+    const md = [coverMd, body, ...(articleMd ? [] : photos.map((src, i) => `![图片 ${i + 1}](${src})`))].filter(Boolean).join('\n\n')
+    const articleTitle = String(t.article?.title || '').trim()
     return {
       ok: true,
       text: md,
       markdown: md,
-      title: `${t.text.split('\n')[0].slice(0, 80) || `${author} 的 X 长文`} · ${author}`
+      title: `${articleTitle || String(t.text || '').split('\n')[0].slice(0, 80) || `${author} 的 X 长文`} · ${author}`
     }
   } catch { return null }
 }

@@ -45,7 +45,9 @@ const notes = [
   mkNote(0, { title: '长文测试', md: longMd, tags: ['长文'] }),
   ...Array.from({ length: 124 }, (_, i) => mkNote(i + 1, i === 1 ? { md: '第一行  \n\n\n\n第二行  ' } : {})),
   // 缺字段的旧数据：hydrate 必须补齐，不能让便签页崩溃/白屏（createdAt 置旧，避免抢到列表首位）
-  { id: 99999, title: '脏数据便签', createdAt: 1, updatedAt: 1 }
+  { id: 99999, title: '脏数据便签', createdAt: 1, updatedAt: 1 },
+  // 带图片的便签：点击后不能触发整列表闪烁/重排循环
+  mkNote(900, { title: '图片便签', md: '图片测试\n\n![图](https://picsum.photos/400/300)' })
 ]
 
 const seed = {
@@ -172,16 +174,26 @@ try {
   assert.ok((await evaluate(`document.querySelector('.notes-shell').innerText`)).includes('脏数据便签'), '缺字段的旧便签应被归一化后正常显示')
   console.log(`首屏 ${initial.count} 张卡，展开后 ${await evaluate(`document.querySelectorAll('.notes-shell .ai-card').length`)} 张；脏数据便签正常渲染`)
 
-  // 2) 操作条默认不占位（display:none），且桌面端可键盘聚焦
+  // 2) 操作条不放在卡片文档流里（悬停展开会撑高卡片、触发瀑布流重排），改由「更多」按钮开浮层
   const acts = await evaluate(`(() => {
     const card = document.querySelector('.notes-shell .ai-card')
-    const acts = card.querySelector('.row-acts')
-    return { display: acts ? getComputedStyle(acts).display : null, height: acts?.getBoundingClientRect().height ?? -1, buttons: acts ? acts.querySelectorAll('button').length : 0, cardHeight: card.getBoundingClientRect().height }
+    const more = card.querySelector('[aria-label="更多操作"]')
+    return { hasInlineActs: !!card.querySelector('.row-acts'), hasMore: !!more, cardHeight: card.getBoundingClientRect().height }
   })()`)
-  assert.equal(acts.display, 'none', '卡片操作条默认应 display:none，不预留空白行')
-  assert.equal(acts.height, 0, '隐藏的操作条不应占据高度')
-  assert.ok(acts.buttons >= 10, '操作条应使用可聚焦的 button 元素')
-  console.log(`操作条默认隐藏（高度 ${acts.height}），卡片高 ${Math.round(acts.cardHeight)}px，含 ${acts.buttons} 个按钮`)
+  assert.equal(acts.hasInlineActs, false, '卡片内不应再有会撑高布局的行内操作条')
+  assert.equal(acts.hasMore, true, '卡片应提供「更多操作」入口')
+  await evaluate(`(() => { const c = document.querySelector('.notes-shell .ai-card'); c.querySelector('[aria-label="更多操作"]').click(); return true })()`)
+  await until(`!!document.querySelector('[data-note-acts]')`, '更多操作浮层未打开')
+  const sheet = await evaluate(`(() => {
+    const panel = document.querySelector('[data-note-acts]')
+    const card = document.querySelector('.notes-shell .ai-card')
+    return { buttons: panel.querySelectorAll('button').length, cardHeight: card.getBoundingClientRect().height }
+  })()`)
+  assert.ok(sheet.buttons >= 10, `浮层操作项应使用可聚焦按钮，实际 ${sheet.buttons} 个`)
+  assert.equal(Math.round(sheet.cardHeight), Math.round(acts.cardHeight), '打开操作浮层不应改变卡片高度')
+  await closeOverlay()
+  await until(`!document.querySelector('[data-note-acts]')`, '操作浮层未关闭')
+  console.log(`操作浮层含 ${sheet.buttons} 个按钮；卡片高 ${Math.round(acts.cardHeight)}px 保持不变`)
 
   // 3) 阅读浮层：portal 到 body、居中、头部完整可见
   await evaluate(`(() => { const c = [...document.querySelectorAll('.notes-shell .ai-card')].find((x) => x.innerText.includes('长文测试')); c.click(); return true })()`)
@@ -197,6 +209,20 @@ try {
   })()`)
   assert.ok(read && read.centered && read.top > 0 && read.w <= 680, `阅读浮层应居中且不超过 680px：${JSON.stringify(read)}`)
   assert.equal(read.headVisible, true, '阅读浮层头部不得被裁切')
+  await closeOverlay()
+
+  // 3b) 图片便签：点击阅读不能触发整列表高频重排/闪烁
+  await evaluate(`(() => { const c = [...document.querySelectorAll('.notes-shell .ai-card')].find((x) => x.innerText.includes('图片便签')); c.click(); return true })()`)
+  await until(`[...document.body.children].some((el) => el.hasAttribute('data-solid'))`, '图片便签阅读浮层未打开')
+  const flicker = await evaluate(`new Promise((resolve) => {
+    let mutations = 0
+    const grid = document.querySelector('.notes-grid')
+    const obs = new MutationObserver((list) => { mutations += list.length })
+    if (grid) obs.observe(grid, { subtree: true, childList: true, attributes: true })
+    setTimeout(() => { obs.disconnect(); resolve(mutations) }, 900)
+  })`)
+  assert.ok(flicker < 5000, `点击图片便签后整列表变更次数过高（${flicker}），疑似重排/重挂循环`)
+  console.log(`图片便签阅读：900ms 内列表 DOM 变更 ${flicker} 次`)
   await closeOverlay()
 
   // 4) 闪卡：长文翻面后从顶部开始、可滚动

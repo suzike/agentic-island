@@ -29,11 +29,11 @@ const tagText = (block: string, tag: string): string => {
   return m ? m[1].trim() : ''
 }
 
-export function parseRss(xml: string, descLimit = 300): RssItem[] {
+export function parseRss(xml: string, descLimit = 300, maxItems = 30): RssItem[] {
   const out: RssItem[] = []
   // RSS 2.0 <item> 或 Atom <entry>
   const blocks = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || []
-  for (const b of blocks.slice(0, 30)) {
+  for (const b of blocks.slice(0, Math.max(0, Math.floor(maxItems)))) {
     const title = stripTags(tagText(b, 'title'))
     // 链接：RSS <link>text</link>；Atom <link href="..."/>（优先 rel=alternate）
     let link = decode(tagText(b, 'link'))
@@ -62,7 +62,8 @@ export async function fetchRssFull(url: string): Promise<RssItem[]> {
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const xml = await readBodyText(res, 16 * 1024 * 1024)
-    const items = parseRss(xml, 20_000)
+    // 全文模式给 X 长文等多条目源更大窗口：只取前 30 条会让账号更早的长文永远进不了评分队列
+    const items = parseRss(xml, 20_000, 100)
     if (!items.length && !/<(rss|feed|rdf)[\s>]/i.test(xml)) throw new Error('返回内容不是 RSS/Atom 订阅源')
     return items
   } finally {

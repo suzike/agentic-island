@@ -34,6 +34,7 @@ ok(r2[1].link === 'https://b.test/2' && r2[1].desc === '', 'Atom：无摘要时�
 
 const many = Array.from({ length: 40 }, (_, i) => `<item><title>t${i}</title><link>https://c.test/${i}</link></item>`).join('')
 ok(parseRss(`<rss><channel>${many}</channel></rss>`).length === 30, '单源上限 30 条')
+ok(parseRss(`<rss><channel>${many}</channel></rss>`, 300, 100).length === 40, '全文模式可放宽到 100 条')
 
 ok(parseRss('not xml at all').length === 0, '坏输入返回空数组')
 ok(parseRss('<item><title>裸条目</title><link>https://d.test/1</link></item>').length === 1, '裸 item 也能解析')
@@ -42,5 +43,9 @@ ok(parseRss('<item><title>裸条目</title><link>https://d.test/1</link></item>'
 ok(parseProcess('{"score":"","tag":"其它","brief":"b"}') === null, '空字符串分数视为无效')
 ok(parseProcess('{"score":"   ","tag":"其它","brief":"b"}') === null, '纯空白分数视为无效')
 ok(parseProcess('{"score":"82","tag":"AI","brief":"b","summary":"s"}')?.score === 82, '数字字符串分数正常解析')
+ok(parseProcess('{"score":"82/100","tag":"其它","brief":"b"}')?.score === 82, '兼容 82/100 分数写法')
+ok(parseProcess('{"score":"85 分","tag":"其它","brief":"b"}')?.score === 85, '兼容 85 分写法')
+ok(parseProcess('{"grade":"A","brief":"b"}')?.score === 70, '缺 score 时按 A 级回退')
+ok(parseProcess('{"grade":"S","summary":"s"}')?.score === 85, '缺 score 时按 S 级回退')
 
 console.log(`rss tests passed: ${passed}`)

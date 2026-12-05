@@ -78,13 +78,28 @@ export function parseProcess(raw?: string): { score: number; tag: string; brief:
   if (s === -1 || e === -1) return null
   try {
     const o = JSON.parse(t.slice(s, e + 1)) as Record<string, unknown>
-    // 分数缺失/非数字不能当 0 分：那会把文章直接清出并永久拉黑
-    if (typeof o.score !== 'number' && typeof o.score !== 'string') return null
-    const rawScore = typeof o.score === 'string' ? o.score.trim() : o.score
+    // 分数缺失/非数字不能当 0 分：那会把文章直接清出并永久拉黑。
+    // 兼容模型常见的几种写法：85 / "85" / "85/100" / "85 分"；
+    // X 长文评审只给 grade 没给 score 时，按 S/A/B/C 回退到对应区间下限。
+    const gradeScore = (raw: unknown): number | null => {
+      const grade = String(raw || '').trim().toUpperCase()
+      return grade === 'S' ? 85 : grade === 'A' ? 70 : grade === 'B' ? 55 : grade === 'C' ? 40 : null
+    }
+    const rawScore = typeof o.score === 'number' ? o.score : String(o.score ?? '').trim()
     // 空字符串 Number('') === 0：必须视为无效，否则会被当成 0 分清出并拉黑
-    if (rawScore === '') return null
-    const score = Number(rawScore)
-    if (!Number.isFinite(score)) return null
+    if (rawScore === '') {
+      const fallback = gradeScore(o.grade)
+      if (fallback === null) return null
+      return {
+        score: fallback,
+        tag: FEED_TAGS.includes(String(o.tag)) ? String(o.tag) : '其它',
+        brief: String(o.brief || '').slice(0, 90),
+        summary: String(o.summary || '').slice(0, 8000)
+      }
+    }
+    const matched = typeof rawScore === 'number' ? rawScore : Number((rawScore.match(/-?\d+(?:\.\d+)?/) || [])[0])
+    if (!Number.isFinite(matched)) return null
+    const score = matched
     return {
       score: Math.max(0, Math.min(100, Math.round(score))),
       tag: FEED_TAGS.includes(String(o.tag)) ? String(o.tag) : '其它',

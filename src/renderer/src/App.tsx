@@ -321,6 +321,8 @@ export function App(): React.JSX.Element {
   // 逐条流水线状态（当前处理条目/进度）+ 按天的 AI 日报缓存
   const [feedProc, setFeedProc] = useState<{ active: boolean; current: string; done: number; total: number }>({ active: false, current: '', done: 0, total: 0 })
   const [xLongBusy, setXLongBusy] = useState(false)
+  // 上一次 X 长文评分结果（常驻在分区里，避免失败被一条转瞬即逝的 toast 吞掉）
+  const [xLongNote, setXLongNote] = useState('')
   const [feedDailies, setFeedDailies] = useState<Record<string, string>>({})
   const [newsWatches, setNewsWatches] = useState<NewsWatch[]>([])
   const feedSourcesRef = useRef(feedSources); feedSourcesRef.current = feedSources
@@ -3084,45 +3086,93 @@ export function App(): React.JSX.Element {
     if (!src || xLongBusyRef.current || !feedAiRef.current || !llmUsable(L, L.provider)) return
     xLongBusyRef.current = true
     setXLongBusy(true)
+    setXLongNote('')
     try {
       const res = await island.rssFetchFull(src.url.trim())
       if (!res.ok) {
-        setFeedSourceErrors((e) => ({ ...e, 'x-long': String(res.error || 'X 长文源抓取失败').slice(0, 200) }))
-        showToast(`X 长文源抓取失败：${String(res.error || '未知错误').slice(0, 80)}`)
+        const why = String(res.error || 'X 长文源抓取失败').slice(0, 200)
+        setFeedSourceErrors((e) => ({ ...e, 'x-long': why }))
+        setXLongNote(`抓取失败：${why}`)
+        showToast(`X 长文源抓取失败：${why.slice(0, 80)}`)
         return
       }
       const known = new Set(feedItemsRef.current.map((i) => i.id))
       const hidden = new Set(feedHiddenRef.current)
-      // 只要长文：短推/转推/回复没有评分价值；每次最多评 8 条控费
-      const candidates = (res.items || [])
-        .filter((it) => it.desc.length >= 600 && !known.has(linkId(it.link)) && !hidden.has(linkId(it.link)))
-        .slice(0, 8)
-      if (!candidates.length) { showToast('X 长文：没有新的长文可评分'); return }
+      const unseen = (res.items || []).filter((it) => !known.has(linkId(it.link)) && !hidden.has(linkId(it.link)))
+      if (!unseen.length) {
+        const note = '已是最新：源里没有未评过的条目（换源或稍后等新推文）'
+        setXLongNote(note)
+        showToast(`X 长文：${note}`)
+        return
+      }
+      // 不同 RSS 桥给的 description 长度差别很大：FxTwitter 多数带全文，xgo/RSSHub 常常只有摘要。
+      // 先按预览筛一遍，短预览再逐条抓全文，最后只把 ≥600 字的真正长文送进模型。
+      const longOnes: { title: string; link: string; pubDate: number; text: string }[] = []
+      let inspected = 0
+      for (const it of unseen.slice(0, 30)) {
+        inspected += 1
+        let text = String(it.desc || '').trim()
+        if (text.length < 600) {
+          try {
+            const full = await island.fetchUrlText(it.link)
+            if (full.ok && full.text && full.text.length > text.length) text = full.text
+          } catch { /* 抓不到全文就按短内容跳过，不影响其它条目 */ }
+        }
+        if (text.length >= 600) longOnes.push({ title: it.title, link: it.link, pubDate: it.pubDate, text })
+        if (longOnes.length >= 8) break
+      }
+      if (!longOnes.length) {
+        const note = `检查了 ${inspected} 条新内容，没有达到 600 字门槛的长文`
+        setXLongNote(note)
+        showToast(`X 长文：${note}`)
+        return
+      }
       let added = 0
       let rejected = 0
-      for (const it of candidates) {
-        const r = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt({ title: it.title, sourceName: 'X' }, it.desc, feedInterestsRef.current), true)
-        const parsed = r.ok ? parseProcess(r.text) : null
+      let failed = 0
+      let lastError = ''
+      const grades = { S: 0, A: 0, B: 0, C: 0 }
+      for (const it of longOnes) {
+        if (!feedAiRef.current || !llmUsable(llmRef.current, llmRef.current.provider)) break
+        let r = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt({ title: it.title, sourceName: 'X' }, it.text, feedInterestsRef.current), true)
+        let parsed = r.ok ? parseProcess(r.text) : null
+        // 结构化评审最怕“思考把输出预算吃满/JSON 被截断”：失败时用非思考模式+更短正文重试一次，
+        // 比直接把这篇当低分丢掉更可靠。两次都失败才计入失败并保留下轮重试机会。
+        if (!parsed) {
+          r = await island.llmComplete({ baseUrl: L.baseUrl, apiKey: L.apiKey, model: L.model }, X_LONG_REVIEW_SYSTEM, xLongReviewPrompt({ title: it.title, sourceName: 'X' }, it.text.slice(0, 12000), feedInterestsRef.current), false)
+          parsed = r.ok ? parseProcess(r.text) : null
+        }
+        if (!parsed) {
+          failed += 1
+          lastError = r.ok ? '模型返回格式无法解析' : (r.error || 'AI 请求失败')
+          continue // 失败不拉黑，下次可重试
+        }
+        const grade = parsed.score >= 85 ? 'S' : parsed.score >= 70 ? 'A' : parsed.score >= 50 ? 'B' : 'C'
+        grades[grade] += 1
         const id = linkId(it.link)
-        if (!parsed) continue // 失败不拉黑，下次可重试
         if (parsed.score < 70) {
           rejected += 1
           setFeedHidden((h) => [id, ...h].slice(0, 500))
           continue
         }
-        const grade = parsed.score >= 85 ? 'S' : 'A'
         const item: FeedItem = {
           id, sourceId: 'x-long', sourceName: 'X 长文', title: it.title.slice(0, 120), link: it.link,
-          pubDate: it.pubDate, desc: it.desc.slice(0, 2000), processed: true,
+          pubDate: it.pubDate, desc: it.text.slice(0, 2000), processed: true,
           score: parsed.score, tag: 'X 长文', brief: `${grade} 级 · ${parsed.brief}`.slice(0, 100), summary: parsed.summary || undefined
         }
         setFeedItems((list) => [item, ...list])
         added += 1
         await new Promise((resolve) => setTimeout(resolve, 200))
       }
-      showToast(added ? `X 长文：新增 ${added} 篇 S/A${rejected ? `，过滤 ${rejected} 篇低分` : ''}` : `X 长文：本轮没有达到 A 级的内容${rejected ? `（过滤 ${rejected} 篇）` : ''}`)
+      const counted = `S ${grades.S} / A ${grades.A} / B ${grades.B} / C ${grades.C}`
+      const scored = grades.S + grades.A + grades.B + grades.C
+      const note = `检查 ${inspected} 条新内容，评分 ${scored} 篇：${counted}${failed ? `；${failed} 篇评分失败（${lastError}）` : ''}`
+      setXLongNote(note)
+      showToast(added ? `X 长文：新增 ${added} 篇 S/A（${counted}）${failed ? `，${failed} 篇失败` : ''}` : `X 长文：本轮 0 篇 S/A（${counted}）${failed ? `，${failed} 篇失败` : ''}`)
     } catch (e) {
-      setFeedSourceErrors((errs) => ({ ...errs, 'x-long': String(e instanceof Error ? e.message : e).slice(0, 200) }))
+      const why = String(e instanceof Error ? e.message : e).slice(0, 200)
+      setFeedSourceErrors((errs) => ({ ...errs, 'x-long': why }))
+      setXLongNote(`评分中断：${why}`)
     } finally {
       xLongBusyRef.current = false
       setXLongBusy(false)
@@ -3137,6 +3187,7 @@ export function App(): React.JSX.Element {
       return [{ id: 'x-long', name: 'X 长文', url: clean, enabled: !!clean }, ...rest]
     })
     setFeedSourceErrors((errs) => { const next = { ...errs }; delete next['x-long']; return next })
+    setXLongNote('')
   }, [])
 
   const refreshFeeds = useCallback(async (manual = false): Promise<void> => {
@@ -4117,6 +4168,7 @@ export function App(): React.JSX.Element {
                 onSetXSource={setXLongSource}
                 onRefreshX={() => void processXLong()}
                 xBusy={xLongBusy}
+                xNote={xLongNote}
                 llmReady={llmReady}
                 onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
                 dailies={feedDailies}

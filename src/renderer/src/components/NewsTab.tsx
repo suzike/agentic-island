@@ -44,6 +44,8 @@ interface NewsTabProps {
   onSetXSource: (url: string) => void
   onRefreshX: () => void
   xBusy?: boolean
+  /** 上一次 X 长文评分的持久结果（失败原因不能只靠 toast） */
+  xNote?: string
   /** 问答模型是否可用：不可用时队列条必须说明原因，不能点「继续处理」空转 */
   llmReady: boolean
   onOpenLlmSettings: () => void
@@ -703,6 +705,11 @@ export function NewsTab(p: NewsTabProps): React.JSX.Element {
             抓取后按你的规则逐篇评分：85+ 为 S、70-84 为 A，低于 70 直接丢弃；长文门槛 600 字。
             {p.xSourceUrl ? ' 已配置，可点「刷新并评分」。' : ' 保存源后才会抓取；不会读取你的 X 登录态。'}
           </div>
+          {p.xNote && (
+            <div style={{ fontSize: 10, lineHeight: 1.5, color: /失败|中断|抓取失败/.test(p.xNote) ? sem.warn : ink(3) }}>
+              上次评分：{p.xNote}
+            </div>
+          )}
         </div>
       )}
 
