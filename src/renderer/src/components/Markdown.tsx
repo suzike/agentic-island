@@ -21,6 +21,7 @@ import cpp from 'highlight.js/lib/languages/cpp'
 import matlab from 'highlight.js/lib/languages/matlab'
 import powershell from 'highlight.js/lib/languages/powershell'
 import { island } from '../bridge'
+import { ANNO_KIND_LABEL, isAnnoFence, parseAnno } from '../logic/docModel'
 import { safeUrl } from '../logic/mdHtml'
 import { blockToText, isRichBlock, parseBlocks } from '../logic/chat'
 import type { Block } from '../types'
@@ -167,8 +168,64 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
 const splitRow = (line: string): string[] =>
   line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim())
 
+/** 批注围栏的只读渲染：便签阅读、资讯、复盘等没有工作台注入器的场景，
+ *  把 ```island:anno 的 JSON 画成批注卡——此前这些场景直接显示整块 JSON 代码。
+ *  JSON 坏了返回 null，仍按代码块显示（用户能看到并修好，绝不静默丢失）。 */
+export function AnnoReadOnly({ raw, reader, light, noRemoteImages }: {
+  raw: string
+  reader?: boolean
+  light?: boolean
+  noRemoteImages?: boolean
+}): React.JSX.Element | null {
+  const anno = parseAnno(raw)
+  if (!anno) return null
+  const ai = anno.by === 'ai'
+  const line = light ? 'rgba(0,0,0,.09)' : hairline(.12)
+  const bg = light ? 'rgba(0,0,0,.026)' : fill(1)
+  const accentInk = accentText(.82)
+  const body = reader ? 13 : 12.5
+  return (
+    <div style={{ margin: reader ? '14px 0' : '7px 0', padding: reader ? '12px 14px 12px 12px' : '9px 11px 9px 9px', border: `1px solid ${line}`, borderLeft: `3px solid ${accentInk}`, borderRadius: R.sm, background: bg }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 7 }}>
+        <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 0.4, color: accentInk, background: semBg(accent(), 0.12), padding: '1px 6px', borderRadius: 4 }}>{ANNO_KIND_LABEL[anno.k]}</span>
+        <span style={{ fontSize: 10, color: ink(3) }}>{ai ? 'AI 生成' : '我的批注'}</span>
+      </div>
+      {anno.q ? (
+        <div style={{ borderLeft: `2px solid ${line}`, paddingLeft: 9, margin: '0 0 8px', color: ink(3), fontSize: body, lineHeight: 1.7 }}>「{anno.q}」</div>
+      ) : null}
+      {anno.t ? <MarkdownImpl text={anno.t} reader={reader} light={light} noRemoteImages={noRemoteImages} /> : null}
+      {anno.a ? (
+        <div style={{ marginTop: anno.t ? 8 : 0 }}>
+          <div style={{ fontSize: 10, fontWeight: 700, color: ink(3), marginBottom: 4 }}>AI 回答</div>
+          <MarkdownImpl text={anno.a} reader={reader} light={light} noRemoteImages={noRemoteImages} />
+        </div>
+      ) : null}
+      {anno.items ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          {anno.items.map((it, i) => (
+            <div key={i} style={{ display: 'flex', gap: 7, fontSize: body, lineHeight: 1.7, color: ink(2) }}>
+              <span style={{ color: accentInk, fontWeight: 700, flex: 'none' }}>{String(i + 1).padStart(2, '0')}</span>
+              <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Inline text={it} /></span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {anno.terms ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {anno.terms.map((term, i) => (
+            <div key={i} style={{ display: 'flex', gap: 8, fontSize: body, lineHeight: 1.65, alignItems: 'baseline' }}>
+              <span style={{ flex: 'none', fontWeight: 700, color: light ? '#0f0f14' : ink(1) }}>{term.term}</span>
+              <span style={{ color: ink(3), minWidth: 0, overflowWrap: 'anywhere' }}>{term.def}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /* ---------- 块级解析（支持标题1-6 / 列表·任务清单·缩进 / 表格 / 引用 / 代码 / 分割线 / 图片）---------- */
-function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean; noRemoteImages?: boolean }): React.JSX.Element {
+function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBase }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean; noRemoteImages?: boolean; /** 阅读模式正文字号（阅读纸张滑块用），标题按同比例缩放 */ sizeBase?: number }): React.JSX.Element {
   const answer = useContext(AnswerCtx)
   const renderViz = useContext(VizCtx)
   const renderAnno = useContext(AnnoCtx)
@@ -179,9 +236,11 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { tex
   let hIdx = 0 // 标题序号（供工作台 TOC 定位滚动）
   // 阅读版排版（v1.5.1 用户反馈「问答字体比其它模块大，没有统一」）：正文对齐设计系统 FS.body(13)，
   // 标题层级保留但收敛（H1 26px 与全岛 15.5px 标题体系脱节是「不统一」的主因）；行距 1.8 保留阅读舒适
-  const bodyFz = reader ? 13 : 12.5
+  const base = reader ? (sizeBase && sizeBase > 0 ? sizeBase : 13) : 12.5
+  const bodyFz = base
   const lh = reader ? 1.8 : 1.65
-  const hFz = (lv: number): number => (reader ? [20, 17, 15, 13.5, 12.5, 12][lv - 1] : lv <= 2 ? 14 : 12.5)
+  const hScale = reader ? base / 13 : 1
+  const hFz = (lv: number): number => Math.round((reader ? [20, 17, 15, 13.5, 12.5, 12][lv - 1] : lv <= 2 ? 14 : 12.5) * hScale)
   const hMargin = reader ? '20px 0 9px' : '6px 0 2px'
   // 明暗配色
   const cBody = light ? '#2b2b2b' : ink(1)
@@ -204,10 +263,14 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { tex
       if (i < lines.length) i++
       const lang = fence[2].trim().split(/\s/)[0]
       const code = buf.join('\n')
-      // 工作台预览里的 ```island:anno：围栏内是批注 JSON，交给注入的渲染器画成批注卡；
+      // ```island:anno：围栏内是批注 JSON。工作台预览注入可编辑渲染器；其余场景
+      // （便签阅读 / 资讯 / 复盘）用只读批注卡——此前这里会显示整块 JSON 代码。
       // JSON 坏了仍按代码块显示（用户能看到并修好，绝不静默丢失）
-      if (renderAnno && /^(?:island[:\-])?anno$/i.test(lang)) {
-        const card = renderAnno(code)
+      if (isAnnoFence(lang)) {
+        // 无注入器时只有 JSON 真正解析成功才画只读卡；否则落到 CodeBlock（坏 JSON 绝不静默消失）
+        const card = renderAnno
+          ? renderAnno(code)
+          : (parseAnno(code) ? <AnnoReadOnly raw={code} reader={reader} light={light} noRemoteImages={noRemoteImages} /> : null)
         if (card !== null && card !== undefined) { out.push(<div key={key++}>{card}</div>); continue }
       }
       // 问答气泡里的 ```island:viz：围栏内是富块 JSON，交给注入的渲染器；

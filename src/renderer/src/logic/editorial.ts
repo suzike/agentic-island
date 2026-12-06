@@ -62,9 +62,16 @@ function validViz(raw: unknown): Block[] | null {
 
 /** 模型输出 JSON → LayoutPlan + 拒绝清单。任何偏差都走「丢弃该条 + 记录原因」，不抛错 */
 export function parsePlan(raw: string, blocks: DocBlock[]): PlanResult {
+  // 模型常把 JSON 包在 ```json 里或加一句前言：先剥围栏、再取首尾花括号，不因格式问题整次失败
+  let text2 = raw.trim()
+  const fence2 = text2.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fence2) text2 = fence2[1].trim()
+  const firstBrace = text2.indexOf('{')
+  const lastBrace = text2.lastIndexOf('}')
+  if (firstBrace >= 0 && lastBrace > firstBrace) text2 = text2.slice(firstBrace, lastBrace + 1)
   let obj: Json
   try {
-    obj = JSON.parse(raw) as Json
+    obj = JSON.parse(text2) as Json
   } catch {
     return { plan: {}, rejected: [], error: '模型输出不是合法 JSON（可能被截断），本次精排没有结果' }
   }
@@ -94,7 +101,7 @@ export function parsePlan(raw: string, blocks: DocBlock[]): PlanResult {
     const di = proseToDoc(blocks, pi)
     if (di < 0 || secSeen.has(di)) continue
     secSeen.add(di)
-    sections.push({ blockIndex: di, number: sections.length + 1, title })
+    sections.push({ blockIndex: di, number: sections.length + 1, title, fp: squash(blockText(blocks[di])).slice(0, 40) })
   }
   if (sections.length) plan.sections = sections
 
@@ -145,7 +152,7 @@ export function parsePlan(raw: string, blocks: DocBlock[]): PlanResult {
     if (!(pi >= 0 && pi < prose.length)) { rejected.push('可视化：blockIndex 超范围'); continue }
     const di = proseToDoc(blocks, pi)
     if (di < 0) continue
-    viz.push({ blockIndex: di, blocks: valid })
+    viz.push({ blockIndex: di, blocks: valid, fp: squash(blockText(blocks[di])).slice(0, 40) })
   }
   if (viz.length) plan.viz = viz
 
@@ -222,14 +229,21 @@ const NUM_UNIT = /(-?\d+(?:\.\d+)?)\s*(%|％|倍速|小时|分钟|个月|万人|
 /** 一句话里抽出「数字 + 单位」及其前面的名词短语（最多 8 字），给数据卡当 label */
 function numStats(text: string): Array<{ label: string; value: string; unit: string }> {
   const out: Array<{ label: string; value: string; unit: string }> = []
-  const NL = String.fromCharCode(92) + 'n'
   for (const m of text.matchAll(NUM_UNIT)) {
     const at = m.index ?? 0
-    const raw = m[1]
+    let raw = m[1]
     const unit = m[2] === '％' ? '%' : m[2]
-    // 排除年份（2024 年）与页码（第 3 页）：它们不是「数据」
-    if (unit === '年' && /^(?:19|20)\d{2}$/.test(raw)) continue
+    // 区间连字符不是负号：「20-30 小时」应取 30，不是 -30
+    if (raw.startsWith('-')) {
+      const prev = text[at - 1] || ''
+      if (/[\d.]/.test(prev)) raw = raw.slice(1)
+    }
+    const mag = raw.replace(/^-/, '')
+    // 排除年份/日期/页码/序号：它们不是「数据」
+    if (unit === '年' && /^(?:19|20)\d{2}$/.test(mag)) continue
     if (unit === '页' && /第\s*$/.test(text.slice(Math.max(0, at - 4), at))) continue
+    if (/第\s*$/.test(text.slice(Math.max(0, at - 4), at))) continue
+    if (unit === '月' && /^\s*\d{1,2}\s*[日号]/.test(text.slice(at + m[0].length))) continue
     const before = text.slice(Math.max(0, at - 14), at).trimEnd()
     // label 只取名词性短语：优先「的」后的词，其次「为/达/共/约/是」前的词；取不到就叫「指标」
     // 优先「的X」（名词），其次数字前最后 2 个汉字（切换/浪费/成本 多为 2-4 字）

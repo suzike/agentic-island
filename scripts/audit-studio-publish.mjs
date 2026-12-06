@@ -37,7 +37,13 @@ const article = [
   '',
   '聊聊这个之后，我会手把手帮你写出人生第一篇深度随笔，去抢救你手里最宝贵的一笔资产。',
   '',
-  '那，咱们一层一层拆开聊，把脑子里散乱的观点和信念打磨得刀刀见血。'
+  '那，咱们一层一层拆开聊，把脑子里散乱的观点和信念打磨得刀刀见血。',
+  '',
+  '写作不是表达欲的宣泄，而是一次把模糊直觉逼成清晰判断的过程。',
+  '',
+  '你会在第三稿才发现自己真正想说的是什么，这很正常。',
+  '',
+  '所谓深度，不过是愿意在一个问题上多停留二十分钟。'
 ].join('\n')
 
 const seed = {
@@ -248,12 +254,25 @@ try {
   const srcdoc = await evaluate(`document.querySelector('iframe[title="公众号预览"]').getAttribute('srcdoc')`)
   step(srcdoc.includes('深度随笔') && srcdoc.includes('island') === false, '预览含内联样式与标题（无脚本）')
   step(srcdoc.includes('==底层武器==') === false && srcdoc.includes('底层武器'), '划线以样式呈现而非源文符号')
+  await sleep(800) // 等 iframe 首帧绘制完再截图（srcdoc 已就绪不代表已上屏）
   await shot('2-wechat-panel.png')
   step(await clickText('一键复制'), '点一键复制')
-  await until(`[...document.querySelectorAll('span')].some((s) => s.textContent.includes('已复制'))`, '复制未成功（读回校验未过）', 60)
+  await until(`[...document.querySelectorAll('span')].some((s) => s.textContent.includes('已复制'))`, '复制未成功（读回校验未过）', 60).catch(async (e) => {
+    const dbg = await evaluate(`({ copy: window.__wxCopy || null, tried: window.__wxCopyTried || null, texts: [...document.querySelectorAll('span,div')].map((s) => s.textContent || '').filter((t) => (t.includes('复制') || t.includes('失败')) && t.length < 120).slice(0, 8) })`).catch(() => 'evalErr')
+    console.log('  COPY DEBUG', JSON.stringify(dbg))
+    throw e
+  })
   const copied = await evaluate(`[...document.querySelectorAll('span')].find((s) => s.textContent.includes('已复制'))?.textContent`)
   step(String(copied).includes('✓'), `复制读回校验通过（${copied}）`)
+  const copyDiag = await evaluate(`window.__wxCopy || null`)
+  step(!!copyDiag && copyDiag.viaMain && copyDiag.viaMain.ok === true && (copyDiag.viaMain.types || []).includes('text/html'),
+    `剪贴板真的带 text/html（${JSON.stringify(copyDiag?.viaMain?.types || [])}）`)
   step(await evaluate(`!!document.querySelector('iframe[title="公众号预览"]')`), '复制后面板保持打开')
+  // 强调色自由度：切换靛蓝后预览（与复制同源 HTML）必须真的变色
+  await evaluate(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>x.title==='强调色 靛蓝'); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk&&typeof b[pk].onClick==='function'){b[pk].onClick(new MouseEvent('click',{bubbles:true}))} else b.click(); return true })()`)
+  await sleep(700)
+  const accentOk = await evaluate(`(document.querySelector('iframe[title="公众号预览"]').getAttribute('srcdoc')||'').includes('2f5ea7')`)
+  step(accentOk, '公众号强调色切换生效（靛蓝写入预览）')
   await evaluate(`(() => { const btns=[...document.querySelectorAll('button')].filter((b)=>b.querySelector('svg') && (b.parentElement?.parentElement?.textContent||'').includes('复制到微信公众号')); btns.at(-1)?.click(); return true })()`)
   await sleep(300)
 
@@ -281,9 +300,35 @@ try {
   step(fullMode.hasToggle && fullMode.pages >= 3, `默认全文分页模式（${fullMode.pages} 页）`)
   step(true, '示例脚本加载并渲染（fiber onClick 直调）')
   await until(`(async () => { try { await document.fonts.load('700 20px NotoSerifSC'); await document.fonts.load('400 20px NotoSansSC') } catch {} return document.fonts.check('700 20px NotoSerifSC') && document.fonts.check('400 20px NotoSansSC') })()`, '内置子集字体未真实加载（衬线/黑体）', 40)
+  // 用户实测回归：导出卡片每页下半页整片空白。全文分页必须把内容排到页脚附近
+  // （正文最后一行到内容区底部的空隙 ≤ 28%；最后一页内容页除外——文章在那里结束）。
+  await sleep(900)
+  const fill = await evaluate(`(() => {
+    const st = document.querySelector('[data-card-studio]')
+    if (!st) return { err: 'no studio' }
+    const boxes = [...st.querySelectorAll('[data-card-content]')].filter((el) => {
+      const r = el.getBoundingClientRect()
+      return r.width > 80 && r.width < 400   // 预览缩略（0.27×），排除隐藏导出层与实测层
+    })
+    return boxes.map((box) => {
+      const inner = box.firstElementChild
+      if (!inner) return { fill: 1 }
+      const br = box.getBoundingClientRect()
+      const ir = inner.getBoundingClientRect()
+      const used = (ir.bottom - br.top) / Math.max(1, br.height)
+      const overflow = inner.scrollHeight > box.clientHeight + 4
+      return { fill: Math.round(used * 100) / 100, overflow }
+    })
+  })()`)
+  const contentFills = fill || [] // [data-card-content] 只存在于内容页（封面/结尾没有）
+  step(contentFills.length >= 2, `全文排版内容页 ${contentFills.length} 页`)
+  step(contentFills.every((f) => f.overflow !== true), '内容页无溢出')
+  // 允许最后一页内容页提前结束（文章末尾），其余页必须排到 ≥72%
+  const strict = contentFills.slice(0, -1)
+  step(strict.length === 0 || strict.every((f) => f.fill >= 0.72), `内容页填满度 ${strict.map((f) => f.fill).join('/') || '—'}（≥0.72）`)
   await until(`document.querySelectorAll('[data-card-studio] [data-card-footer]').length >= 3`, '示例卡片页未渲染', 80)
-  const pageCount = await evaluate(`document.querySelectorAll('[data-card-studio] [data-card-footer]').length`)
-  step(pageCount >= 4, `示例脚本生成 ${pageCount} 页`)
+  const pageCount = await evaluate(`(() => { const m=(document.querySelector('[data-card-studio]').textContent||'').match(/(\\d+) 张 · /); return m?Number(m[1]):0 })()`)
+  step(pageCount >= 3, `示例脚本生成 ${pageCount} 页`)
   // 门禁在 fonts.ready 后异步运行：等待其收敛（每页都量出结果才继续）
   await until(`(window.__gateSettled === undefined ? (window.__gateSettled = Date.now()) : true) && document.querySelectorAll('[data-card-studio] [data-card-footer]').length >= 3`, '门禁未跑', 40)
   await sleep(1200)

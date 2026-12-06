@@ -53,6 +53,8 @@ export const ANNO_KIND_LABEL: Record<AnnoKind, string> = {
 export const MARK_LABEL: Record<MarkColor, string> = { y: '重点', g: '认同', b: '疑问', r: '反对', p: '灵感', e: '强调' }
 
 export const FENCE_ANNO = 'island:anno'
+/** 批注围栏语言名（容忍 anno / island-anno / island:anno 大小写变体）：预览与解析共用同一判定 */
+export const isAnnoFence = (lang: string): boolean => /^(?:island[:\-])?anno$/i.test(lang.trim())
 export const FENCE_VIZ = 'island:viz'
 export const FENCE_PLAN = 'island:plan'
 
@@ -385,7 +387,7 @@ export function softJoin(lines: string[]): string {
 
 /** 围栏识别成 island 图层或普通代码块 */
 function fenceBlock(kind: string, body: string, line: number, lineCount: number): DocBlock {
-  if (kind === FENCE_ANNO) {
+  if (isAnnoFence(kind)) {
     const anno = parseAnno(body)
     // JSON 坏了就按代码块原样显示：用户能看到并修好它，而不是悄悄消失
     return anno ? { k: 'anno', anno, line, lineCount } : { k: 'code', lang: FENCE_ANNO, code: body, line, lineCount }
@@ -485,6 +487,17 @@ export function parseDoc(md: string): DocBlock[] {
     i++
     while (i < lines.length && lines[i].trim() && !BLOCK_START_RE.test(lines[i])) buf.push(lines[i++].trim())
     out.push({ k: 'p', text: softJoin(buf), line: start, lineCount: i - start })
+  }
+  // 复制粘贴整段批注围栏会得到重复 id：同一次解析内重新分配，保证编辑/删除只作用于目标卡片
+  const seenIds = new Set<string>()
+  for (const b of out) {
+    if (b.k !== 'anno') continue
+    const baseId = b.anno.id
+    let id = baseId
+    let n = 1
+    while (seenIds.has(id)) id = `${baseId}-${++n}`
+    if (id !== baseId) b.anno = { ...b.anno, id }
+    seenIds.add(id)
   }
   return out
 }
@@ -697,24 +710,36 @@ export function docPlainText(blocks: DocBlock[]): string {
   }).join('\n\n')
 }
 
-/** 选区是否已落在某条划线上（返回覆盖它的 mark token 区间，用于「取消划线」判断） */
-export function markAt(src: string, anchor: string): { start: number; end: number } | null {
-  const pos = locateInline(src, anchor)
-  if (!pos) return null
-  for (const t of parseInline(src)) {
-    if (t.t !== 'mark') continue
-    const [cs, ce] = contentRange(t)
-    if (pos.start >= cs && pos.end <= ce) return { start: t.s, end: t.e }
+/** 递归找「最内层」覆盖选区的 mark：粗体/链接里的划线也能取消与换色 */
+function findMarkAt(tokens: InlineToken[], start: number, end: number): { start: number; end: number; cs: number; ce: number } | null {
+  for (const t of tokens) {
+    if (t.t === 'mark') {
+      // 划线的内容区间 = 内层 token 的首尾（t.s/t.e 含 `==` 与颜色前缀，不能直接拿来切片）
+      const cs = t.inner.length ? t.inner[0].s : t.s
+      const ce = t.inner.length ? t.inner[t.inner.length - 1].e : t.e
+      if (start >= cs && end <= ce) return { start: t.s, end: t.e, cs, ce }
+    }
+    if ('inner' in t && t.inner) {
+      const hit = findMarkAt(t.inner, start, end)
+      if (hit) return hit
+    }
   }
   return null
 }
 
+/** 选区是否已落在某条划线上（返回覆盖它的 mark token 区间，用于「取消划线」判断） */
+export function markAt(src: string, anchor: string): { start: number; end: number } | null {
+  const pos = locateInline(src, anchor)
+  if (!pos) return null
+  const hit = findMarkAt(parseInline(src), pos.start, pos.end)
+  return hit ? { start: hit.start, end: hit.end } : null
+}
+
 /** 去掉覆盖 anchor 的那条划线标记，返回新源文（选区没落在划线上返回 null） */
 export function unwrapMark(src: string, anchor: string): string | null {
-  const hit = markAt(src, anchor)
+  const pos = locateInline(src, anchor)
+  if (!pos) return null
+  const hit = findMarkAt(parseInline(src), pos.start, pos.end)
   if (!hit) return null
-  const t = parseInline(src).find((x) => x.s === hit.start && x.e === hit.end)
-  if (!t || t.t !== 'mark') return null
-  const inner = src.slice(t.inner[t.inner.length - 1] ? t.inner[0].s : t.s, t.inner.length ? t.inner[t.inner.length - 1].e : t.e)
-  return src.slice(0, hit.start) + inner + src.slice(hit.end)
+  return src.slice(0, hit.start) + src.slice(hit.cs, hit.ce) + src.slice(hit.end)
 }

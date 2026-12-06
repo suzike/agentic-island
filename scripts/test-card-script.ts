@@ -2,7 +2,7 @@
 // 运行：node --experimental-strip-types scripts/test-card-script.ts
 
 import { parseDoc } from '../src/renderer/src/logic/docModel.ts'
-import { parseCardScript, demoCardScript, buildCardPrompt, paginateFull, CARD_THEMES } from '../src/renderer/src/logic/cardScript.ts'
+import { parseCardScript, demoCardScript, buildCardPrompt, paginateFull, CARD_THEMES, ACCENT_PRESETS, accentOf } from '../src/renderer/src/logic/cardScript.ts'
 import { blockText, type DocBlock } from '../src/renderer/src/logic/docModel.ts'
 
 let failed = 0
@@ -79,7 +79,10 @@ ok(system.includes('"k": "cover"'), '提示词含结构契约')
 ok(/^\[\d+\] /m.test(user), '输入带编号')
 
 console.log('[主题]')
-ok(CARD_THEMES.length === 4 && CARD_THEMES.every((t) => t.bg && t.ink && t.accent && t.rule), '四套主题数据完整')
+ok(CARD_THEMES.length === 6 && CARD_THEMES.every((t) => t.bg && t.ink && t.accent && t.rule && t.padX > 40), '六套主题数据完整（含版式签名）')
+ok(ACCENT_PRESETS.length >= 9 && ACCENT_PRESETS.every((p) => p.id === 'auto' || p.light), '强调色预设可选')
+ok(accentOf(CARD_THEMES[0], 'auto') === CARD_THEMES[0].accent, '随主题 = 主题自带强调色')
+ok(accentOf(CARD_THEMES.find((t) => t.mode === 'dark')!, 'indigo') !== accentOf(CARD_THEMES[0], 'indigo'), '深色主题用亮变体')
 ok(CARD_THEMES.every((t) => t.bg.toLowerCase() !== '#ffffff' && t.ink.toLowerCase() !== '#000000'), '不用纯白纯黑')
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
@@ -132,6 +135,54 @@ ok(twoText.includes('甲') && twoText.includes('乙'), '连续标题都保留')
 const tailH = paginateFull(parseDoc('正文段落够长一些。\n\n## 后记'), '后记测试')
 ok(tailH.pages.flatMap((p) => [p.title || '', ...p.blocks.map((b) => blockText(b))]).join('|').includes('后记'), '文末标题不丢')
 ok(paginateFull(parseDoc(''), '空').pages.length === 2, '空文档也是封面+结尾')
+
+// [实测分页] 2026-12-06 用户实测：导出每页下半页整片空白。
+// 根因是估算器把标题估高、把容量算小；实测模式必须按真实高度装满每一页。
+console.log('[实测分页]')
+const measDoc = parseDoc(['## 章一', '', ...Array.from({ length: 20 }, (_, i) => `第 ${i + 1} 段。`), '', '## 章二', '', ...Array.from({ length: 4 }, (_, i) => `后记 ${i + 1}。`)].join('\n\n'))
+// 每块统一 100px、有标题页容量 500、无标题页容量 600：无标题页应装 6 块（不是 4 块）
+const meas = { blockH: () => 100, capNoTitle: 600, capWithTitle: 500 }
+const mp = paginateFull(measDoc, '实测', { measure: meas })
+const mPages = mp.pages.filter((p) => p.k === 'content')
+ok(mPages.length >= 3, `实测分页出 ${mPages.length} 个内容页`)
+const filled = mPages.filter((p) => !p.title).map((p) => p.blocks.length)
+ok(filled.some((n) => n === 6), `无标题页按实测容量装满 6 块（实测 ${filled.join('/')}）`)
+ok(mPages.every((p) => p.blocks.length > 0 || p.title), '每页都有内容或标题')
+const titled = mPages.filter((p) => p.title)
+ok(titled.every((p) => p.blocks.length <= 5), '有标题页用更小的实测容量（≤5 块）')
+// 结尾页数据：文末金句逐字取自原文 + 字数/时长
+const endPage = mp.pages[mp.pages.length - 1]
+ok(endPage.k === 'end' && !!endPage.quote && endPage.quote.includes('后记'), '结尾页金句取自原文末段')
+ok(typeof endPage.chars === 'number' && endPage.chars > 0, '结尾页带全文字数')
+ok(typeof endPage.minutes === 'number' && endPage.minutes >= 1, '结尾页带阅读时长')
+// 页首标题 + 首块在标题容量下放不下、但在无标题容量下放得下：不能留下「只有标题」的半空页
+const NL = String.fromCharCode(10)
+const demote = paginateFull(parseDoc(['## 章节标题', '', '这一段足够长，长到无法和有标题的页面共存。'].join(NL)), '降级测试', {
+  measure: { blockH: (b) => (b.k === 'h' ? 100 : 600), capNoTitle: 700, capWithTitle: 500 }
+})
+ok(demote.pages.every((p) => p.k !== 'content' || p.blocks.length > 0), '不会生成只有标题的空白内容页')
+// 批注围栏语言名变体：预览认识的写法，解析/精读笔记也必须认识
+const variant = parseDoc(['正文。', '', '```anno', '{"k":"note","t":"变体围栏也要识别"}', '```'].join(NL))
+ok(variant.some((b) => b.k === 'anno'), 'anno/island-anno 围栏变体识别一致')
+// 超长单行代码：按 36 字符折断（字符一个不丢），否则一行就溢出整页
+const hugeLine = 'x'.repeat(500)
+const codeDoc = parseDoc(['```js', hugeLine, '```'].join(NL))
+const codePages = paginateFull(codeDoc, '代码', { measure: { blockH: () => 5000, capNoTitle: 1000, capWithTitle: 800 } })
+const codeLines = codePages.pages.flatMap((p) => p.blocks.filter((b) => b.k === 'code').map((b) => (b.k === 'code' ? b.code : '').split(NL))).flat()
+ok(codeLines.length > 1 && codeLines.every((l) => [...l].length <= 36), `超长单行被折断（${codeLines.length} 行）`)
+ok(codeLines.join('') === hugeLine, '折断后字符一个不丢')
+// 超长单行引用/列表项：按句切分，字符一个不丢，且不会一行占满整页
+const hugeQuote = '这是一句非常长的引用，'.repeat(40)
+const qDoc = parseDoc(['> ' + hugeQuote].join(NL))
+const qPages = paginateFull(qDoc, '引用', { measure: { blockH: () => 5000, capNoTitle: 1000, capWithTitle: 800 } })
+const qLines = qPages.pages.flatMap((p) => p.blocks.filter((b) => b.k === 'quote').flatMap((b) => (b.k === 'quote' ? b.lines : [])))
+ok(qLines.length > 1 && qLines.every((l) => [...l].length <= 200), `超长引用按句切分（${qLines.length} 行）`)
+ok(qLines.join('').replace(/\s/g, '') === hugeQuote.replace(/\s/g, ''), '引用切分后字符不丢')
+const hugeItem = '这是一个非常长的列表项，'.repeat(30)
+const lDoc = parseDoc(['- ' + hugeItem].join(NL))
+const lPages = paginateFull(lDoc, '列表', { measure: { blockH: () => 5000, capNoTitle: 1000, capWithTitle: 800 } })
+const lItems = lPages.pages.flatMap((p) => p.blocks.filter((b) => b.k === 'list').flatMap((b) => (b.k === 'list' ? b.items.map((x) => x.text) : [])))
+ok(lItems.length > 1 && lItems.join('').replace(/\s/g, '') === hugeItem.replace(/\s/g, ''), '超长列表项按句切分且字符不丢')
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
 if (failed) process.exit(1)

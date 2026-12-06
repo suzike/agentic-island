@@ -56,6 +56,12 @@ npm run audit:ask      # 隔离 Electron 验证回答方法、气泡分析与窄
 npm run audit:contrast # 全岛像素级对比度审计（2 主题 × 12 分区，硬失败线 3.0）
 npm run audit:recording # 隔离实例真录一段：容器/扩展名/时长/应用内播放断言
 npm run audit:screenshot # 隔离实例跑通截图工坊批量美化（含成品像素比对）
+npm run audit:studio-publish # 文档工作台：精读/划线/公众号复制读回/卡片导出全链路
+npm run audit:studio-regression # 阅读浮层批注卡/海报6风格/精读笔记/卡片填满度/杂志白导出
+npm run audit:studio-reading # 浅色纸对比度 + 夜读纸 + 阅读字号滑块
+npm run audit:studio-stress # 长文压力：6 主题门禁 0 错误 + 全量导出计数
+npm run audit:studio-image # 含图片的卡片：图片测量/门禁/导出
+npm run audit:studio-editor # 打开外部 .md 不覆盖便签 + 焦点外撤销/重做
 npm run bench:recording # 导出基准：直通封装 vs 软件编码 vs 各硬件编码器
 ```
 
@@ -129,6 +135,10 @@ Codex (CLI/桌面端) ────rollout 日志──► src/main/codex-tail.ts
 28. **循环分区的动画性能红线**：流水线动画**只能**用 transform/opacity（合成层），禁止 background-position / box-shadow / filter 动画；**岛收起时必须停掉全部无限动画**（`SuperTab` 的 `active={isShown}` 一路传到 `SuperPipeline.animate`），空闲时管道不流动。2026-11-14 实测：透明置顶窗口里持续重绘会把整机鼠标拖卡。列表规模：卡片/轮次/规则每页 8 + 展开，拓扑只显示活跃前 7；事实环形队列 12、播放队列 8；主进程快照推送 250ms 合并。
 29. **循环分区（Super-Agent）的三条硬边界**：① 卡片/事件文本来自外部系统，是**不可信输入**——渲染层只按纯文本渲染（不进 Markdown/不执行），链接只允许显式点击经 `openExternal`（主进程仅放行 http/https）；② 用户自由回答**只经 HTTP JSON 体回传**，绝不拼进 CLI 命令行（注入面）；③ autoloop `/v1` 协议承诺"新增字段不算破坏"——归一化必须防御式取值（未知字段忽略、缺省置空、**永不抛错**，畸形 spending 显示"无数据"而不是 0，用量未上报轮数如实单列）。懒启动：板块未启用时零轮询零请求。**字段名以实现为准而非 docs/protocol.md**（2026-11-14 真机联调实测：runs 编号键是 `id` 不是文档写的 `run`、时间戳驼峰 `createdAt/finishedAt`、tokens 在 `usage.input+output`、lines 用 `every/next` 而非 `when.cron`、sources 无 `online`——照文档写会得到永远空列表；权威源是上游 `host/state.ts` 的 `stateOf` + `kernel/query.ts` 的 `cardView`，离线复现环境在 `.research/autoloop-live/`）。
 30. **"鼠标卡顿"先查透明置顶窗口的持续重绘**（2026-11-15 复测，隔离实例按状态采样 electron 进程 CPU/GPU）：常驻迷你条开满动画时 GPU **153% 核**；面板收起只是 `translateY(-101%) + opacity:0`，CSS 动画与 `backdrop-filter` 照跑；`ui-sonar` 一个 box-shadow 动画就能让整层每帧重绘。硬规则：① 常驻条/卡片上**只允许 transform/opacity 关键帧**——`background-position`（网格）、`filter: saturate/drop-shadow`（霓虹/呼吸）、`left`（宠物散步）、`box-shadow`（声呐/注意力脉冲）全部要换成 transform/静态阴影+opacity；② 面板收起加 `island-paused`（含 `*::before/::after`）暂停关键帧，并把 `backdropFilter` 置 none——收起态占全天大多数时间；③ 全屏透明窗口 `setIgnoreMouseEvents(true, {forward:true})` 会把整屏 mousemove 转给渲染层，渲染层必须 rAF 合并，且收起态指针 `clientY > 64` 时直接短路（跳过 `elementFromPoint`）；④ 剪贴板轮询遇到大图（截图常在剪贴板里，2560×3040）不要每 1.5s 重新 `toDataURL()`——先算四角+中心小块的指纹，不变就跳过编码。展开面板的 `blur(30–38px)` 铺满 900×800、而背景 `--glass-a` 高达 0.9–0.97（模糊视觉贡献很小、成本很大），若卡顿复现优先降档。
+31. **知识卡片分页必须实测，不能估算**：估算器曾把 48px 标题按 120px 估、整页容量按 980px 算（真实约 1040px），结果是每页只排六成、下半页大片空白。`CardStudio` 的隐藏测量层（`blockH` / `titleH` / `capNoTitle` / `capWithTitle`）是唯一权威；标题测量键必须用 `blockText`（去行内标记后的纯文本）。门禁判断溢出要量 `transform:scale` 后的内层 rect——`scrollHeight` 不受缩放影响，会把已缩小的页误判成溢出并跳过导出；杂志白的竖向装饰线必须标 `data-spacer`，`leafBottom` 只扫 `[data-card-content]`。极端超长单行代码在切块时按 36 字符折断（展示层，字符不丢）。
+32. **阅读纸张是令牌作用域**：浅色纸必须把 `--ink-l/--ink-2-a/--ink-3-a/--fill-l/--line-l/--inset-l/--accent-text-max-l` 覆盖到整棵阅读浮层（含选区工具条与 AI 结果面板）；固定深色纸在浅色主题下反向覆盖。否则会出现白底白字 / 黑底黑字（浅色主题选「夜读」曾整篇不可读）。选区工具条在浅色纸下要用不透明浅底，它可能浮在深色遮罩上。
+33. **Electron 44 的剪贴板是 W3C 风格**：`clipboard.write` 接收 `ClipboardItem[]` 且异步；主进程写富文本后要 `clipboard.read()` 校验 `types` 含 `text/html`，不能只信 write 成功。渲染层 `navigator.clipboard.write` 在窗口失焦时会被拒（透明置顶窗常见），公众号复制必须走主进程通道。读回失败不等于写入失败，要分开返回。
+
 
 ## 数据与持久化
 

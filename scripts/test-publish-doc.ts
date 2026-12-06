@@ -2,7 +2,7 @@
 // 运行：node --experimental-strip-types scripts/test-publish-doc.ts
 
 import {
-  parseDoc, parseInline, inlineText, locateInline, wrapMark, annoFence, parseAnno,
+  parseDoc, parseInline, inlineText, locateInline, wrapMark, unwrapMark, markAt, annoFence, parseAnno,
   blockRange, insertAfter, removeAnno, replaceAnno, applyPatch, softJoin, vizOf,
   findAnchorBlock, blockAtLine, docPlainText, proseOf,
   type Anno, type InlineToken
@@ -289,3 +289,25 @@ ok(capEmph.rejected.some((r) => r.includes('超过 6 条')), '强调超上限如
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
 if (failed) process.exit(1)
+
+// 粗体内部的划线：取消/换色必须能找到内层 mark（此前只遍历顶层 token）
+const nestedMark = '**这==重点==句**'
+ok(!!markAt(nestedMark, '重点'), '粗体内划线可命中')
+ok(unwrapMark(nestedMark, '重点') === '**这重点句**', '粗体内划线可取消（只去掉标记语法）')
+
+// 同一篇文档里复制粘贴同 id 的批注：解析后必须各拿一个新 id
+const dupFence = '```island:anno' + String.fromCharCode(10) + '{"id":"x","k":"note","t":"同一段"}' + String.fromCharCode(10) + '```'
+const dupDoc = parseDoc([dupFence, '', dupFence].join(String.fromCharCode(10)) + String.fromCharCode(10))
+const dupIds = dupDoc.filter((b) => b.k === 'anno').map((b) => (b.k === 'anno' ? b.anno.id : ''))
+ok(dupIds.length === 2 && dupIds[0] !== dupIds[1], `重复批注 id 已重新分配（${dupIds.join('/')}）`)
+
+// 章节标题自带 01/（一）/1) 前缀时，杂志章节头不再重复挂大号编号
+const secDoc = parseDoc(['# 标题', '', '## 01 起点', '', '正文段落足够长，用来撑开章节。'].join(String.fromCharCode(10)))
+const secPlan = { sections: [{ blockIndex: 2, number: 1, title: '01 起点' }] }
+const secHtml = buildWechat(secDoc, { theme: wxTheme('ink'), magazine: true, plan: secPlan }).html
+ok(!secHtml.includes('width:62px'), '「01 起点」不再重复编号')
+const secDoc2 = parseDoc(['# 标题', '', '## （一）背景', '', '正文段落足够长，用来撑开章节。'].join(String.fromCharCode(10)))
+const secHtml2 = buildWechat(secDoc2, { theme: wxTheme('ink'), magazine: true, plan: { sections: [{ blockIndex: 2, number: 1, title: '（一）背景' }] } }).html
+ok(!secHtml2.includes('width:62px'), '「（一）背景」不再重复编号')
+const plainSec = buildWechat(parseDoc(['# 标题', '', '## 起点', '', '正文段落足够长，用来撑开章节。'].join(String.fromCharCode(10))), { theme: wxTheme('ink'), magazine: true, plan: { sections: [{ blockIndex: 2, number: 1, title: '起点' }] } }).html
+ok(plainSec.includes('width:62px'), '无序号章节仍显示大号编号')

@@ -125,5 +125,25 @@ ok(av.every((v) => !v.blocks[0].text || squash(String(v.blocks[0].text)).length 
 const noSignal = autoViz(parseDoc('# 空\n\n很短。\n\n也很短。'))
 ok(noSignal.length === 0, '无信号文章不硬凑卡')
 
+// 模型把 JSON 包进 ```json：不能整次判失败
+const fenced = parsePlan(['```json', '{"kicker":"栏目","deck":"导语"}', '```'].join(String.fromCharCode(10)), parseDoc(['# 标题', '', '正文一段足够长。'].join(String.fromCharCode(10))))
+ok(!fenced.error && fenced.plan.kicker === '栏目', 'parsePlan 容忍 ```json 围栏')
+// 章节/可视化记录生成时的块指纹：正文改动后消费端能判断位置是否失效
+const fpDoc = parseDoc(['# 标题', '', '正文一段足够长，用来挂章节头。', '', '第二段。'].join(String.fromCharCode(10)))
+const fpPlan = parsePlan(JSON.stringify({
+  sections: [{ blockIndex: 1, title: '新的章节' }],
+  viz: [{ blockIndex: 2, blocks: [{ t: 'callout', text: '重点' }] }]
+}), fpDoc)
+ok(!!fpPlan.plan.sections?.[0]?.fp && !!fpPlan.plan.viz?.[0]?.fp, '精排指令带块指纹')
+
+// 区间连字符/序号/日期不能被当成负值指标
+const rangeDoc = parseDoc('团队每周投入 20-30 小时，周末再补 5-8 小时，这是长期保持产出的真实代价。')
+const rangeViz = autoViz(rangeDoc)
+const vals = rangeViz.flatMap((v) => (v.blocks[0].t === 'stats' ? (v.blocks[0].stats || []).map((x) => x.value) : []))
+ok(vals.every((v) => !String(v).startsWith('-')), `区间不产生负值（${vals.join(',')}）`)
+const ordDoc = parseDoc('这是第 2 次尝试，也是第 3 次复盘，团队必须把每次失败都写进文档里。')
+const ordViz = autoViz(ordDoc)
+ok(ordViz.every((v) => v.blocks[0].t !== 'stats' || !(v.blocks[0].stats || []).some((x) => /次|页/.test(x.unit))), '序号/页码不进数据卡')
+
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
 if (failed) process.exit(1)

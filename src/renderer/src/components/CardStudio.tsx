@@ -6,15 +6,15 @@
 // 内置子集字体保证任何机器都有真粗体衬线/黑体。
 // 机器门禁：文字越界 / 内部溢出 / 页脚碰撞 / 底部留白塌陷（>14%）逐页检测，有问题如实报出。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toPng } from 'html-to-image'
 import { motion } from 'framer-motion'
 import { Check, Copy, Download, FolderOpen, Loader2, Sparkles, Wand2, X } from 'lucide-react'
-import { CARD_THEMES, demoCardScript, parseCardScript, buildCardPrompt, paginateFull, type CardPage, type CardScript, type CardTheme, type FullPage, type FullScript } from '../logic/cardScript.ts'
+import { ACCENT_PRESETS, CARD_THEMES, accentOf, demoCardScript, parseCardScript, buildCardPrompt, paginateFull, type CardMeasure, type CardPage, type CardScript, type CardTheme, type FullPage, type FullScript } from '../logic/cardScript.ts'
 import { parseInline, type DocBlock, type InlineToken } from '../logic/docModel.ts'
-import { parseDoc, proseOf, blockText } from '../logic/docModel.ts'
+import { parseDoc, proseOf, blockText, squash } from '../logic/docModel.ts'
 import { island } from '../bridge'
-import { Button, Chip, Segmented } from '../ui/components'
+import { Button, Chip, Input, Segmented } from '../ui/components'
 import { overlayPop } from '../ui/motion'
 import { accentText, fill, FS, gradient, hairline, ink, R, sem, surface, text } from '../ui/tokens'
 
@@ -32,6 +32,12 @@ export interface CardStudioProps {
 const W = 1080
 const H = 1440
 
+/** 取文件所在目录（Windows 反斜杠与正斜杠都支持；不要用正则转义坑） */
+const dirOf = (p: string): string => p.slice(0, Math.max(p.lastIndexOf('/'), p.lastIndexOf(String.fromCharCode(92))))
+
+/** 页脚署名：用户可自定义（默认品牌名），预览/导出/门禁共用 */
+const BrandCtx = createContext('AGENTIC ISLAND')
+
 const ROMAN: Array<[number, string]> = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]
 const toRoman = (n: number): string => { let v = n; let out = ''; for (const [k, s2] of ROMAN) { while (v >= k) { out += s2; v -= k } } return out }
 
@@ -42,10 +48,11 @@ const fontOf = (t: CardTheme): string =>
 
 /** 页脚：页码 + 品牌 */
 function Footer({ t, n, total }: { t: CardTheme; n: number; total: number }): React.JSX.Element {
+  const brand = useContext(BrandCtx)
   return (
     <div data-card-footer style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderTop: `1px solid ${t.rule}`, paddingTop: 18, flex: 'none' }}>
       <span style={{ fontSize: 30, fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: t.accent, letterSpacing: 1 }}>{String(n).padStart(2, '0')} / {String(total).padStart(2, '0')}</span>
-      <span style={{ fontSize: 26, letterSpacing: 2, color: t.sub, fontWeight: 600 }}>AGENTIC ISLAND</span>
+      <span style={{ fontSize: 24, letterSpacing: 2, color: t.sub, fontWeight: 600 }}>{brand}</span>
     </div>
   )
 }
@@ -62,6 +69,7 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
   const cover = page.k === 'cover'
   const end = page.k === 'end'
   const t = theme
+  const brand = useContext(BrandCtx)
   const padX = t.padX
   const padY = t.padY
   const ghost = !cover && !end ? String(n).padStart(2, '0') : ''
@@ -130,6 +138,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
   nodeRef?: (node: HTMLDivElement | null) => void
 }): React.JSX.Element {
   const t = theme
+  const brand = useContext(BrandCtx)
   const padX = t.padX
   const padY = t.padY
   // 内容溢出时等比缩放（下限 0.78）：宁可字小一点，也绝不丢原文
@@ -143,7 +152,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
     const measure = (): void => {
       const room = box.clientHeight
       const need = inner.scrollHeight
-      setFit(room > 0 && need > room + 2 ? Math.max(0.9, room / need) : 1)
+      setFit(room > 0 && need > room + 2 ? Math.max(0.6, room / need) : 1)
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -152,38 +161,93 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
   }, [page, theme])
   const fs = t.serif ? 30 : 29
 
-  // 封面：只在第一页
+  // 封面：只在第一页。上下都有落点、巨型字水印填版面，避免「标题之外一片空」
   if (n === 1) {
+    const eyebrow = squash(series) === squash(page.title || '') ? '精读笔记 · READING' : series
+    const ghost = [...(page.title || series)][0] || '读'
+    const stats: Array<[string, string]> = []
+    if (page.chars) stats.push([String(page.chars), '字'])
+    stats.push([String(total), '页'])
+    if (page.minutes) stats.push([String(page.minutes), '分钟读完'])
     return (
       <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
-        <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{series}</span>
+        <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{eyebrow}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
-        <h1 style={{ fontSize: t.serif ? 92 : 82, lineHeight: 1.2, fontWeight: 900, letterSpacing: '-0.02em', margin: '100px 0 0', color: t.ink, flex: 'none', textWrap: 'balance' }}>{page.title}</h1>
+        <h1 style={{ fontSize: t.serif ? 92 : 82, lineHeight: 1.2, fontWeight: 900, letterSpacing: '-0.02em', margin: '100px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h1>
         <div style={{ width: 64, height: 5, background: t.accent, margin: '38px 0 0', flex: 'none' }} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 18, margin: '34px 0 0', flex: 'none' }}>
-          <span style={{ fontSize: 26, lineHeight: 1.6, color: t.sub, letterSpacing: 1 }}>共 {total} 页 · 完整原文</span>
-          <span style={{ fontSize: 24, letterSpacing: 2, color: t.accent, border: `1px solid ${t.accent}`, borderRadius: 999, padding: '8px 18px', fontWeight: 600 }}>收藏 · 重读</span>
+        {page.lead ? <div style={{ fontSize: 30, lineHeight: 1.68, color: t.sub, margin: '34px 0 0', maxWidth: '88%', flex: 'none', overflowWrap: 'anywhere' }}>{page.lead}</div> : null}
+        {page.lines?.length ? (
+          <div style={{ margin: '46px 0 0', flex: 'none', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <span style={{ fontSize: 20, letterSpacing: 4, color: t.sub, fontWeight: 700 }}>本期看点</span>
+            {page.lines.map((line, i) => (
+              <div key={i} style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
+                <span style={{ fontSize: 23, fontWeight: 800, color: t.accent, fontVariantNumeric: 'tabular-nums', flex: 'none' }}>{String(i + 1).padStart(2, '0')}</span>
+                <span style={{ fontSize: 29, lineHeight: 1.45, color: t.ink, overflowWrap: 'anywhere' }}>{line}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 40, bottom: 128, fontSize: 400, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.08 : 0.04, letterSpacing: '-0.05em', pointerEvents: 'none', zIndex: 0 }}>{ghost}</div>
+        <div style={{ marginTop: 'auto', flex: 'none', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 24, position: 'relative', zIndex: 1 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', gap: 38 }}>
+              {stats.map(([v, k]) => (
+                <div key={k}>
+                  <div style={{ fontSize: 44, lineHeight: 1.05, fontWeight: 900, color: t.accent, fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em' }}>{v}</div>
+                  <div style={{ fontSize: 21, letterSpacing: 1, color: t.sub, marginTop: 8 }}>{k}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginTop: 30 }}>
+              <span style={{ fontSize: 24, letterSpacing: 1, color: t.ink }}>完整原文 · 逐页精读</span>
+              <span style={{ fontSize: 23, letterSpacing: 2, color: t.accent, border: `1px solid ${t.accent}`, borderRadius: 999, padding: '8px 17px', fontWeight: 600 }}>收藏 · 重读</span>
+            </div>
+          </div>
+          <span style={{ writingMode: 'vertical-rl', fontSize: 19, letterSpacing: 6, color: t.sub, flex: 'none', paddingBottom: 4 }}>AGENTIC ISLAND · 精读</span>
         </div>
-        <div style={{ marginTop: 'auto', flex: 'none' }}><Footer t={t} n={n} total={total} /></div>
+        <div style={{ flex: 'none', marginTop: 34 }}><Footer t={t} n={n} total={total} /></div>
       </div>
     )
   }
 
-  // 结尾页：不是封面且是最后一页
+  // 结尾页：不是封面且是最后一页。不是「留白页」——文末金句 + 阅读数据 + 收藏/转发构成完整收束
   if (n === total) {
+    const stats: Array<[string, string]> = []
+    if (page.chars) stats.push([String(page.chars), '全文字数'])
+    stats.push([String(total), '卡片页数'])
+    if (page.minutes) stats.push([String(page.minutes), '分钟读完全文'])
     return (
       <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{series}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-          <div style={{ width: 56, height: 5, background: t.accent }} />
-          <h2 style={{ fontSize: t.serif ? 72 : 64, lineHeight: 1.24, fontWeight: 900, letterSpacing: '-0.015em', margin: '34px 0 0', color: t.ink }}>{page.title || '读完了'}</h2>
-          <div style={{ display: 'flex', gap: 14, margin: '36px 0 0' }}>
-            <span style={{ fontSize: 26, letterSpacing: 1, color: t.ink, background: t.soft, border: `1px solid ${t.rule}`, borderRadius: 999, padding: '14px 26px', fontWeight: 600 }}>收藏 · 不迷路</span>
-            <span style={{ fontSize: 26, letterSpacing: 1, color: t.accent, border: `1px solid ${t.accent}`, borderRadius: 999, padding: '14px 26px', fontWeight: 600 }}>转发给同频的人</span>
+        {/* 巨型「完」字水印：填满版面的编辑设计，不是空白 */}
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX - 26, bottom: 150, fontSize: 460, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.1 : 0.055, letterSpacing: '-0.04em', pointerEvents: 'none', zIndex: 0 }}>完</div>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 56, position: 'relative', zIndex: 1 }}>
+          {page.quote ? (
+            <div style={{ position: 'relative', paddingLeft: 30, borderLeft: `4px solid ${t.accent}`, maxWidth: '92%' }}>
+              <div style={{ fontSize: t.serif ? 44 : 40, lineHeight: 1.62, fontWeight: 600, color: t.ink, letterSpacing: '0.005em', textWrap: 'pretty' }}>{page.quote}</div>
+              <div style={{ fontSize: 23, letterSpacing: 4, color: t.sub, marginTop: 18 }}>文末 · 原文最后一句</div>
+            </div>
+          ) : <div />}
+          <div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 20 }}>
+              <h2 style={{ fontSize: t.serif ? 78 : 68, lineHeight: 1.18, fontWeight: 900, letterSpacing: '-0.02em', margin: 0, color: t.ink }}>{page.title || '读完了'}</h2>
+              <span style={{ fontSize: 24, letterSpacing: 4, color: t.sub }}>全文完</span>
+            </div>
+            <div style={{ display: 'flex', gap: 44, marginTop: 34 }}>
+              {stats.map(([v, k]) => (
+                <div key={k}>
+                  <div style={{ fontSize: 42, lineHeight: 1.1, fontWeight: 900, color: t.accent, fontVariantNumeric: 'tabular-nums', letterSpacing: '-0.02em' }}>{v}</div>
+                  <div style={{ fontSize: 21, letterSpacing: 1, color: t.sub, marginTop: 8 }}>{k}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 14, margin: '34px 0 0' }}>
+              <span style={{ fontSize: 25, letterSpacing: 1, color: t.ink, background: t.soft, border: `1px solid ${t.rule}`, borderRadius: 999, padding: '13px 25px', fontWeight: 600 }}>收藏 · 不迷路</span>
+              <span style={{ fontSize: 25, letterSpacing: 1, color: t.accent, border: `1px solid ${t.accent}`, borderRadius: 999, padding: '13px 25px', fontWeight: 600 }}>转发给同频的人</span>
+            </div>
+            <div style={{ fontSize: 21, letterSpacing: 3, color: t.sub, margin: '24px 0 34px' }}>{brand} · 每周一篇长文精读</div>
           </div>
-          <div style={{ fontSize: 24, letterSpacing: 2, color: t.sub, margin: '26px 0 0' }}>本篇 {total} 页 · {series}</div>
-          <div style={{ fontSize: 22, letterSpacing: 3, color: t.sub, margin: '14px 0 0' }}>AGENTIC ISLAND · 每周一篇长文精读</div>
         </div>
         <Footer t={t} n={n} total={total} />
       </div>
@@ -198,22 +262,22 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
         <span style={{ fontSize: 22, letterSpacing: 3, color: t.sub, fontWeight: 600, flex: 'none', whiteSpace: 'nowrap' }}>{t.id === 'paper' ? 'READING' : t.id === 'signal' ? 'BRIEF' : t.id === 'ink' ? 'NOTE' : 'ESSAY'}</span>
       </div>
       {t.ornament === 'ticks' && (
-        <div aria-hidden style={{ position: 'absolute', right: padX, top: padY + 6, display: 'flex', gap: 6 }}>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX, top: padY + 6, display: 'flex', gap: 6 }}>
           {[0, 1, 2].map((i) => <span key={i} style={{ width: 2, height: 14, background: t.accent, opacity: 0.9 }} />)}
         </div>
       )}
       {t.ornament === 'frame' && (
-        <div aria-hidden style={{ position: 'absolute', left: 40, top: 40, width: 28, height: 1, background: t.rule }}>
+        <div aria-hidden data-spacer style={{ position: 'absolute', left: 40, top: 40, width: 28, height: 1, background: t.rule }}>
           <span style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 28, background: t.rule }} />
         </div>
       )}
       {t.ornament === 'column' && (
-        <div aria-hidden style={{ position: 'absolute', left: 56, top: padY, bottom: padY, width: 1, background: t.rule }} />
+        <div aria-hidden data-spacer style={{ position: 'absolute', left: 56, top: padY, bottom: padY, width: 1, background: t.rule }} />
       )}
       <div style={{ height: t.ornament === 'rule' ? 2 : 1, background: t.rule, margin: '18px 0 0', flex: 'none' }} />
-      {page.title ? <h2 style={{ fontSize: t.serif ? 48 : 44, lineHeight: 1.28, fontWeight: 900, letterSpacing: '-0.015em', margin: '28px 0 0', color: t.ink, flex: 'none', textWrap: 'balance' }}>{page.title}</h2> : null}
-      <div data-card-content className="ai-scroll" style={{ flex: 1, minHeight: 0, overflow: 'hidden', marginTop: page.title ? 22 : 26 }} ref={contentBoxRef}>
-        <div ref={contentInnerRef} style={{ display: 'flex', flexDirection: 'column', justifyContent: page.blocks.length <= 3 && fit === 1 ? 'space-evenly' : 'flex-start', width: '100%', transform: fit < 1 ? `scale(${fit})` : undefined, transformOrigin: 'top left' }}>
+      {page.title ? <h2 style={{ fontSize: t.serif ? 48 : 44, lineHeight: 1.28, fontWeight: 900, letterSpacing: '-0.015em', margin: '28px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h2> : null}
+      <div data-card-content {...(page.blocks.length <= 3 && fit === 1 ? { 'data-card-centered': 'true' } : {})} className="ai-scroll" style={{ flex: 1, minHeight: 0, overflow: 'hidden', marginTop: page.title ? 22 : 26 }} ref={contentBoxRef}>
+        <div ref={contentInnerRef} style={{ display: 'flex', flexDirection: 'column', justifyContent: page.blocks.length <= 3 && fit === 1 ? 'center' : 'flex-start', minHeight: page.blocks.length <= 3 && fit === 1 ? '100%' : undefined, width: '100%', transform: fit < 1 ? `scale(${fit})` : undefined, transformOrigin: 'top left' }}>
           {page.blocks.map((b, i) => <CardBlockView key={i} b={b} t={t} fs={fs} />)}
         </div>
       </div>
@@ -282,7 +346,7 @@ function CardBlockView({ b, t, fs }: { b: DocBlock; t: CardTheme; fs: number }):
     </div>
   )
   if (b.k === 'img') return <CardImg src={b.src} alt={b.alt} t={t} maxH={560} block />
-  if (b.k === 'math') return <div style={{ margin: '0 0 20px', padding: '12px 14px', background: t.soft, borderRadius: 8, fontFamily: 'Menlo,Consolas,monospace', fontSize: 24, color: t.accent, overflowX: 'auto' }}>{b.tex}</div>
+  if (b.k === 'math') return <div style={{ margin: '0 0 20px', padding: '12px 14px', background: t.soft, borderRadius: 8, fontFamily: 'Menlo,Consolas,monospace', fontSize: 24, color: t.accent, whiteSpace: 'pre-wrap', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{b.tex}</div>
   return null
 }
 
@@ -304,11 +368,36 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   const [exportMsg, setExportMsg] = useState('')
   const [paths, setPaths] = useState<string[]>([])
   const pageRefs = useRef<(HTMLDivElement | null)[]>([])
-  const theme = CARD_THEMES.find((t) => t.id === themeId) || CARD_THEMES[0]
+  const [accentId, setAccentId] = useState('auto')
+  /** 页脚署名（导出与预览同源） */
+  const [brand, setBrand] = useState('AGENTIC ISLAND')
+  const baseTheme = CARD_THEMES.find((t) => t.id === themeId) || CARD_THEMES[0]
+  /** 强调色自由度：版式不动、只换强调色，4×9 组合覆盖大多数发布场景 */
+  const theme = useMemo<CardTheme>(() => ({ ...baseTheme, accent: accentOf(baseTheme, accentId) }), [baseTheme, accentId])
   const doc = useMemo(() => parseDoc(md), [md])
 
+  /** 实测分页：隐藏渲染全部块与两种页面骨架，拿到真实块高与内容区容量。
+   *  估算分页曾把 48px 标题按 120px 估、把整页容量按 980px 算，结果是每页只装六成、
+   *  下半页整片空白——分页必须以真实渲染为准。 */
+  const [measured, setMeasured] = useState<{ themeId: string; m: CardMeasure } | null>(null)
+  const measureHostRef = useRef<HTMLDivElement | null>(null)
+  const lastMeasureSig = useRef('')
+  const measureBlocks = useMemo(() => proseOf(doc).filter((b) => b.k !== 'hr'), [doc])
+  /** 可能成为页标题的章节标题（含单行基准「量」）：实测折行高度，长标题页要扣容量 */
+  const measureTitles = useMemo(() => {
+    // 键必须是分页侧使用的 blockText（去行内标记后的纯文本），否则 titleH 永远查不到
+    const list = measureBlocks.filter((b) => b.k === 'h' && b.level <= 2).map((b) => (b.k === 'h' ? blockText(b).trim() : '')).filter(Boolean)
+    return ['量', ...Array.from(new Set(list))]
+  }, [measureBlocks])
+  const contentPad = theme.padX
+  const contentW = W - contentPad * 2
+  const bodyFs = theme.serif ? 30 : 29
+
   /** 全文分页：打开即生成、随主题/文稿即时更新（完整原文，不提炼——默认模式） */
-  const fullPages = useMemo(() => paginateFull(doc, title), [doc, title])
+  const fullPages = useMemo(() => {
+    const m = measured && measured.themeId === themeId ? measured.m : undefined
+    return paginateFull(doc, title, m ? { measure: m } : {})
+  }, [doc, title, measured, themeId])
 
   /** 全文模式下实际要渲染的页（引一次，避免下面多处重复计算） */
   const usingFull = mode === 'full'
@@ -357,11 +446,16 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       const warnings: string[] = []
       // 内容区溢出（纵向/横向）是最常见问题，单独查；缩放兜底后不应再报纵向
       const content = node.querySelector('[data-card-content]') as HTMLElement | null
-      if (content && content.scrollHeight > content.clientHeight + 4) {
-        errors.push(`本页内容超出 ${Math.round(content.scrollHeight - content.clientHeight)}px（需分页或缩短）`)
+      // 用内层的实际渲染尺寸（transform:scale 后的 rect）判断溢出：scrollHeight 不受缩放影响，
+      // 会把「已等比缩小到页内」的页面误判成溢出并在导出时跳过
+      const inner = content?.firstElementChild as HTMLElement | null
+      const innerH = inner ? inner.getBoundingClientRect().height : 0
+      const innerW = inner ? inner.getBoundingClientRect().width : 0
+      if (content && inner && innerH > content.clientHeight + 4) {
+        errors.push(`本页内容超出 ${Math.round(innerH - content.clientHeight)}px（需分页或缩短）`)
       }
-      if (content && content.scrollWidth > content.clientWidth + 4) {
-        errors.push(`本页内容横向溢出 ${Math.round(content.scrollWidth - content.clientWidth)}px（超长单词/表格过宽）`)
+      if (content && inner && innerW > content.clientWidth + 4) {
+        errors.push(`本页内容横向溢出 ${Math.round(innerW - content.clientWidth)}px（超长单词/表格过宽）`)
       }
       const rect = node.getBoundingClientRect()
       for (const child of Array.from(node.children)) {
@@ -372,13 +466,13 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
         }
       }
       const footer = node.querySelector('[data-card-footer]') as HTMLElement | null
-      // 用「页脚之外最靠下的叶子内容」量间距：容器（flex:1、marginTop:auto 的包裹层）永远贴着页脚，
-      // 直接拿它当最后一块会每页都误报碰撞（这正是 2026-12-06 审美审查抓到的 Critical）
+      // 只在内容区里找「最靠下的叶子」：绝对定位装饰线（column/ticks/frame）与页脚都不参与，
+      // 否则装饰线画到页脚下方会把每页都误报成「正文与页脚碰撞」（杂志白主题曾整批被跳过）
       const leafBottom = (): number => {
+        if (!content) return -1
         let bottom: number | null = null
-        for (const el of Array.from(node.querySelectorAll('*'))) {
-          if (el.hasAttribute('data-spacer')) continue
-          if (footer && (el === footer || footer.contains(el))) continue
+        for (const el of Array.from(content.querySelectorAll('*'))) {
+          if (el.hasAttribute('data-spacer') || el.getAttribute('aria-hidden') === 'true') continue
           if (el.children.length > 0) continue
           const r0 = el.getBoundingClientRect()
           if (r0.height < 2) continue
@@ -386,16 +480,17 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
         }
         return bottom === null ? -1 : bottom
       }
-      const last = null as HTMLElement | null
-      const isFrame = !usingFull && script ? script.pages[i]?.k !== 'point' : false
+      const kind = usingFull ? fullPages.pages[i]?.k : script?.pages[i]?.k
+      const isFrame = kind === 'cover' || kind === 'end'
       const lastBottom = leafBottom()
+      const centered = content?.hasAttribute('data-card-centered') === true
       if (!footer) warnings.push('缺页脚')
       else if (lastBottom >= 0) {
         const gap = footer.getBoundingClientRect().top - lastBottom
         const ratio = gap / H
         if (gap < 12) errors.push('正文与页脚碰撞')
-        else if (!isFrame && ratio > 0.5) warnings.push(`底部空白 ${(ratio * 100).toFixed(0)}%，可考虑合并到相邻页`)
-        else if (!isFrame && ratio > 0.2) warnings.push(`底部空白 ${(ratio * 100).toFixed(0)}%`)
+        else if (!isFrame && !centered && ratio > 0.5) warnings.push(`底部空白 ${(ratio * 100).toFixed(0)}%，可考虑合并到相邻页`)
+        else if (!isFrame && !centered && ratio > 0.2) warnings.push(`底部空白 ${(ratio * 100).toFixed(0)}%`)
       }
       next[i] = { errors, warnings }
     }
@@ -424,6 +519,52 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     void waitImages().then(() => { if (alive) runGate() })
     return () => { alive = false }
   }, [script, themeId, mode, fullPages])
+
+  /** 实测块高与页面容量：字体就绪后重测（回退字体会把高度量错），图片加载后再测一次 */
+  useLayoutEffect(() => {
+    if (!open || mode !== 'full') return
+    let alive = true
+    let raf = 0
+    const read = (): void => {
+      const host = measureHostRef.current
+      if (!host || !alive) return
+      const heights = new Map<DocBlock, number>()
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('[data-mh]'))) {
+        const b = measureBlocks[Number(el.dataset.mh)]
+        const h = el.getBoundingClientRect().height
+        if (b && h > 0) heights.set(b, h)
+      }
+      const titleHeights = new Map<string, number>()
+      for (const el of Array.from(host.querySelectorAll<HTMLElement>('[data-mt]'))) {
+        const idx = Number(el.dataset.mt)
+        const t2 = measureTitles[idx]
+        const h = el.getBoundingClientRect().height
+        if (t2 && h > 0) titleHeights.set(t2, h)
+      }
+      const capNo = (host.querySelector('[data-cap="no"] [data-card-content]') as HTMLElement | null)?.clientHeight || 0
+      const capWith = (host.querySelector('[data-cap="title"] [data-card-content]') as HTMLElement | null)?.clientHeight || 0
+      if (capNo < 240) return
+      const one = titleHeights.get('量') || 0
+      // 图片加载/重渲染会重复触发测量：几何没变时不要 setState（否则会重新分页 + 全量门禁）
+      const sig = JSON.stringify([Array.from(heights.values()), capNo, capWith, Array.from(titleHeights.entries()), one])
+      if (sig === lastMeasureSig.current) return
+      lastMeasureSig.current = sig
+      setMeasured({ themeId, m: { blockH: (b) => heights.get(b), capNoTitle: capNo, capWithTitle: capWith || capNo, titleH: (t2) => titleHeights.get(t2), oneLineTitle: one } })
+    }
+    const schedule = (): void => { cancelAnimationFrame(raf); raf = requestAnimationFrame(read) }
+    schedule()
+    void document.fonts.ready.then(() => { if (alive) schedule() })
+    const host = measureHostRef.current
+    const imgs = host ? Array.from(host.querySelectorAll('img')) : []
+    for (const img of imgs) {
+      if (!img.complete) { img.addEventListener('load', schedule); img.addEventListener('error', schedule) }
+    }
+    return () => {
+      alive = false
+      cancelAnimationFrame(raf)
+      for (const img of imgs) { img.removeEventListener('load', schedule); img.removeEventListener('error', schedule) }
+    }
+  }, [open, mode, themeId, measureBlocks, measureTitles])
   // 换模式/主题/文稿后旧的导出结果与门禁结果失效，清掉避免误导（旧 gate 还会让导出误跳页）
   useEffect(() => { setGate({}); setExportMsg(''); setPaths([]) }, [mode, themeId, title])
 
@@ -438,6 +579,15 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     setExportMsg('')
     try {
       await document.fonts.ready
+      // 导出前等图片解码完再量门禁：图片未加载时高度为 0，门禁会放行而 toPng 拍到被裁的内容
+      const imgs = Array.from(document.querySelectorAll('[data-card-studio] img')) as HTMLImageElement[]
+      await Promise.race([
+        Promise.all(imgs.map((img) => (img.complete ? Promise.resolve() : new Promise<void>((res) => {
+          img.addEventListener('load', () => res(), { once: true })
+          img.addEventListener('error', () => res(), { once: true })
+        })))),
+        new Promise<void>((res) => setTimeout(res, 6000))
+      ])
       const nodes = Array.from({ length: activeCount }, (_, i) => pageRefs.current[i])
       // 导出前现场重测：编辑/切换后 state 里的 gate 可能是旧的
       const liveGate = measureGate()
@@ -521,6 +671,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   const previewScale = 0.27
 
   return (
+    <BrandCtx.Provider value={brand}>
     <div data-solid onClick={() => { if (!busy && !exporting) onClose() }} style={{ position: 'fixed', inset: 0, zIndex: 270, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
       <motion.div data-card-studio variants={overlayPop} initial="initial" animate="animate" onClick={(e) => e.stopPropagation()} style={{ width: 'min(1060px, 95vw)', height: 'min(820px, 92vh)', display: 'flex', flexDirection: 'column', ...surface.overlay(), overflow: 'hidden' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '11px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
@@ -546,6 +697,31 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
                 {CARD_THEMES.map((t) => <Chip key={t.id} active={themeId === t.id} onClick={() => { if (!exporting && !busy) setThemeId(t.id) }} title={t.hint} style={{ fontSize: 10, opacity: exporting ? 0.5 : 1, pointerEvents: exporting ? 'none' : undefined }}>{t.label}</Chip>)}
               </div>
             </div>
+            <div>
+              <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>强调色 · 与版式自由组合</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
+                {ACCENT_PRESETS.map((p) => {
+                  const active = accentId === p.id
+                  const swatch = p.id === 'auto' ? baseTheme.accent : (baseTheme.mode === 'dark' ? p.dark : p.light)
+                  return (
+                    <button key={p.id} type="button" title={p.label} aria-label={`强调色 ${p.label}`} disabled={exporting || busy} onClick={() => setAccentId(p.id)}
+                      style={{
+                        width: 19, height: 19, padding: 0, borderRadius: 999, cursor: exporting || busy ? 'default' : 'pointer',
+                        border: active ? `2px solid ${ink(1)}` : `1px solid ${hairline(0.22)}`,
+                        boxShadow: active ? `0 0 0 2px ${fill(1)}` : 'none',
+                        background: p.id === 'auto' ? `linear-gradient(135deg, ${baseTheme.accent} 50%, ${baseTheme.ink} 50%)` : swatch,
+                        display: 'grid', placeItems: 'center', fontSize: 8.5, fontWeight: 800, color: p.id === 'auto' ? 'transparent' : '#fff',
+                        opacity: exporting ? 0.5 : 1
+                      }}>{p.id === 'auto' ? '' : ''}</button>
+                  )
+                })}
+                <span style={{ fontSize: 9, color: ink(3), marginLeft: 2 }}>{ACCENT_PRESETS.find((p) => p.id === accentId)?.label || '随主题'}</span>
+              </div>
+            </div>
+            <div>
+              <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>页脚署名</div>
+              <Input value={brand} onChange={(v) => setBrand(String(v).slice(0, 18))} placeholder="AGENTIC ISLAND" style={{ width: '100%', fontSize: 10 }} />
+            </div>
             {mode === 'brief' ? (
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting}>{busy ? '编排中…' : 'AI 编排卡片'}</Button>
@@ -562,7 +738,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
                 <div style={{ color: ink(3), marginTop: 3 }}>{rejected.slice(0, 3).join('；')}</div>
               </div>
             )}
-            {script && (
+            {!usingFull && script && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: 1, minHeight: 0 }}>
                 <div style={{ ...text.overline(), fontSize: 9 }}>逐页编辑（改动即时生效）</div>
                 <div className="ai-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 7 }}>
@@ -614,13 +790,36 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             </div>
             <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: `0.5px solid ${hairline(0.1)}` }}>
               <span className="ai-scroll" style={{ flex: 1, minWidth: 0, fontSize: 10, color: exportMsg.startsWith('✓') && !exportMsg.includes('跳过') ? sem.calm : exportMsg ? sem.warn : ink(3), lineHeight: 1.4, maxHeight: 30, overflowY: 'auto' }}>{exportMsg || (usingFull ? `${fullPages.pages.length} 张 · 全文完整分页 · 导出 2160×2880` : script ? `${script.pages.length} 张 · 导出 2160×2880 高清 PNG` : '尚未生成脚本')}</span>
-              {paths.length > 0 && <Button sm icon={FolderOpen} onClick={() => island.shortcutOpen(paths[0].replace(/[\/][^\/]+$/, ''))}>打开文件夹</Button>}
+              {paths.length > 0 && <Button sm icon={FolderOpen} onClick={() => island.shortcutOpen(dirOf(paths[0]))}>打开文件夹</Button>}
               <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
             </div>
           </div>
         </div>
       </motion.div>
       <div aria-hidden style={{ position: 'fixed', left: -99999, top: 0, pointerEvents: 'none' }}>
+        {/* 实测度量：两种页面骨架量内容区容量，整列块量真实高度（visibility:hidden 仍参与布局） */}
+        {usingFull && (
+          <div ref={measureHostRef} data-card-measure style={{ width: W, visibility: 'hidden' }}>
+            <div data-cap="no" style={{ width: W, height: H }}>
+              <ContentArt page={{ k: 'content', blocks: [], est: 0 }} theme={theme} series="容量" n={2} total={9} />
+            </div>
+            <div data-cap="title" style={{ width: W, height: H }}>
+              <ContentArt page={{ k: 'content', title: '量', blocks: [], est: 0 }} theme={theme} series="容量" n={2} total={9} />
+            </div>
+            <div style={{ width: contentW, marginLeft: contentPad, fontFamily: fontOf(theme), color: theme.ink }}>
+              {measureBlocks.map((b, i) => (
+                <div key={i} data-mh={i} style={{ display: 'flow-root' }}><CardBlockView b={b} t={theme} fs={bodyFs} /></div>
+              ))}
+            </div>
+            <div style={{ width: contentW, marginLeft: contentPad, fontFamily: fontOf(theme), color: theme.ink }}>
+              {measureTitles.map((t2, i) => (
+                <div key={i} data-mt={i} style={{ display: 'flow-root' }}>
+                  <h2 style={{ fontSize: theme.serif ? 48 : 44, lineHeight: 1.28, fontWeight: 900, letterSpacing: '-0.015em', margin: 0, overflowWrap: 'anywhere' }}>{t2}</h2>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {usingFull
           ? fullPages.pages.map((p, i) => (
             <ContentArt key={'f' + i} page={p} theme={theme} series={fullPages.series} n={i + 1} total={fullPages.pages.length} nodeRef={(node) => { pageRefs.current[i] = node }} />
@@ -630,5 +829,6 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           ))}
       </div>
     </div>
+    </BrandCtx.Provider>
   )
 }

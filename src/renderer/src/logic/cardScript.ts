@@ -32,7 +32,7 @@ export interface CardScriptResult {
 }
 
 export interface CardTheme {
-  id: 'paper' | 'signal' | 'ink' | 'editorial'
+  id: 'paper' | 'signal' | 'ink' | 'editorial' | 'mist' | 'cream'
   label: string
   hint: string
   /** 版式签名（不只是配色）：横向/纵向页边距、装饰线语言、序号形态 */
@@ -56,8 +56,31 @@ export const CARD_THEMES: CardTheme[] = [
   { id: 'paper', label: '静纸', hint: '暖纸 + 衬线大字 + 朱砂点睛，读书与随笔', padX: 76, padY: 80, ornament: 'rule', numeral: 'han', bg: '#f7f2ea', ink: '#2f2a24', sub: '#7a6f60', accent: '#b5322a', soft: '#fffdf8', rule: '#e4dccd', serif: true, mode: 'light' },
   { id: 'signal', label: '实证', hint: '奶白档案纸 + 电蓝，AI/教程/数据', padX: 64, padY: 84, ornament: 'ticks', numeral: 'zero', bg: '#f7f6f2', ink: '#1e2731', sub: '#6b7784', accent: '#2f5ea7', soft: '#eef2f6', rule: '#d9dce2', serif: false, mode: 'light' },
   { id: 'ink', label: '墨黑', hint: '近黑底 + 琥珀，科技与观点', padX: 88, padY: 96, ornament: 'frame', numeral: 'slash', bg: '#141414', ink: '#e8e6e1', sub: '#9a958a', accent: '#f0b429', soft: '#1e1e1e', rule: '#333', serif: false, mode: 'dark' },
-  { id: 'editorial', label: '杂志白', hint: '留白最大的编辑排版，松绿点睛', padX: 104, padY: 112, ornament: 'column', numeral: 'roman', bg: '#faf9f6', ink: '#1a1a1a', sub: '#737373', accent: '#0e7d5e', soft: '#f1f4ef', rule: '#e2ded4', serif: true, mode: 'light' }
+  { id: 'editorial', label: '杂志白', hint: '留白最大的编辑排版，松绿点睛', padX: 104, padY: 112, ornament: 'column', numeral: 'roman', bg: '#faf9f6', ink: '#1a1a1a', sub: '#737373', accent: '#0e7d5e', soft: '#f1f4ef', rule: '#e2ded4', serif: true, mode: 'light' },
+  { id: 'mist', label: '雾青', hint: '冷雾底 + 青绿细线，教程与工具笔记', padX: 82, padY: 88, ornament: 'ticks', numeral: 'zero', bg: '#eef2f2', ink: '#1f2a2a', sub: '#647575', accent: '#2f7d7a', soft: '#f8fbfb', rule: '#d5dede', serif: false, mode: 'light' },
+  { id: 'cream', label: '奶油', hint: '奶油纸 + 赭石，长文与书摘', padX: 86, padY: 98, ornament: 'rule', numeral: 'han', bg: '#fbf4e6', ink: '#2e2718', sub: '#7d6f52', accent: '#b07a2a', soft: '#fffaf0', rule: '#eadfc8', serif: true, mode: 'light' }
 ]
+
+/** 强调色预设：同一套版式换强调色 = 换气质；深色主题选亮一档的变体保证对比度 */
+export interface AccentPreset { id: string; label: string; light: string; dark: string }
+export const ACCENT_PRESETS: AccentPreset[] = [
+  { id: 'auto', label: '随主题', light: '', dark: '' },
+  { id: 'vermilion', label: '朱砂', light: '#b5322a', dark: '#ef6a5a' },
+  { id: 'indigo', label: '靛蓝', light: '#2f5ea7', dark: '#7fa8e8' },
+  { id: 'pine', label: '松绿', light: '#0e7d5e', dark: '#5fc7a5' },
+  { id: 'amber', label: '琥珀', light: '#b07a2a', dark: '#f0b429' },
+  { id: 'plum', label: '紫檀', light: '#7a4b8f', dark: '#c39ada' },
+  { id: 'berry', label: '莓红', light: '#b03a5b', dark: '#ef8fae' },
+  { id: 'slate', label: '岩灰', light: '#4a5568', dark: '#a9b6c9' },
+  { id: 'olive', label: '橄榄', light: '#6b7a3a', dark: '#b9c98a' }
+]
+
+/** 取主题在该强调色预设下的实际强调色（auto=主题自带；深色主题用亮变体） */
+export function accentOf(theme: CardTheme, presetId: string): string {
+  const p = ACCENT_PRESETS.find((x) => x.id === presetId)
+  if (!p || p.id === 'auto') return theme.accent
+  return theme.mode === 'dark' ? p.dark : p.light
+}
 
 /* ---------------- 校验 ---------------- */
 
@@ -236,6 +259,13 @@ export interface FullPage {
   k: 'cover' | 'content' | 'end'
   /** 封面标题 / 章节标题 / 结尾标题 */
   title?: string
+  /** 封面：本期看点（章节标题，最多 3 条）与导语（首段前 90 字） */
+  lines?: string[]
+  lead?: string
+  /** 结尾页：文末金句（逐字取自原文最后一段）与阅读数据 */
+  quote?: string
+  chars?: number
+  minutes?: number
   /** 该页完整内容块（文档模型原样块，保留结构：标题/列表/引用/代码/表格/图片/公式） */
   blocks: DocBlock[]
   /** 预估占用高度（px，渲染后由机器门禁实测复核） */
@@ -256,23 +286,26 @@ const visualLines = (text: string, charsPerLine: number): number => {
   return Math.max(1, Math.ceil(units / charsPerLine))
 }
 
-/** 块的卡片高度估算（30px 正文 / 50px 行高 / 30 字每行）——与卡片实际字号同步 */
+/** 块的卡片高度估算（30px 正文 / 50px 行高 / 31 字每行）——与卡片实际字号同步。
+ *  真实分页优先用渲染层实测值（CardMeasure）；这里只做无 DOM 场景的兜底。
+ *  注意标题/引用/列表的估值必须贴近 CardBlockView 的真实 CSS（曾把 48px 标题估成 120px，
+ *  导致每页只装六成内容、下半页整片空白）。 */
 function estBlock(b: DocBlock): number {
   // 图片可能没有 alt：必须在「空文本=0」之前处理，否则整块被当成 0 高
-  if (b.k === 'img') return 560
+  if (b.k === 'img') return 580
   const body = blockText(b)
   if (!body.trim()) return 0
-  if (b.k === 'h') return 70 + visualLines(body, 16) * 56
-  if (b.k === 'list') return b.items.reduce((sum, it) => sum + visualLines(inlineSrcText(it.text), 26) * 50 + 14, 14)
-  if (b.k === 'quote') return b.lines.reduce((sum, l) => sum + visualLines(inlineSrcText(l), 28) * 50, 36)
-  if (b.k === 'code') return (b.code.split('\n').length + 2) * 42
-  if (b.k === 'table') return ((b.rows?.length || 0) + 2) * 50
+  if (b.k === 'h') return 38 + visualLines(body, 21) * 54
+  if (b.k === 'list') return b.items.reduce((sum, it) => sum + visualLines(inlineSrcText(it.text), 30) * 48 + 14, 20)
+  if (b.k === 'quote') return b.lines.reduce((sum, l) => sum + visualLines(inlineSrcText(l), 28) * 47, 20)
+  if (b.k === 'code') return b.code.split('\n').length * 42 + 52
+  if (b.k === 'table') return ((b.rows?.length || 0) + 1) * 52 + 60
   if (b.k === 'math') return 90
-  return visualLines(body, 30) * 50 + 20
+  return visualLines(body, 31) * 50 + 20
 }
 
-/** 单块是否超高（超了就按类型切分，绝不靠封顶把溢出藏起来） */
-const tooTall = (b: DocBlock): boolean => estBlock(b) > 560
+/** 单块是否超高（超了才按类型切分，绝不靠封顶把溢出藏起来） */
+const tooTall = (b: DocBlock, limit: number): boolean => estBlock(b) > limit
 
 /** 段落按句切分；无标点的超长串按字数硬切（保证每片 ≤ max 字） */
 function splitParagraph(text: string, max = 280): string[] {
@@ -293,52 +326,100 @@ function splitParagraph(text: string, max = 280): string[] {
   return out.length ? out : [text]
 }
 
-/** 把一个块切成多个不超高的块（段落按句、代码按行、表格按行、列表按项、引用按行） */
-function splitBlock(b: DocBlock): DocBlock[] {
-  if (!tooTall(b)) return [b]
+/** 把一个块切成多个不超高的块（段落按句、代码按行、表格按行、列表按项、引用按行）。
+ *  limit 由调用方决定：实测模式下只有「单块高于整页容量」才切，避免无谓碎片。 */
+function splitBlock(b: DocBlock, limit = 560): DocBlock[] {
+  if (!tooTall(b, limit)) return [b]
   if (b.k === 'p') return splitParagraph(b.text).map((text) => ({ ...b, text }))
   if (b.k === 'code') {
-    const lines = b.code.split('\n')
-    const per = 22
+    // 超长单行（压缩后的 JSON/JS）先按可视宽度折断：卡片是展示层，字符一个不丢；
+    // 不折断的话一行就能占满 2-3 页，按行数切完全无效，门禁只能报溢出并跳过该页。
+    const lines = b.code.split(String.fromCharCode(10)).flatMap((line) => {
+      const chars = [...line]
+      if (chars.length <= 36) return [line]
+      const parts: string[] = []
+      for (let i = 0; i < chars.length; i += 36) parts.push(chars.slice(i, i + 36).join(''))
+      return parts
+    })
+    const per = 12
     const out: DocBlock[] = []
-    for (let i = 0; i < lines.length; i += per) out.push({ ...b, code: lines.slice(i, i + per).join('\n') })
+    for (let i = 0; i < lines.length; i += per) out.push({ ...b, code: lines.slice(i, i + per).join(String.fromCharCode(10)) })
     return out
   }
   if (b.k === 'table') {
     const rows = b.rows || []
-    const per = 14
+    const per = 8
     const out: DocBlock[] = []
     for (let i = 0; i < rows.length; i += per) out.push({ ...b, rows: rows.slice(i, i + per) })
     return out
   }
   if (b.k === 'list') {
-    const per = 8
+    // 单条超长列表项按句切分（任务项保持原样：拆成多个勾选框会改变语义）
+    const items = b.items.flatMap((it) => ([...it.text].length <= 220 || it.task ? [it] : splitParagraph(it.text, 180).map((text) => ({ ...it, text }))))
+    const per = 6
     const out: DocBlock[] = []
-    for (let i = 0; i < b.items.length; i += per) out.push({ ...b, items: b.items.slice(i, i + per), start: b.start + i })
+    for (let i = 0; i < items.length; i += per) out.push({ ...b, items: items.slice(i, i + per), start: b.start + i })
     return out
   }
   if (b.k === 'quote') {
-    const per = 8
+    // 单行超长引用按句切分，避免"一行引用占满三页"
+    const lines = b.lines.flatMap((line) => ([...line].length <= 220 ? [line] : splitParagraph(line, 180)))
+    const per = 6
     const out: DocBlock[] = []
-    for (let i = 0; i < b.lines.length; i += per) out.push({ ...b, lines: b.lines.slice(i, i + per) })
+    for (let i = 0; i < lines.length; i += per) out.push({ ...b, lines: lines.slice(i, i + per) })
     return out
   }
   return [b]
 }
 
-/** 全文分页：完整原文按「章节 + 视觉高度」切页，结构块原样保留；一字不删、不提炼 */
-export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?: number } = {}): FullScript {
-  // 内容区可视约 1050px（1440 - 上下内边距 - 眉标 - 页脚）；820 留出标题与呼吸
-  const budget = opts.budget ?? 980
+/** 渲染层实测结果（纯逻辑分页的「眼睛」）：
+ *  - blockH：每个原始块在卡片内容宽度下的真实高度（含外边距）；
+ *  - capNoTitle / capWithTitle：无 / 有页标题时内容区的真实可用高度。
+ *  估算与真实 CSS 一旦漂移就会造成「每页只装一半、下半页空白」，所以实际分页必须用实测。 */
+export interface CardMeasure {
+  blockH: (b: DocBlock) => number | undefined
+  capNoTitle: number
+  capWithTitle: number
+  /** 章节标题按真实宽度折行后的高度（含 1 行基准），用于从容量里扣掉多出来的标题行 */
+  titleH?: (text: string) => number | undefined
+  oneLineTitle?: number
+}
+
+/** 全文分页：完整原文按「章节 + 实测高度」切页，结构块原样保留；一字不删、不提炼
+ *
+ *  分页顺序：先把块装进当前页，装不下才换页。章节标题优先留在当前页（作为页内小标题），
+ *  只有「标题 + 两行正文」都放不下才另起一页。单块只有高于整页容量才切分——
+ *  不再按固定 560px 把正常段落切碎，避免出现「一页只有三句话」的空页。 */
+export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?: number; measure?: CardMeasure } = {}): FullScript {
+  // 无实测时的兜底容量：1440 - 上下内边距 - 眉标 - 页脚 - 标题 - 间距，宽 1080 版式约 1040px
+  const budget = opts.budget ?? 1040
+  const capNo = Math.max(260, opts.measure?.capNoTitle || budget)
+  const capWith = Math.max(220, opts.measure?.capWithTitle || budget)
   const prose = proseOf(blocks).filter((b) => b.k !== 'hr')
   const totalChars = [...prose.map(blockText).join('')].length
   const cut = (v: string, max: number): string => { const a = [...v]; return a.length <= max ? v : a.slice(0, max).join('') + '…' }
   const series = cut(title, 12) || '全文卡片'
-  const pages: FullPage[] = [{ k: 'cover', title: cut(title, 22) || series, blocks: [], est: 0 }]
+  const coverLines = prose
+    .filter((b) => b.k === 'h' && b.level === 2)
+    .map((b) => blockText(b).trim())
+    .filter((t2) => t2 && squash(t2) !== squash(title))
+    .slice(0, 3)
+    .map((t2) => cut(t2, 16))
+  const coverLead = (() => {
+    const first = prose.find((b) => b.k === 'p' && blockText(b).trim().length >= 20)
+    return first ? cut(blockText(first).trim(), 86) : ''
+  })()
+  const pages: FullPage[] = [{ k: 'cover', title: cut(title, 22) || series, blocks: [], est: 0, lines: coverLines, lead: coverLead || undefined, chars: totalChars, minutes: Math.max(1, Math.round(totalChars / 400)) }]
+  const hOf = (b: DocBlock): number => opts.measure?.blockH(b) ?? estBlock(b)
   let cur: DocBlock[] = []
   let curH = 0
   let curTitle = ''
+  let curTitleBlock: DocBlock | null = null
+  let curTitleExtra = 0
   let firstBlockSeen = false
+  const oneLineTitle = opts.measure?.oneLineTitle || 0
+  // 标题折成多行时内容区容量要相应扣减（否则长章节标题页会溢出）
+  const cap = (): number => (curTitle ? Math.max(220, capWith - curTitleExtra) : capNo)
   const flush = (): void => {
     // 只有标题没有内容的页也要落页（否则连续标题/文末标题会丢）
     if (!cur.length && !curTitle) return
@@ -346,6 +427,8 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     cur = []
     curH = 0
     curTitle = ''
+    curTitleBlock = null
+    curTitleExtra = 0
   }
   for (const raw of prose) {
     // 首个 h1 且与文章标题一致 = 文章题目：封面已展示，跳过；其余标题一律保留
@@ -356,21 +439,60 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     firstBlockSeen = true
     if (raw.k === 'h' && raw.level <= 2) {
       const t2 = blockText(raw)
-      const titleH = 70 + visualLines(t2, 16) * 56
-      if (curH > 0 && curH + titleH + 240 > budget) flush()
-      if (!cur.length && !curTitle) { curTitle = t2; curH += titleH; continue }
+      const inPageH = hOf(raw)
+      // 留在当前页至少要有「标题 + 两行正文」的空间；否则另起一页当页标题
+      if (curH > 0 && curH + inPageH + 140 > cap()) flush()
+      if (!cur.length && !curTitle) {
+        curTitle = t2
+        curTitleBlock = raw
+        const measured = opts.measure?.titleH?.(t2) || oneLineTitle
+        curTitleExtra = Math.max(0, measured - oneLineTitle)
+        continue
+      }
       // 页内已有内容：作为页内小标题保留（结构不丢）
-      cur.push(raw); curH += titleH
+      cur.push(raw); curH += inPageH
       continue
     }
-    for (const b of splitBlock(raw)) {
-      const h = estBlock(b)
-      if (curH + h > budget && (cur.length || curTitle)) flush()
+    const rawH = hOf(raw)
+    // 只有一块单独都装不下一页时才切分；切出的碎片按估值比例分摊实测高度
+    const pieces = rawH > capNo - 16 ? splitBlock(raw, 0) : [raw]
+    const estRaw = Math.max(1, estBlock(raw))
+    for (const b of pieces) {
+      const h = pieces.length === 1 ? rawH : Math.max(40, Math.round(rawH * (estBlock(b) / estRaw)))
+      // 页首标题 + 首块放不下时，不要把标题单独留成一页：能降级为页内标题就降级
+      if (!cur.length && curTitle && curTitleBlock && h > cap()) {
+        const th = hOf(curTitleBlock)
+        if (th + h <= capNo) {
+          cur.push(curTitleBlock)
+          curH += th
+          curTitle = ''
+          curTitleBlock = null
+          curTitleExtra = 0
+        }
+      }
+      if (curH + h > cap() && (cur.length || curTitle)) flush()
       cur.push(b)
       curH += h
     }
   }
   flush()
-  pages.push({ k: 'end', title: '读完了', blocks: [], est: 0 })
+  // 结尾页不是「空白页」：放文末金句 + 字数/页数/阅读时长，构图才完整
+  const tailQuote = (() => {
+    for (let i = prose.length - 1; i >= 0; i--) {
+      const b = prose[i]
+      if (b.k !== 'p' && b.k !== 'quote') continue
+      const raw = b.k === 'quote' ? (b.lines[b.lines.length - 1] || '') : b.text
+      const t = inlineSrcText(raw).trim()
+      if ([...t].length < 4) continue
+      const sents = t.split(/(?<=[。！？!?])/).filter((x) => x.trim())
+      let q = (sents[sents.length - 1] || t).trim()
+      const a = [...q]
+      // 超长句从开头截（不从中间切），并补省略号，保证读起来是完整的半句
+      if (a.length > 52) q = a.slice(0, 51).join('') + '…'
+      return q
+    }
+    return ''
+  })()
+  pages.push({ k: 'end', title: '读完了', blocks: [], est: 0, quote: tailQuote || undefined, chars: totalChars, minutes: Math.max(1, Math.round(totalChars / 400)) })
   return { series, pages, totalChars }
 }

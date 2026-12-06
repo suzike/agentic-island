@@ -21,7 +21,9 @@ import type { StickyNote } from '../types'
 import { NOTE_COLORS, colorOf, noteTextLength } from '../logic/noteAi'
 import { imageToCompactDataUrl, selectLocalFiles } from '../logic/files'
 import { buildGraph } from '../logic/noteLinks'
-import { escHtml, mdToHtml } from '../logic/mdHtml'
+import { escHtml } from '../logic/mdHtml'
+import { parseDoc } from '../logic/docModel'
+import { buildWechat, wxTheme } from '../logic/wechatHtml'
 import { NOTE_POWER_ACTIONS, runNotePowerAction, type NotePowerGroup } from '../logic/notePower'
 import { island } from '../bridge'
 import { Markdown, Collapsible } from './Markdown'
@@ -212,6 +214,27 @@ const aiPanel: React.CSSProperties = {
   border: `0.5px solid ${hairline(0.1)}`
 }
 
+/** 便签阅读浮层的纸张：6 种底色，glass = 跟随便签色的玻璃拟态（默认） */
+const READ_OVERLAY_PAPERS: Array<{ id: string; label: string; bg: string | null; light: boolean }> = [
+  { id: 'glass', label: '玻璃', bg: null, light: false },
+  { id: 'paper', label: '暖纸', bg: '#f7f2ea', light: true },
+  { id: 'ivory', label: '象牙', bg: '#fbfaf6', light: true },
+  { id: 'mist', label: '雾蓝', bg: '#edf3f6', light: true },
+  { id: 'sage', label: '松笺', bg: '#eef2ea', light: true },
+  { id: 'cream', label: '奶油', bg: '#fbf4e6', light: true }
+]
+
+/** 金句海报的视觉语言：6 套风格（不只跟随便签色），横版/竖版两种画幅 */
+type PosterStyleId = 'dusk' | 'paper' | 'ink' | 'cream' | 'sea' | 'signal'
+const POSTER_STYLES: Array<{ id: PosterStyleId; label: string; hint: string }> = [
+  { id: 'dusk', label: '暮色', hint: '便签色渐变 + 白色大字' },
+  { id: 'paper', label: '宣纸', hint: '暖纸 + 衬线 + 朱砂印章' },
+  { id: 'ink', label: '墨黑', hint: '黑底 + 金线细框' },
+  { id: 'cream', label: '奶油', hint: '奶油纸 + 赭石竖线' },
+  { id: 'sea', label: '海盐', hint: '雾青底 + 青绿圆光' },
+  { id: 'signal', label: '信号', hint: '档案白 + 电蓝刻度' }
+]
+
 export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [aiIds, setAiIds] = useState<number[] | null>(null) // AI 搜索结果（null=未启用）
@@ -289,8 +312,21 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   // 阅读模式：选中文字 → 浮动 AI 工具条（批注/总结/金句）；结果面板可插回便签
   const [readSel, setReadSel] = useState<{ text: string; x: number; y: number } | null>(null)
   const [readAiBusy, setReadAiBusy] = useState('')
-  const [readAiOut, setReadAiOut] = useState<{ title: string; md: string } | null>(null)
+  const [readAiOut, setReadAiOut] = useState<{ title: string; md: string; noteId: number } | null>(null)
   const readBodyRef = useRef<HTMLDivElement | null>(null)
+  const [readPaper, setReadPaper] = useState<string>(() => { try { return localStorage.getItem('island.noteReadPaper') || 'glass' } catch { return 'glass' } })
+  useEffect(() => { try { localStorage.setItem('island.noteReadPaper', readPaper) } catch { /* 忽略 */ } }, [readPaper])
+  const notePaper = READ_OVERLAY_PAPERS.find((x) => x.id === readPaper) || READ_OVERLAY_PAPERS[0]
+  /** 浅色纸必须把整棵浮层的墨色令牌切到深色（含选区工具条与 AI 结果面板），否则白底白字 */
+  const notePaperVars = (notePaper.light
+    ? {
+        '--ink-l': '0.22', '--ink-2-a': '0.68', '--ink-3-a': '0.5', '--ink-4-a': '0.34',
+        '--fill-l': '0.12', '--line-l': '0.12', '--accent-text-max-l': '0.55'
+      }
+    : {}) as React.CSSProperties
+  /** 打开/关闭阅读浮层：必须清空选区与 AI 结果，否则 A 便签的批注会串到 B */
+  const openRead = (n: StickyNote): void => { setReadSel(null); setReadAiOut(null); setReadAiBusy(''); setReadNote(n) }
+  const closeRead = (): void => { setReadNote(null); setReadSel(null); setReadAiOut(null); setReadAiBusy('') }
   const [recentOnly, setRecentOnly] = useState(false)
   const [noTagOnly, setNoTagOnly] = useState(false)
   // 多形态：灵感追加 / 速记收集箱 / 闪卡复习 / 放映 / 统计 / 稍后读 / AI 工具箱 / 金句海报
@@ -317,6 +353,19 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [toolOut, setToolOut] = useState('')
   const [topicQ, setTopicQ] = useState('')
   const [poster, setPoster] = useState<{ note: StickyNote; quote: string } | null>(null)
+  const [posterStyle, setPosterStyle] = useState<PosterStyleId>('dusk')
+  const [posterTall, setPosterTall] = useState(false)
+  /** 海报用内置子集字体：canvas 不会等 @font-face，必须显式 load 后重绘一次 */
+  const [posterFonts, setPosterFonts] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void Promise.all([
+      document.fonts.load('600 54px "NotoSerifSC"'),
+      document.fonts.load('700 54px "NotoSansSC"'),
+      document.fonts.load('400 25px "NotoSerifSC"')
+    ]).then(() => { if (alive) setPosterFonts(true) }).catch(() => { if (alive) setPosterFonts(true) })
+    return () => { alive = false }
+  }, [])
   const taRef = useRef<HTMLTextAreaElement>(null)
 
   // 放映：自动翻页
@@ -399,42 +448,146 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     // id=null：这是新文档，工作台保存时走新增分支（曾用 Date.now() 伪造 id，结果永远落不进便签库）
     p.onOpenStudio({ id: null as unknown as number, emoji: '📚', title: `合集 · ${tagFilter}`, md, color: 'violet', tags: [tagFilter], createdAt: now, updatedAt: now })
   }
-  // 金句海报：AI 提金句 → canvas 渲染
+  // 金句海报：AI 提金句 → canvas 渲染；没有模型时本地挑一句（海报不该是「配了模型才能用」）
   const makePoster = async (n: StickyNote): Promise<void> => {
+    const local = ((): string => {
+      const body = aiText(n.md)
+      const sents = body.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter((x) => {
+        const len = [...x].length
+        return len >= 8 && len <= 46
+      })
+      if (!sents.length) return [...body.trim()].slice(0, 40).join('')
+      const score = (x: string): number => {
+        let v = 0
+        if (/[0-9]/.test(x)) v += 2
+        if (/[，、：]/.test(x)) v += 1
+        if (/(真正|本质|关键|必须|永远|其实|不要|才是|唯一|代价|自由|选择|野心|瓶颈)/.test(x)) v += 3
+        if ([...x].length > 32) v -= 1
+        return v
+      }
+      return sents.sort((a, b) => score(b) - score(a))[0]
+    })()
     try {
       const r = await p.onAI('从下面的内容里选出最有力量的一句金句（≤40 字），只输出这一句，不带引号。', aiText(n.md).slice(0, 3000))
-      if (r.ok && r.text) setPoster({ note: n, quote: r.text.trim().split('\n')[0].slice(0, 60) })
-      else flash(r.error || '提取金句失败')
-    } catch (err) {
-      flash(`提取金句失败：${err instanceof Error ? err.message : String(err)}`)
+      const q = r.ok && r.text ? r.text.trim().split(String.fromCharCode(10))[0].slice(0, 60) : local
+      if (!q) { flash('这条便签还没有可以作海报的正文'); return }
+      if (!(r.ok && r.text)) flash('未配置模型：已本地选取一句金句')
+      setPoster({ note: n, quote: q })
+    } catch {
+      if (local) { setPoster({ note: n, quote: local }); flash('AI 不可用：已本地选取一句金句') }
+      else flash('提取金句失败')
     }
   }
+  /** 金句海报渲染：6 套视觉语言 × 横/竖两画幅（不是只跟随便签色） */
   const renderPoster = (): string => {
     if (!poster) return ''
-    const W = 1080, H = 720
+    const W = 1080
+    const H = posterTall ? 1440 : 720
     const c = document.createElement('canvas'); c.width = W; c.height = H
     const ctx = c.getContext('2d')!
     const h = colorOf(poster.note.color)
-    const hex = (l: number, ch: number): string => `oklch(${l} ${ch} ${h})` // canvas 支持 oklch（Chromium 111+）
-    const g = ctx.createLinearGradient(0, 0, W, H)
-    g.addColorStop(0, hex(0.32, 0.09)); g.addColorStop(1, hex(0.16, 0.05))
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H)
-    const orb = ctx.createRadialGradient(W * 0.85, H * 0.15, 0, W * 0.85, H * 0.15, 420)
-    orb.addColorStop(0, 'rgba(255,255,255,.14)'); orb.addColorStop(1, 'rgba(255,255,255,0)')
-    ctx.fillStyle = orb; ctx.fillRect(0, 0, W, H)
-    ctx.fillStyle = hex(0.8, 0.13); ctx.font = '700 44px "Segoe UI"'; ctx.fillText('❝', 80, 160)
-    ctx.fillStyle = 'rgba(255,255,255,.94)'; ctx.font = '600 52px "Segoe UI","Microsoft YaHei"'
-    // 手动换行（每行 ~16 中文字符宽）
-    const words = [...poster.quote]; const lines: string[] = []; let cur = ''
-    for (const ch of words) { cur += ch; if (ctx.measureText(cur).width > W - 200) { lines.push(cur); cur = '' } }
+    const okl = (l: number, ch: number): string => `oklch(${l} ${ch} ${h})`
+    const sid = posterStyle
+    const serif = sid === 'paper' || sid === 'cream' || sid === 'ink'
+    const font = (weight: number, size: number): string => `${weight} ${size}px ${serif ? '"NotoSerifSC","SimSun",serif' : '"NotoSansSC","Microsoft YaHei",sans-serif'}`
+    let ink = '#f4f1e8'
+    let sub = 'rgba(244,241,232,.55)'
+    let accent = okl(0.8, 0.13)
+    let align: CanvasTextAlign = 'left'
+    const pad = posterTall ? 108 : 96
+
+    if (sid === 'dusk') {
+      const g = ctx.createLinearGradient(0, 0, W, H)
+      g.addColorStop(0, okl(0.32, 0.09)); g.addColorStop(1, okl(0.16, 0.05))
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H)
+      const orb = ctx.createRadialGradient(W * 0.85, H * 0.15, 0, W * 0.85, H * 0.15, 420)
+      orb.addColorStop(0, 'rgba(255,255,255,.14)'); orb.addColorStop(1, 'rgba(255,255,255,0)')
+      ctx.fillStyle = orb; ctx.fillRect(0, 0, W, H)
+    } else if (sid === 'ink') {
+      ctx.fillStyle = '#101010'; ctx.fillRect(0, 0, W, H)
+      ctx.strokeStyle = 'rgba(240,180,41,.5)'; ctx.lineWidth = 2
+      ctx.strokeRect(26, 26, W - 52, H - 52)
+      accent = '#f0b429'
+    } else if (sid === 'paper') {
+      ctx.fillStyle = '#f7f2ea'; ctx.fillRect(0, 0, W, H)
+      ink = '#2f2a24'; sub = '#7a6f60'; accent = '#b5322a'; align = 'center'
+      ctx.fillStyle = 'rgba(47,42,36,.18)'
+      ctx.fillRect(pad - 26, 62, W - (pad - 26) * 2, 1)
+      ctx.fillRect(pad - 26, H - 62, W - (pad - 26) * 2, 1)
+      // 纸纹噪点：固定伪随机，导出可复现
+      let seed = 20261206
+      const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+      for (let i = 0; i < 900; i++) {
+        ctx.fillStyle = `rgba(120,100,70,${0.02 + rnd() * 0.03})`
+        ctx.fillRect(rnd() * W, rnd() * H, 2, 2)
+      }
+      // 朱砂印章
+      ctx.fillStyle = '#b5322a'; ctx.fillRect(W - pad - 60, H - pad - 72, 64, 64)
+      ctx.fillStyle = '#fff'; ctx.font = font(700, 34); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      ctx.fillText('摘', W - pad - 28, H - pad - 40)
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'
+    } else if (sid === 'cream') {
+      ctx.fillStyle = '#fbf4e6'; ctx.fillRect(0, 0, W, H)
+      ink = '#2e2718'; sub = '#7d6f52'; accent = '#b07a2a'
+      ctx.fillStyle = '#b07a2a'; ctx.fillRect(pad - 34, 90, 6, H - 180)
+    } else if (sid === 'sea') {
+      ctx.fillStyle = '#eef4f5'; ctx.fillRect(0, 0, W, H)
+      ink = '#1f2a2a'; sub = '#5f7373'; accent = '#2e7d7a'
+      const glow = ctx.createRadialGradient(W * 0.82, H * 0.2, 20, W * 0.82, H * 0.2, posterTall ? 460 : 360)
+      glow.addColorStop(0, 'rgba(46,125,122,.18)'); glow.addColorStop(1, 'rgba(46,125,122,0)')
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H)
+    } else {
+      ctx.fillStyle = '#f5f6f2'; ctx.fillRect(0, 0, W, H)
+      ink = '#1e2731'; sub = '#6b7784'; accent = '#2f5ea7'
+      ctx.fillStyle = accent
+      for (let i = 0; i < 3; i++) ctx.fillRect(W - pad - i * 14, 64 + (i % 2) * 6, 2, 22)
+      ctx.fillStyle = 'rgba(30,39,49,.12)'
+      for (let i = 0; i < 7; i++) ctx.fillRect(pad, H - 96 - i * 9, 26, 1)
+    }
+
+    ctx.textAlign = align
+    const x = align === 'center' ? W / 2 : pad
+    // 引号
+    ctx.fillStyle = accent
+    ctx.font = font(700, posterTall ? 150 : 120)
+    ctx.globalAlpha = 0.9
+    ctx.fillText('“', align === 'center' ? W / 2 : pad - 8, posterTall ? 250 : 196)
+    ctx.globalAlpha = 1
+    // 正文：按画幅留白手动换行
+    const qSize = posterTall ? (serif ? 62 : 58) : (serif ? 54 : 50)
+    ctx.font = font(serif ? 600 : 700, qSize)
+    const maxW = W - pad * 2
+    const lines: string[] = []
+    let cur = ''
+    for (const ch of [...poster.quote]) {
+      const next = cur + ch
+      if (ctx.measureText(next).width > maxW && cur) { lines.push(cur); cur = ch } else cur = next
+    }
     if (cur) lines.push(cur)
-    lines.slice(0, 5).forEach((l, i) => ctx.fillText(l, 96, 250 + i * 78))
-    ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.font = '400 26px "Segoe UI"'
-    ctx.fillText(`—— ${poster.note.emoji} ${poster.note.title}`, 96, H - 90)
-    ctx.fillStyle = hex(0.75, 0.1); ctx.font = '600 22px "Segoe UI"'
-    ctx.fillText('Agentic-Island · 灵感便签', 96, H - 48)
+    const lineH = qSize * 1.42
+    let y = posterTall ? Math.max(360, (H - lines.length * lineH) / 2 + qSize * 0.2) : 300
+    ctx.fillStyle = ink
+    for (const line of lines.slice(0, posterTall ? 12 : 6)) { ctx.fillText(line, x, y); y += lineH }
+    // 出处与品牌
+    ctx.fillStyle = sub
+    ctx.font = font(400, 25)
+    const attrRaw = `—— ${poster.note.title}`
+    const attrMax = sid === 'paper' ? 24 : 34
+    const attrChars = [...attrRaw]
+    ctx.fillText(attrChars.length > attrMax ? attrChars.slice(0, attrMax).join('') + '…' : attrRaw, x, H - (posterTall ? 190 : 110))
+    ctx.fillStyle = accent
+    ctx.font = font(600, 21)
+    ctx.fillText('AGENTIC ISLAND · 灵感便签', x, H - (posterTall ? 140 : 62))
+    if (posterTall) {
+      ctx.fillStyle = sub
+      ctx.font = font(400, 19)
+      ctx.fillText([poster.note.emoji, poster.note.tags.slice(0, 2).join(' · ') || '随手记'].filter(Boolean).join(' '), x, H - 100)
+    }
     return c.toDataURL('image/png')
   }
+
+  /** 海报 dataURL 只在海报/风格/画幅/字体就绪变化时重算：渲染体里直接 toDataURL 会让每次重渲染都跑 PNG 编码 */
+  const posterUrl = useMemo(() => (poster ? renderPoster() : ''), [poster, posterStyle, posterTall, posterFonts])
 
   // ===== AI 工具箱（全库级）=====
   const runTool = async (key: string): Promise<void> => {
@@ -569,7 +722,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
       e.stopPropagation()
-      if (readNote) setReadNote(null)
+      if (readNote) closeRead()
       else if (flashOpen) setFlashOpen(false)
       else if (showOpen) setShowOpen(false)
       else if (poster) setPoster(null)
@@ -816,8 +969,12 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     flash('✓ 已创建副本')
   }
   const copyMd = (n: StickyNote): void => {
-    void navigator.clipboard?.writeText(`# ${n.emoji} ${n.title}\n\n${n.md}`).catch(() => {})
-    flash('✓ 已复制 Markdown')
+    const text = `# ${n.emoji} ${n.title}
+
+${n.md}`
+    void island.clipWriteRich(`<pre>${escHtml(text)}</pre>`, text)
+      .then((r) => flash(r.ok ? '✓ 已复制 Markdown 源码' : '复制失败：剪贴板没有写入'))
+      .catch(() => flash('复制失败'))
   }
   const exportOne = async (n: StickyNote): Promise<void> => {
     try {
@@ -909,18 +1066,18 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
 
   // ⑭ 复制富文本（粘进飞书/Word 保留排版）
   const copyRich = (n: StickyNote): void => {
-    const html = `<h3>${escHtml(n.emoji)} ${escHtml(n.title)}</h3>` + mdToHtml(n.md)
-    try {
-      const item = new ClipboardItem({
-        'text/html': new Blob([html], { type: 'text/html' }),
-        'text/plain': new Blob([`# ${n.title}\n\n${n.md}`], { type: 'text/plain' })
-      })
-      void navigator.clipboard.write([item]).catch(() => {})
-      flash('✓ 已复制富文本')
-    } catch {
-      void navigator.clipboard?.writeText(`# ${n.title}\n\n${n.md}`).catch(() => {})
-      flash('✓ 已复制 Markdown')
-    }
+    // 走公众号素排投影：划线/批注围栏不会以源码出现在复制的富文本里
+    const out = buildWechat(parseDoc(n.md), {
+      theme: wxTheme('plain'), title: n.title,
+      annotations: ['note', 'remark', 'ask', 'insight', 'summary', 'quotes', 'glossary', 'todo', 'ai'],
+      marks: true
+    })
+    const html = out.html
+    const text = out.plain
+    // 主进程写入：窗口失焦时渲染层 clipboard.write 会被拒（旧实现还把失败吞成成功）
+    void island.clipWriteRich(html, text)
+      .then((r) => flash(r.ok ? '✓ 已复制富文本' : '复制失败：剪贴板没有写入 HTML'))
+      .catch(() => flash('复制失败'))
   }
 
   // ③ 一键剪藏：读剪贴板里的网址，直接抓正文成便签
@@ -952,14 +1109,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           : '从下面内容里提炼 1-3 句最有价值的原句（可轻度精简），每句一行，用 Markdown 引用块（> 开头）。只输出引用块。'
       const r = await p.onAI(system, target)
       if (!r.ok || !r.text) { flash(r.error || `${label}失败`); return }
-      setReadAiOut({ title: label, md: r.text.trim() })
+      setReadAiOut({ title: label, md: r.text.trim(), noteId: note.id })
       setReadSel(null)
     } catch (err) {
       flash(`${label}失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { setReadAiBusy('') }
   }
   const insertReadAi = (): void => {
-    if (!readNote || !readAiOut) return
+    if (!readNote || !readAiOut || readAiOut.noteId !== readNote.id) return
+    if (readNote.locked) { flash('便签已锁定，先解锁再编辑'); return }
     const block = `\n\n## ${readAiOut.title}\n\n${readAiOut.md}`
     p.onPatch(readNote.id, (cur) => ({ md: `${cur.md.trimEnd()}${block}` }))
     setReadNote((prev) => (prev ? { ...prev, md: `${prev.md.trimEnd()}${block}` } : prev))
@@ -967,7 +1125,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     flash('✓ 已插入便签文末')
   }
   const saveReadAi = (): void => {
-    if (!readNote || !readAiOut) return
+    if (!readNote || !readAiOut || readAiOut.noteId !== readNote.id) return
     const now = Date.now()
     p.onAddNote({
       id: now, emoji: '🖍', title: `${readNote.title} · ${readAiOut.title}`.slice(0, 40), md: readAiOut.md,
@@ -1587,7 +1745,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           return (
             <motion.div key={n.id} variants={fadeScaleIn} initial={false} animate="animate" style={{ breakInside: 'avoid' }}>
             {dayHead}
-            <div id={'note-' + n.id} className="ai-card" tabIndex={0} role="group" aria-label={`便签：${n.title}`} onClick={selectMode ? () => toggleSel(n.id) : () => setReadNote(n)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selectMode) toggleSel(n.id); else setReadNote(n) } }} style={{ ...cardStyle(h, n.pinned), cursor: 'pointer', ...(sel ? { boxShadow: `0 0 0 1.5px oklch(0.85 0.14 ${h}), 0 0 0 4px oklch(0.82 0.14 ${h} / .3)` } : focusId === n.id ? { boxShadow: `0 0 0 1.5px oklch(0.82 0.14 ${h} / .9), 0 0 0 4px oklch(0.8 0.14 ${h} / .28)` } : {}) }}>
+            <div id={'note-' + n.id} className="ai-card" tabIndex={0} role="group" aria-label={`便签：${n.title}`} onClick={selectMode ? () => toggleSel(n.id) : () => openRead(n)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (selectMode) toggleSel(n.id); else openRead(n) } }} style={{ ...cardStyle(h, n.pinned), cursor: 'pointer', ...(sel ? { boxShadow: `0 0 0 1.5px oklch(0.85 0.14 ${h}), 0 0 0 4px oklch(0.82 0.14 ${h} / .3)` } : focusId === n.id ? { boxShadow: `0 0 0 1.5px oklch(0.82 0.14 ${h} / .9), 0 0 0 4px oklch(0.8 0.14 ${h} / .28)` } : {}) }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                 {selectMode && <span style={{ flex: 'none', width: 15, height: 15, borderRadius: 5, border: `1.5px solid oklch(0.7 0.1 ${h} / .6)`, background: sel ? `oklch(0.7 0.13 ${h})` : 'transparent', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>{sel && <Check size={9} strokeWidth={3.5} />}</span>}
                 <span style={{ fontSize: 15, lineHeight: 1.2 }}>{n.emoji}</span>
@@ -1603,7 +1761,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
               )}
               {layout === 'list' && <div style={{ color: ink(2), fontSize: FS.tiny, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{n.md.replace(/[#*`>[\]!-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120)}</div>}
               {layout === 'gallery' && cover && (
-                <img src={cover} alt="" onClick={(e) => { e.stopPropagation(); setReadNote(n) }} style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: R.sm, cursor: 'zoom-in', border: `0.5px solid ${hairline(0.1)}` }} />
+                <img src={cover} alt="" onClick={(e) => { e.stopPropagation(); openRead(n) }} style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: R.sm, cursor: 'zoom-in', border: `0.5px solid ${hairline(0.1)}` }} />
               )}
               {/* 卡上任务直接勾选（便签即轻待办） */}
               {!showTrash && layout !== 'gallery' && tasks.length > 0 && (
@@ -1645,7 +1803,8 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                     <Act icon={Sparkles} title="AI 增强（摘要/标签/润色/翻译/行动项…）" onClick={() => setAiMenuId(aiMenuId === n.id ? null : n.id)} color={`oklch(0.85 0.12 ${h})`} busy={noteAiBusy.startsWith(n.id + ':')} />
                     <Act icon={Plus} title="灵感追加（可 AI 增强）" onClick={() => { setAppendId(appendId === n.id ? null : n.id); setAppendText('') }} color={appendId === n.id ? `oklch(0.88 0.13 ${h})` : undefined} />
                     <Act icon={Bookmark} title={n.later ? '移出稍后读' : '加入稍后读队列'} onClick={() => p.onUpdate({ ...n, later: !n.later })} color={n.later ? sem.run : ink(4)} />
-                    <Act icon={Eye} title="阅读模式（大屏浮层）" onClick={() => setReadNote(n)} />
+                    <Act icon={Eye} title="阅读模式（大屏浮层）" onClick={() => openRead(n)} />
+                    <Act icon={Image} title="金句海报（6 种风格）" onClick={() => void makePoster(n)} color={`oklch(0.84 0.12 ${h})`} />
                     <Act icon={Pin} title={n.pinned ? '取消置顶' : '置顶'} onClick={() => p.onTogglePin(n.id)} />
                     <Act icon={Pencil} title={n.locked ? '已锁定：点击解锁' : '编辑'} onClick={() => { if (n.locked) { flash('便签已锁定，先用锁定图标解锁'); return } startEdit(n) }} color={n.locked ? ink(4) : undefined} />
                     <Act icon={Expand} title={n.locked ? '已锁定：先解锁再打开工作台' : '在 Markdown 工作台里打开'} onClick={() => { if (n.locked) { flash('便签已锁定，先用锁定图标解锁'); return } p.onOpenStudio(n) }} />
@@ -1702,14 +1861,26 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
 
       {/* 阅读模式浮层：大屏舒适排版（data-solid 保证命中检测放行点击） */}
       {readNote && toBody(
-        <motion.div data-solid onMouseDown={() => setReadNote(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 230, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(5px)' }}>
-          <motion.div onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(680px, 88vw)', maxHeight: '82vh', display: 'flex', flexDirection: 'column', borderRadius: R.overlay, overflow: 'hidden', ...surface.overlay(), background: `linear-gradient(165deg, ${tintSurface(String(colorOf(readNote.color)), .82)}, oklch(var(--overlay-l) var(--surface-c) var(--ths) / .98))`, border: `0.5px solid ${hairline(.14)}` }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '13px 18px', borderBottom: `0.5px solid ${hairline(0.09)}` }}>
+        <motion.div data-solid onMouseDown={closeRead} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 230, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(5px)', ...notePaperVars }}>
+          {(() => {
+            const rp = notePaper
+            const rBg = rp.bg || `linear-gradient(165deg, ${tintSurface(String(colorOf(readNote.color)), .82)}, oklch(var(--overlay-l) var(--surface-c) var(--ths) / .98))`
+            const rTitle = rp.light ? '#141414' : ink(1)
+            const rSub = rp.light ? 'rgba(0,0,0,.48)' : ink(3)
+            return (
+          <motion.div onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(680px, 88vw)', maxHeight: '82vh', display: 'flex', flexDirection: 'column', borderRadius: R.overlay, overflow: 'hidden', ...surface.overlay(), background: rBg, border: `0.5px solid ${hairline(rp.light ? .16 : .14)}` }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '13px 18px', borderBottom: `0.5px solid ${rp.light ? 'rgba(0,0,0,.1)' : hairline(0.09)}` }}>
               <span style={{ fontSize: 19 }}>{readNote.emoji}</span>
-              <span style={{ flex: 1, ...text.title(), fontWeight: 800 }}>{readNote.title}</span>
-              <span style={{ ...text.faint(), fontSize: FS.tiny - 1 }}>{noteTextLength(readNote.md)} 字 · {dayLabel(readNote.createdAt)}</span>
-              <Act icon={Pencil} title="编辑" onClick={() => { if (readNote.locked) { flash('便签已锁定，先解锁再编辑'); return } setReadNote(null); startEdit(readNote) }} color={ink(1)} />
-              <Act icon={X} title="关闭" onClick={() => setReadNote(null)} color={ink(3)} />
+              <span style={{ flex: 1, ...text.title(), fontWeight: 800, color: rTitle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{readNote.title}</span>
+              <span style={{ color: rSub, fontSize: FS.tiny - 1, flex: 'none' }}>{noteTextLength(readNote.md)} 字 · {dayLabel(readNote.createdAt)}</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 'none' }}>
+                {READ_OVERLAY_PAPERS.map((pp) => (
+                  <button key={pp.id} type="button" title={pp.label} aria-label={`阅读纸张 ${pp.label}`} onClick={() => setReadPaper(pp.id)}
+                    style={{ width: 15, height: 15, padding: 0, borderRadius: 999, cursor: 'pointer', border: readPaper === pp.id ? `2px solid ${accentText(0.9)}` : `1px solid ${rp.light ? 'rgba(0,0,0,.22)' : hairline(0.26)}`, background: pp.bg || `linear-gradient(135deg, oklch(0.62 0.12 ${colorOf(readNote.color)}), #1a1d24)` }} />
+                ))}
+              </div>
+              <Act icon={Pencil} title="编辑" onClick={() => { if (readNote.locked) { flash('便签已锁定，先解锁再编辑'); return } closeRead(); startEdit(readNote) }} color={rTitle} />
+              <Act icon={X} title="关闭" onClick={closeRead} color={rSub} />
             </div>
             <div
               ref={readBodyRef}
@@ -1728,14 +1899,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
               }}
               style={{ flex: 1, overflowY: 'auto', padding: '18px 26px 26px', fontSize: FS.subtitle, lineHeight: 1.75, userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text' }}
             >
-              <Markdown text={readNote.md} reader onWikiLink={(t) => { setReadNote(null); jumpToTitle(t) }} />
+              <Markdown text={readNote.md} reader light={rp.light} onWikiLink={(t) => { closeRead(); jumpToTitle(t) }} />
               {readNote.tags.length > 0 && (
                 <div style={{ display: 'flex', gap: 6, marginTop: 16 }}>
                   {readNote.tags.map((t) => <span key={t} style={chip(colorOf(readNote.color))}># {t}</span>)}
                 </div>
               )}
             </div>
-            {readAiOut && (
+            {readAiOut && readAiOut.noteId === readNote.id && (
               <div style={{ flex: 'none', maxHeight: '42%', overflowY: 'auto', padding: '12px 18px 14px', borderTop: `0.5px solid ${hairline(0.14)}`, background: fill(1) }} className="ai-scroll">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                   <span style={{ ...text.overline(), flex: 1 }}>{readAiOut.title}</span>
@@ -1744,10 +1915,12 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                   <Button sm variant="ghost" onClick={() => { void navigator.clipboard?.writeText(readAiOut.md).catch(() => {}) }}>复制</Button>
                   <Act icon={X} title="关闭结果" onClick={() => setReadAiOut(null)} color={ink(3)} />
                 </div>
-                <Markdown text={readAiOut.md} reader />
+                <Markdown text={readAiOut.md} reader light={notePaper.light} />
               </div>
             )}
           </motion.div>
+            )
+          })()}
           {readSel && (
             <div
               data-solid
@@ -1757,11 +1930,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
                 left: Math.max(8, Math.min(readSel.x, window.innerWidth - 360)),
                 top: Math.max(8, Math.min(readSel.y + 12, window.innerHeight - 56)),
                 display: 'flex', alignItems: 'center', gap: 4, padding: 5,
-                borderRadius: R.md, background: fill(4), border: `0.5px solid ${hairline(0.18)}`,
-                boxShadow: '0 10px 28px rgba(0,0,0,.42)'
+                borderRadius: R.md,
+                // 浅色纸下工具条可能浮在深色遮罩上：必须用不透明的浅色底，否则深墨按钮贴在深底上看不见
+                background: notePaper.light ? '#fbfaf6' : fill(4),
+                border: `0.5px solid ${notePaper.light ? 'rgba(0,0,0,.12)' : hairline(0.18)}`,
+                boxShadow: notePaper.light ? '0 10px 28px rgba(0,0,0,.2)' : '0 10px 28px rgba(0,0,0,.42)'
               }}
             >
-              {readSel.text && <Button sm variant="ghost" onClick={() => { void navigator.clipboard?.writeText(readSel.text).catch(() => {}); setReadSel(null) }}>复制</Button>}
+              {readSel.text && <Button sm variant="ghost" onClick={() => { void navigator.clipboard?.writeText(readSel.text).then(() => flash('✓ 已复制选区')).catch(() => flash('复制失败')); setReadSel(null) }}>复制</Button>}
               <Button sm variant="ghost" onClick={() => { window.getSelection()?.selectAllChildren(readBodyRef.current!); setReadSel({ ...readSel, text: readNote.md }) }}>全选</Button>
               {readSel.text && <Button sm variant="ghost" onClick={() => void readAi('annotate')}>{readAiBusy === 'annotate' ? '批注中…' : 'AI 批注'}</Button>}
               <Button sm variant="ghost" onClick={() => void readAi('summary')}>{readAiBusy === 'summary' ? '总结中…' : 'AI 总结'}</Button>
@@ -1829,12 +2005,21 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         )
       })())}
 
-      {/* 金句海报预览 + 保存 */}
+      {/* 金句海报预览 + 样式/画幅切换 + 保存 */}
       {poster && toBody((() => {
-        const url = renderPoster()
+        const url = posterUrl
         return (
-          <motion.div data-solid onMouseDown={() => setPoster(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 232, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14, background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
-            <motion.img onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" src={url} alt="金句海报" style={{ maxWidth: 'min(620px, 84vw)', maxHeight: '64vh', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
+          <motion.div data-solid onMouseDown={() => setPoster(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 232, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
+            <motion.img onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" src={url} alt="金句海报" style={{ maxWidth: 'min(620px, 84vw)', maxHeight: '58vh', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
+            <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 'min(700px, 90vw)' }}>
+              <span style={{ ...text.overline(), fontSize: 9, marginRight: 3 }}>风格</span>
+              {POSTER_STYLES.map((ps) => (
+                <Chip key={ps.id} active={posterStyle === ps.id} title={ps.hint} onClick={() => setPosterStyle(ps.id)} style={{ fontSize: 10 }}>{ps.label}</Chip>
+              ))}
+              <span style={{ width: 1, height: 16, background: hairline(0.18), margin: '0 5px' }} />
+              <Chip active={!posterTall} onClick={() => setPosterTall(false)} style={{ fontSize: 10 }}>横版 3:2</Chip>
+              <Chip active={posterTall} onClick={() => setPosterTall(true)} style={{ fontSize: 10 }}>竖版 3:4</Chip>
+            </div>
             <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 10 }}>
               <Button icon={Copy} onClick={() => { island.copyImage(url).then((r) => flash(r.ok ? '✓ 海报已复制' : `复制失败：${r.error || '未知错误'}`)).catch(() => flash('复制失败')) }}>复制</Button>
               <Button variant="primary" icon={Save} onClick={() => { void island.saveImage(url, `金句_${poster.note.title.slice(0, 10)}`).then((r) => flash(r.ok ? '✓ 已保存海报' : r.canceled ? '已取消保存' : `保存失败：${r.error || '未知错误'}`)).catch(() => flash('保存失败')) }}>保存 PNG</Button>

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, ClipboardItem as ElectronClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rm, stat, writeFile } from 'fs/promises'
@@ -2162,6 +2162,13 @@ function wireIpc(): void {
   const mdWritablePaths = new Set<string>()
   ipcMain.handle('open-md-file', async () => {
     try {
+      // 审计实例可用环境变量指定文件（原生打开框无法在自动化里关闭）
+      const auditMd = isAuditInstance() ? (process.env['AIISLAND_AUDIT_OPEN_MD'] || '').trim() : ''
+      if (auditMd) {
+        const content = await readFile(auditMd, 'utf8')
+        mdWritablePaths.add(auditMd)
+        return { ok: true, path: auditMd, name: basename(auditMd), content }
+      }
       const r = await showOwnedOpenDialog({ title: '打开 Markdown 文件', properties: ['openFile'], filters: [{ name: 'Markdown / 文本', extensions: ['md', 'markdown', 'txt', 'mdx'] }] })
       if (r.canceled || !r.filePaths[0]) return { ok: false }
       const path = r.filePaths[0]
@@ -3201,6 +3208,24 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     }
   })
   ipcMain.on('clip-write-text', (_e, t: string) => { void clipboard.writeText(String(t)).catch(() => {}) })
+  // 富文本剪贴板（公众号 HTML）：渲染层 clipboard.write 在窗口失焦时会被拒，主进程写入永远可用
+  ipcMain.handle('clip-write-rich', async (_e, p: { html?: string; text?: string }) => {
+    try {
+      // Electron 44 的 clipboard 是 W3C 风格：ClipboardItem + 异步 write
+      const item = new ElectronClipboardItem({
+        'text/plain': String(p?.text || ''),
+        'text/html': String(p?.html || '')
+      })
+      try { await clipboard.write([item]) } catch { return { ok: false, types: [] } }
+      // 写入后读回 MIME 列表：只有真的带上 text/html 才算富文本成功（否则公众号粘贴会变纯文本）。
+      // 读回失败不等于写入失败——区分开，避免误报。
+      try {
+        const back = await clipboard.read()
+        const types = back.flatMap((x) => x.types || [])
+        return { ok: types.includes('text/html'), types }
+      } catch { return { ok: true, types: [] } }
+    } catch { return { ok: false, types: [] } }
+  })
 
   // 本地 Agent CLI（Claude Code / Codex 无头模式，JSONL 流式）：问答的另一种引擎，继承本机全部配置
   ipcMain.handle('agent-cli-check', (_e, engine: AgentEngine) => agentCliCheck(engine))

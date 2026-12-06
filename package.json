@@ -1,6 +1,6 @@
 {
   "name": "agentic-island",
-  "version": "1.15.2",
+  "version": "1.15.3",
   "description": "常驻 Windows 屏幕顶部的 AI 编码 Agent 状态监控、审批与协作面板",
   "main": "./out/main/index.js",
   "author": "Agentic-Island",
@@ -39,7 +39,13 @@
     "audit:super-chain": "node scripts/audit-super-chain.mjs",
     "audit:super-matlab": "node --experimental-strip-types scripts/audit-super-matlab.mjs",
     "audit:super-mcp": "node scripts/audit-super-mcp.mjs",
-    "bench:terminal": "node scripts/bench-terminal.mjs"
+    "bench:terminal": "node scripts/bench-terminal.mjs",
+    "audit:studio-regression": "node scripts/audit-studio-regression.mjs",
+    "audit:studio-reading": "node scripts/audit-studio-reading.mjs",
+    "audit:studio-stress": "node scripts/audit-studio-stress.mjs",
+    "audit:studio-image": "node scripts/audit-studio-image.mjs",
+    "audit:studio-publish": "node scripts/audit-studio-publish.mjs",
+    "audit:studio-editor": "node scripts/audit-studio-editor.mjs"
   },
   "dependencies": {
     "@lydell/node-pty": "^1.2.0-beta.12",

@@ -190,6 +190,7 @@ const api: IslandBridgeApi = {
   terminalOpenPath: (target: string) => ipcRenderer.invoke('terminal-open-path', target),
   terminalListDir: (target: string) => ipcRenderer.invoke('terminal-list-dir', target),
   clipReadText: () => ipcRenderer.invoke('clip-read-text'),
+  clipWriteRich: (html: string, text: string): Promise<{ ok: boolean; types: string[] }> => ipcRenderer.invoke('clip-write-rich', { html, text }),
   readFontFile: (name: string) => ipcRenderer.invoke('read-font-file', name),
   clipWriteText: (t: string): void => ipcRenderer.send('clip-write-text', t),
   ocrImageLocal: (dataUrl: string) => ipcRenderer.invoke('ocr-image-local', dataUrl),

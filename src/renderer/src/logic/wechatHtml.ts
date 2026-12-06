@@ -64,13 +64,13 @@ export interface LayoutPlan {
   kicker?: string
   deck?: string
   /** 在第几个文档块前插入章节头（blockIndex 指向传入的文档块数组） */
-  sections?: Array<{ blockIndex: number; number: number; title: string }>
+  sections?: Array<{ blockIndex: number; number: number; title: string; /** 生成时该块的指纹：正文改动后位置失效即丢弃 */ fp?: string }>
   /** 在第几个文档块后插入引文（text 必须是原文逐字片段） */
   pulls?: Array<{ blockIndex: number; text: string }>
   /** 第几个文档块里的 anchor 加强调（逐字） */
   emph?: Array<{ blockIndex: number; anchor: string }>
   /** 在第几个文档块后插入可视化模块 */
-  viz?: Array<{ blockIndex: number; blocks: Block[] }>
+  viz?: Array<{ blockIndex: number; blocks: Block[]; /** 生成时该块的指纹 */ fp?: string }>
   /** 文末划重点 */
   takeaways?: string[]
   /** 文末编者按 / 读后感 */
@@ -235,7 +235,7 @@ function heading(ctx: Ctx, level: number, text: string): string {
 
 /** 杂志章节头：小号编号标签 + 标题 + 短色条；标题自带序号（一、/第一章/1.）时不重复挂编号 */
 function sectionOpen(ctx: Ctx, number: number, title: string): string {
-  const numbered = /^\s*(?:第\s*[一二三四五六七八九十百\d]+\s*[章节讲部]|[一二三四五六七八九十]+\s*[、..．]|[0-9]+\s*[、..．])/.test(title)
+  const numbered = /^\s*(?:第\s*[一二三四五六七八九十百\d]+\s*[章节讲部]|[（(]\s*[一二三四五六七八九十\d]+\s*[）)]|[一二三四五六七八九十]+\s*[、..．]|[0-9]{1,2}\s*[、..．)）]|[0-9]{1,2}\s+)/.test(title)
   return el('section', { margin: '3em 0 1.4em' },
     // 通栏细线 + 左侧大字序号（像杂志章节 opener）；标题自带序号时不重复编号
     el('section', { height: 1, background: ctx.t.rule, 'font-size': 0, 'line-height': 0, margin: '0 0 16px' })
@@ -312,10 +312,48 @@ const labelRow = (ctx: Ctx, label: string, extra: Style = {}): string =>
 
 function annoCard(ctx: Ctx, anno: Anno): string {
   const body: string[] = []
-  // 批注正文按空行/换行拆成段：多行 Markdown 不再把裸换行带进 HTML（公众号会把换行空白放大成一整行）
-  const text = (s: string, extra: Style = {}): string => s.split(/\n+/).map((seg) => seg.trim()).filter(Boolean)
-    .map((seg) => el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink, 'word-break': 'break-word', margin: '0 0 .5em' }, inline(ctx, parseInline(seg)))).join('')
-    || el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink, 'word-break': 'break-word', ...extra }, '')
+  // 批注正文可能是 AI 产出的 Markdown：按行/表格/列表/引用解析成真正的 HTML，
+  // 不能把 `- `/`> `/`|` 当字面文本（公众号成文必须与预览一致）
+  const text = (s: string, extra: Style = {}): string => {
+    const lines = s.split(/\n+/).map((l) => l.trim()).filter(Boolean)
+    const out: string[] = []
+    let i = 0
+    while (i < lines.length) {
+      const line = lines[i]
+      if (/^\|.*\|$/.test(line) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1])) {
+        const rows: string[][] = []
+        while (i < lines.length && /^\|.*\|$/.test(lines[i])) {
+          rows.push(lines[i].replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim()))
+          i++
+        }
+        const head = rows[0] || []
+        const data = rows.slice(2)
+        out.push(el('table', { 'border-collapse': 'collapse', width: '100%', 'font-size': 14, 'line-height': 1.7, margin: '0 0 .6em' },
+          (head.length ? el('thead', {}, el('tr', {}, head.map((c) => el('th', { 'text-align': 'left', padding: '6px 8px', 'border-bottom': `2px solid ${ctx.t.accent}`, color: ctx.t.ink, 'font-weight': 700 }, inline(ctx, parseInline(c)))).join(''))) : '')
+          + el('tbody', {}, data.map((r) => el('tr', {}, r.map((c) => el('td', { 'text-align': 'left', padding: '6px 8px', 'border-bottom': `1px solid ${ctx.t.rule}`, color: ctx.t.ink, 'vertical-align': 'top' }, inline(ctx, parseInline(c)))).join(''))).join(''))))
+        continue
+      }
+      if (/^[-*]\s+/.test(line)) {
+        const items: string[] = []
+        while (i < lines.length && /^[-*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^[-*]\s+/, '')); i++ }
+        out.push(el('section', { margin: '0 0 .5em' }, items.map((it) => bullet('·', it)).join('')))
+        continue
+      }
+      if (/^>\s?/.test(line)) {
+        out.push(el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.mute, 'border-left': `2px solid ${ctx.t.rule}`, 'padding-left': '10px', margin: '0 0 .5em' }, inline(ctx, parseInline(line.replace(/^>\s?/, '')))))
+        i++
+        continue
+      }
+      if (/^#{1,4}\s+/.test(line)) {
+        out.push(el('section', { 'font-size': 16, 'font-weight': 700, 'line-height': 1.7, color: ctx.t.ink, margin: '0 0 .4em' }, inline(ctx, parseInline(line.replace(/^#{1,4}\s+/, '')))))
+        i++
+        continue
+      }
+      out.push(el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink, 'word-break': 'break-word', margin: '0 0 .5em', ...extra }, inline(ctx, parseInline(line))))
+      i++
+    }
+    return out.join('') || el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink, 'word-break': 'break-word', ...extra }, '')
+  }
 
   const bullet = (glyph: string, s: string, extra: Style = {}): string =>
     el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink, ...extra }, el('span', { color: ctx.t.accent, 'margin-right': '0.45em' }, glyph) + inline(ctx, parseInline(s)))
