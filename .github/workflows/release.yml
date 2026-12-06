@@ -45,7 +45,9 @@ jobs:
         run: |
           $installer = Get-ChildItem dist/Agentic-Island-Setup-*.exe | Select-Object -First 1
           $hash = (Get-FileHash -Algorithm SHA256 $installer.FullName).Hash.ToLowerInvariant()
-          "$hash  $($installer.Name)" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          # 用 LF 写校验文件：Set-Content 默认 CRLF，会让 Git Bash 的 sha256sum -c 找不到文件
+          $text = "$hash  $($installer.Name)`n"
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/SHA256SUMS.txt'), $text, (New-Object System.Text.UTF8Encoding($false)))
 
       - name: Upload assets and publish draft
         shell: pwsh
