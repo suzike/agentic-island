@@ -9,7 +9,7 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.15.2](https://img.shields.io/badge/release-v1.15.3-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.15.3)
+[![Release v1.15.3](https://img.shields.io/badge/release-v1.15.3-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.15.3)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
