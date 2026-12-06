@@ -109,6 +109,10 @@
         font-display: swap;
       }
 
+      /* 批注卡操作钮：常驻布局、默认透明，悬停才显示（不引起重排） */
+      .anno-card .anno-card-acts { opacity: 0; transition: opacity .15s ease; }
+      .anno-card:hover .anno-card-acts, .anno-card:focus-within .anno-card-acts { opacity: 1; }
+
       /* 卡片入场：纯淡入（无位移/缩放——带 translate 的动画会让卡片飘出面板边界） */
       @keyframes ai-fadein {
         0% { opacity: 0; }

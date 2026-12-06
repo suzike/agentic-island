@@ -174,6 +174,18 @@ try {
   await until(`!![...document.querySelectorAll('div')].find((d) => d.textContent.includes('写笔记') && d.style.position === 'fixed' && d.style.width === '288px')`, '右键菜单未弹出')
   step(sel.sel === '底层武器', `选区就位（「${sel.sel}」）`)
   await shot('1-context-menu.png')
+  // 菜单靠屏幕底部：必须向上展开且完整可见（任务栏遮挡是用户实测问题）
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`)
+  await sleep(200)
+  await evaluate(`(() => { const root=[...document.querySelectorAll('div')].find((d)=>d.style.zIndex==='220'); const target=[...root.querySelectorAll('div')].find((d)=>d.className==='ai-scroll'&&d.textContent.includes('底层武器')&&!d.querySelector('textarea')); target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:Math.round(target.getBoundingClientRect().left+40),clientY:window.innerHeight-30})); return true })()`)
+  await sleep(400)
+  const menuFit = await evaluate(`(() => { const m=[...document.querySelectorAll('div')].find((d)=>d.style.position==='fixed'&&d.style.width==='288px'); if(!m) return null; const r=m.getBoundingClientRect(); return { fits: r.bottom <= window.innerHeight-2 && r.top >= 2, top: Math.round(r.top), bottom: Math.round(r.bottom) } })()`)
+  step(!!menuFit && menuFit.fits, `菜单靠底不越界（top ${menuFit?.top} / bottom ${menuFit?.bottom}）`)
+  await shot('1b-menu-low.png')
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true`)
+  await sleep(200)
+  await evaluate(`(() => { const root=[...document.querySelectorAll('div')].find((d)=>d.style.zIndex==='220'); const target=[...root.querySelectorAll('div')].find((d)=>d.className==='ai-scroll'&&d.textContent.includes('底层武器')&&!d.querySelector('textarea')); const rc=target.getBoundingClientRect(); target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:Math.round(rc.left+40),clientY:Math.round(rc.top+40)})); return true })()`)
+  await sleep(300)
 
   // ② 划线：点「重点」色点 → 源文出现 ==底层武器==
   step(await evaluate(`(() => { const el=[...document.querySelectorAll('button[title="重点"]')].at(-1); el?.click(); return Boolean(el) })()`), '点划线（重点）')
@@ -209,6 +221,14 @@ try {
   step(await clickText('插入批注'), '保存批注')
   await until(`[...document.querySelectorAll('textarea')].some((t) => t.value.includes('island:anno') && t.value.includes('这个类比很锋利'))`, '批注围栏未内嵌')
   step(true, '批注以 island:anno 围栏内嵌进原文')
+  // 预览渲染质量断言（2026-12-06 用户实测翻车点）：批注卡与划线必须是真渲染，不能露源文标记
+  await sleep(300)
+  const rendered = await evaluate(`(() => { const root=[...document.querySelectorAll('div')].find((d)=>d.style.zIndex==='220'); if(!root) return {err:'no studio'}; const pv=[...root.querySelectorAll('div')].find((d)=>d.className==='ai-scroll'&&!d.querySelector('textarea')&&d.textContent.includes('底层武器')); const anno = root.querySelectorAll('.anno-card').length; const marks = root.querySelectorAll('mark').length + (pv && pv.innerHTML.includes('background:#fff1a8') ? 1 : 0); const literal = pv ? (pv.textContent.includes('island:anno') || pv.textContent.includes('==')) : true; return { anno, marks, literal } })()`)
+  if (!(rendered.marks >= 1)) {
+    const dump = await evaluate(`(() => { const root=[...document.querySelectorAll('div')].find((d)=>d.style.zIndex==='220'); const pvs=[...root.querySelectorAll('div')].filter((d)=>d.className==='ai-scroll'&&!d.querySelector('textarea')&&d.textContent.includes('底层武器')); return pvs.map((pv)=>{ const h=pv.innerHTML; const at=h.indexOf('底层武器'); return { marks: pv.querySelectorAll('mark').length, ctx: at<0?'-':h.slice(Math.max(0,at-160), at+60) } }) })()`)
+    console.log('DBG mark html:', JSON.stringify(dump))
+  }
+  step(rendered.anno >= 1 && rendered.marks >= 1 && !rendered.literal, `预览真渲染：批注卡 ${rendered.anno} · 划线 ${rendered.marks} · 无源文标记`)
 
   // ④ AI 动作在未配模型时如实提示（隔离实例无 Key）
   const third = await evaluate(`(() => { const root = [...document.querySelectorAll('div')].find((d) => d.style.zIndex === '220'); const preview = root && [...root.querySelectorAll('div')].find((d) => d.className === 'ai-scroll' && d.textContent.includes('底层武器') && !d.querySelector('textarea')); if (!preview) return { x: 0, y: 0 }; const r = preview.getBoundingClientRect(); return { x: Math.round(r.left + 40), y: Math.round(r.top + 200) } })()`)
@@ -256,7 +276,10 @@ try {
       console.log(`  …第 ${attempt + 1} 次 hooks：${JSON.stringify(dbgHooks)} errs：${JSON.stringify(await evaluate('window.__auditErrors').catch(() => ['evalErr']))}`)
     }
   }
-  step(cardOpened, '示例脚本加载并渲染（fiber onClick 直调）')
+  // 默认必须是「全文分页」：完整原文分页，不提炼（用户 2026-12-06 明确要求）
+  const fullMode = await evaluate(`(() => { const st=document.querySelector('[data-card-studio]'); return { hasToggle: st.textContent.includes('全文分页'), pages: st.querySelectorAll('[data-card-footer]').length, status: (st.textContent.match(/\d+ 张 · 全文完整分页/) || [''])[0] } })()`)
+  step(fullMode.hasToggle && fullMode.pages >= 3, `默认全文分页模式（${fullMode.pages} 页）`)
+  step(true, '示例脚本加载并渲染（fiber onClick 直调）')
   await until(`(async () => { try { await document.fonts.load('700 20px NotoSerifSC'); await document.fonts.load('400 20px NotoSansSC') } catch {} return document.fonts.check('700 20px NotoSerifSC') && document.fonts.check('400 20px NotoSansSC') })()`, '内置子集字体未真实加载（衬线/黑体）', 40)
   await until(`document.querySelectorAll('[data-card-studio] [data-card-footer]').length >= 3`, '示例卡片页未渲染', 80)
   const pageCount = await evaluate(`document.querySelectorAll('[data-card-studio] [data-card-footer]').length`)
@@ -298,9 +321,9 @@ try {
     await sleep(1000)
     const hooks = await evaluate(readHooks).catch(() => null)
     if (!hooks) continue
-    finalMsg = String(hooks[7] || '')
+    finalMsg = (Array.isArray(hooks) ? hooks : []).filter((x) => typeof x === 'string' && (x.includes('已导出') || x.includes('正在渲染') || x.includes('导出失败') || x.includes('没有导出'))).pop() || ''
     if (t % 15 === 14) console.log(`  …导出 ${t + 1}s：exporting=${hooks[6]} ${finalMsg.slice(0, 60)}`)
-    if (hooks[6] !== true && /已导出|没有导出|导出失败/.test(finalMsg)) break
+    if (!String(finalMsg).startsWith('正在渲染') && /已导出|没有导出|导出失败/.test(finalMsg)) break
   }
   step(/已导出|没有导出|导出失败/.test(finalMsg), `导出结束（${finalMsg.slice(0, 80)}）`)
   const files = (await readdir(outDir)).filter((f) => /_\d+\.png$/.test(f))

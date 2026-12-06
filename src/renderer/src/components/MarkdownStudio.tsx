@@ -2,25 +2,26 @@
 // 自动配对括号·Tab 缩进·智能回车续列表；块插入菜单；速查卡；阅读排版调节；专注模式；复制 HTML/MD。
 // 视觉层：ui/tokens 设计系统重做（图标 lucide、表面层级 surface、语义色 sem、浮层 overlayPop）；编辑器逻辑与保存流程未动。
 
-import { useMemo, useRef, useState, useEffect } from 'react'
+import { useMemo, useRef, useState, useEffect, useLayoutEffect } from 'react'
 import { motion } from 'framer-motion'
 import {
   AlignHorizontalSpaceAround, Baby, Bold, BookOpen, BookMarked, Brackets, Briefcase, Camera, CheckSquare, ClipboardCheck, Code,
   Copy, CornerDownRight, ExternalLink, FileDown, FileText, FolderOpen, Globe, GraduationCap, Heading1, Heading2, Heading3,
   HelpCircle, Highlighter, History, Images, Italic, Keyboard, Languages, Layers, Link, List, ListChecks, ListOrdered, ListTodo, ListTree, Maximize,
   MessageCircleQuestion, MessageSquare, Minimize, Minus, Moon, Newspaper, NotebookPen, PenLine, Plus, Quote, Save, Scissors, Search, Smile, Sparkles, SpellCheck,
-  StickyNote, Strikethrough, Sun, Table, Tag, Tags, Target, Type, Undo2, Redo2, Wand2, Workflow, X,
+  StickyNote, Strikethrough, Sun, Table, Tag, Tags, Target, Trash2, Type, Undo2, Redo2, Wand2, Workflow, X,
   type LucideIcon,
 } from 'lucide-react'
-import { Markdown } from './Markdown'
+import { AnnoCtx, Markdown } from './Markdown'
 import { escHtml, mdToHtml } from '../logic/mdHtml'
 import { applyMarkdownPowerAction, MARKDOWN_POWER_ACTIONS, type MarkdownPowerGroup } from '../logic/markdownPower'
 import {
-  ANNO_KIND_LABEL, annoFence, appendDoc, applyPatch, blockRange, findAnchorBlock, insertAfter, MARK_LABEL,
-  parseDoc, wrapMark, type Anno, type AnnoKind, type MarkColor,
+  ANNO_KIND_LABEL, annoFence, appendDoc, applyPatch, blockRange, blockText, findAnchorBlock, insertAfter, locateInline, MARK_LABEL, newAnnoId, parseAnno,
+  parseDoc, removeAnno, replaceAnno, wrapMark, markAt, unwrapMark,
+  type Anno, type AnnoKind, type MarkColor,
 } from '../logic/docModel.ts'
 import { buildWechat, wxTheme, WX_MARK_BG, WX_THEMES, type LayoutPlan, type WxOutput } from '../logic/wechatHtml.ts'
-import { buildEditorialPrompt, parsePlan, type PlanResult } from '../logic/editorial.ts'
+import { autoViz, buildEditorialPrompt, parsePlan, type PlanResult } from '../logic/editorial.ts'
 import { CardStudio } from './CardStudio'
 import { island } from '../bridge'
 import { Button, Chip, IconButton, Input, Segmented, Slider } from '../ui/components'
@@ -32,6 +33,8 @@ interface Props {
   initial: { title: string; md: string }
   onClose: () => void
   onSave: (title: string, md: string) => void
+  /** 打开本地文件后与便签脱钩：父层把 studio.id 置空，保存不再写回原便签 */
+  onDetachNote?: () => void
   /** AI 增强：对选区/全文执行 AI 操作 */
   onAI: (system: string, user: string) => Promise<{ ok: boolean; text?: string; error?: string; truncated?: boolean }>
   llmReady: boolean
@@ -99,11 +102,15 @@ function formatTables(src: string): string {
   const lines = src.split('\n')
   const out: string[] = []
   let i = 0
+  let inFence = false
   while (i < lines.length) {
+    // 代码围栏内的表格不是表格：原样保留（否则会把示例代码改写坏）
+    if (/^\s*(?:```|~~~)/.test(lines[i])) { inFence = !inFence; out.push(lines[i++]); continue }
+    if (inFence) { out.push(lines[i++]); continue }
     if (/^\s*\|.*\|\s*$/.test(lines[i]) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
       const block: string[] = []
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { block.push(lines[i]); i++ }
-      const rows = block.map((l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim()))
+      const rows = block.map((l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|')))
       const cols = Math.max(...rows.map((r) => r.length))
       const widths = Array.from({ length: cols }, (_, c) => Math.max(3, ...rows.map((r, ri) => (ri === 1 ? 3 : vw(r[c] || '')))))
       out.push(...rows.map((r, ri) => '| ' + Array.from({ length: cols }, (_, c) => (ri === 1 ? '-'.repeat(widths[c]) : (r[c] || '') + ' '.repeat(Math.max(0, widths[c] - vw(r[c] || ''))))).join(' | ') + ' |'))
@@ -126,7 +133,7 @@ const EXPORT_THEMES: Record<string, { label: string; css: string }> = {
   mag: { label: '杂志', css: "body{font-family:Georgia,'Songti SC','SimSun',serif;max-width:680px;margin:52px auto;padding:0 26px;line-height:1.95;color:#2b2b2b;font-size:17px}h1{font-size:2.2em;letter-spacing:.02em;border-bottom:3px double #999;padding-bottom:.35em}h2{margin-top:1.8em}code{font-family:Consolas,monospace;background:#f4f1ea;padding:1px 5px;border-radius:3px;font-size:.85em}pre{background:#f7f5f0;padding:14px;border-radius:4px;overflow:auto;border-left:3px solid #c9b992}blockquote{border:none;margin:1.4em 0;padding:0 1.6em;color:#6b5f4a;font-style:italic;font-size:1.05em}table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #d8d2c4;padding:8px 12px}th{border-bottom:2px solid #a89f8d}img{max-width:100%}" }
 }
 
-export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady }: Props): React.JSX.Element | null {
+export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady, onDetachNote }: Props): React.JSX.Element | null {
   const [title, setTitle] = useState(initial.title)
   const [md, setMd] = useState(initial.md)
   const [mode, setMode] = useState<Mode>('split')
@@ -165,21 +172,26 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   const snaps = useRef<{ t: number; title: string; md: string }[]>([])
   // ===== 精读 / 精排 / 发布 =====
   /** 右键菜单（预览区）：选中文本或整篇 */
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; sel: string } | null>(null)
-  /** 用户手写批注的行内编辑器（记下要批注的原句） */
-  const [annoDraft, setAnnoDraft] = useState<{ q: string; k: AnnoKind; text: string } | null>(null)
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; sel: string; off?: number } | null>(null)
+  /** 用户手写批注的行内编辑器（记下要批注的原句；editId 存在时为「编辑已有批注」模式） */
+  const [annoDraft, setAnnoDraft] = useState<{ q: string; k: AnnoKind; text: string; editId?: string; off?: number } | null>(null)
   /** AI 精读结果（可插回原文） */
-  const [readOut, setReadOut] = useState<{ title: string; md: string; anchor: string; kind: AnnoKind } | null>(null)
+  const [readOut, setReadOut] = useState<{ title: string; md: string; anchor: string; kind: AnnoKind; blockIdx?: number } | null>(null)
   /** 精排指令（AI 产出并逐字校验后） */
   const [plan, setPlan] = useState<LayoutPlan | null>(null)
+  /** plan 生成时的正文快照：正文一变，旧指令必须重新校验（否则会把旧文章里的引文/划重点发出去） */
+  const planSourceRef = useRef('')
   const [planRejected, setPlanRejected] = useState<string[]>([])
   const [planBusy, setPlanBusy] = useState(false)
   const [wxOpen, setWxOpen] = useState(false)
   const [wxThemeId, setWxThemeId] = useState('ink')
   const [wxMagazine, setWxMagazine] = useState(false)
   const [wxWithAnno, setWxWithAnno] = useState(true)
+  /** 可视化增强：从原文自动提取数字/要点/关键判断，在适当位置插入视觉组件（不编造内容） */
+  const [wxAutoViz, setWxAutoViz] = useState(true)
   const [wxOut, setWxOut] = useState<WxOutput | null>(null)
   const [cardOpen, setCardOpen] = useState(false)
+  const cardBlockingRef = useRef(false)
   const taRef = useRef<HTMLTextAreaElement>(null)
   const gutRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
@@ -221,17 +233,42 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   useEffect(() => () => { persist() }, [])
   // Esc 分层：工作台内的右键菜单/批注编辑器/AI 结果/公众号/卡片浮层先关，Esc 不再直接掀掉整个工作台
   useEffect(() => {
+    const onUndo = (e: KeyboardEvent): void => {
+      const target = e.target as HTMLElement | null
+      const inField = !!target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)
+      if (inField || !(e.ctrlKey || e.metaKey) || e.altKey) return
+      const k = e.key.toLowerCase()
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo() } else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo() }
+    }
+    window.addEventListener('keydown', onUndo, true)
+    return () => window.removeEventListener('keydown', onUndo, true)
+  }, [])
+  useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
       if (annoDraft) { setAnnoDraft(null); e.preventDefault(); e.stopPropagation(); return }
       if (ctxMenu) { setCtxMenu(null); e.preventDefault(); e.stopPropagation(); return }
       if (readOut) { setReadOut(null); e.preventDefault(); e.stopPropagation(); return }
-      if (cardOpen) { setCardOpen(false); e.preventDefault(); e.stopPropagation(); return }
+      if (cardOpen) {
+        e.preventDefault(); e.stopPropagation()
+        if (cardBlockingRef.current) { flash('导出/生成进行中，完成后会自动关闭或可再按 Esc'); return }
+        setCardOpen(false); return
+      }
       if (wxOpen) { setWxOpen(false); e.preventDefault(); e.stopPropagation(); return }
+      // 工具栏浮层：逐个关闭，不让 Esc 直接掀掉整个工作台
+      const closers: Array<[boolean, () => void]> = [
+        [aiMenu, () => setAiMenu(false)], [exportMenu, () => setExportMenu(false)],
+        [blockMenu, () => setBlockMenu(false)], [tableGrid, () => setTableGrid(false)],
+        [emojiPick, () => setEmojiPick(false)], [cheat, () => setCheat(false)],
+        [keysOpen, () => setKeysOpen(false)], [snapMenu, () => setSnapMenu(false)],
+        [powerOpen, () => setPowerOpen(false)], [askOpen, () => setAskOpen(false)],
+        [findOpen, () => setFindOpen(false)]
+      ]
+      for (const [open, close] of closers) if (open) { close(); e.preventDefault(); e.stopPropagation(); return }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [annoDraft, ctxMenu, readOut, cardOpen, wxOpen])
+  }, [annoDraft, ctxMenu, readOut, cardOpen, wxOpen, aiMenu, exportMenu, blockMenu, tableGrid, emojiPick, cheat, keysOpen, snapMenu, powerOpen, askOpen, findOpen])
 
   const wrapSel = (before: string, after = '', ph = '文字'): void => {
     const ta = taRef.current; if (!ta) return
@@ -383,12 +420,27 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
     if (dirty) { persist(); setDirty(false) }
     try {
       const r = await island.openMdFile()
-      if (r.ok && typeof r.content === 'string') { setMd(r.content); setFilePath(r.path); setTitle((r.name || '').replace(/\.(md|markdown|txt|mdx)$/i, '')); setDirty(false); flash('✓ 已打开 ' + r.name) }
+      if (r.ok && typeof r.content === 'string') {
+        setMd(r.content); setFilePath(r.path); setTitle((r.name || '').replace(/\.(md|markdown|txt|mdx)$/i, '')); setDirty(false)
+        // 文档级状态全部重置：撤销栈、精排方案、AI 结果、批注草稿、菜单、选区（否则旧文档内容会串进新文档）
+        undoStack.current = []; redoStack.current = []; lastPush.current = 0
+        setPlan(null); setPlanRejected([]); planSourceRef.current = ''
+        setReadOut(null); setAnnoDraft(null); setCtxMenu(null); setWxOpen(false); setCardOpen(false)
+        flash('✓ 已打开 ' + r.name)
+      }
     } catch (err) { flash(`打开失败：${err instanceof Error ? err.message : String(err)}`) }
   }
-  const copyRich = (): void => {
-    try { void navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([`<h2>${escHtml(title)}</h2>` + mdToHtml(md)], { type: 'text/html' }), 'text/plain': new Blob([md], { type: 'text/plain' }) })]); flash('✓ 已复制富文本') }
-    catch { void navigator.clipboard?.writeText(md); flash('✓ 已复制 Markdown') }
+  const copyRich = async (): Promise<void> => {
+    // 走公众号素排生成器：划线是真高亮、批注是真卡片（旧的 mdToHtml 会把 == 与围栏原样吐出来）
+    try {
+      const out = buildWechat(parseDoc(md), { theme: wxTheme('plain'), title: title || undefined, annotations: ['note', 'remark', 'ask', 'insight', 'summary', 'quotes', 'glossary', 'todo', 'ai'], marks: true })
+      await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([out.html], { type: 'text/html' }), 'text/plain': new Blob([out.plain], { type: 'text/plain' }) })])
+      const back = (await island.clipReadText()).replace(/\s+/g, '')
+      if (!back) { flash('复制失败：剪贴板读回为空'); return }
+      flash('✓ 已复制富文本（含批注与划线）')
+    } catch (err) {
+      flash(`复制失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
   const replaceAll = (): void => {
     if (!findText) return
@@ -403,50 +455,182 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
 
   /* ============ 精读（划线 / 批注 / AI 精读） ============ */
 
-  /** 选区所在正文块（跨块选区返回 null） */
-  const selBlock = (sel: string): { idx: number; text: string } | null => {
+  /** 当前选区在预览文本中的字符偏移：重复短语靠它区分「第几处」 */
+  const previewOffset = (): number => {
+    const sel = window.getSelection()
+    if (!sel?.anchorNode || !previewRef.current) return -1
+    try {
+      const r = document.createRange()
+      r.selectNodeContents(previewRef.current)
+      r.setEnd(sel.anchorNode, sel.anchorOffset)
+      return r.toString().length
+    } catch { return -1 }
+  }
+
+  /** 选区所在正文块（优先用预览偏移消歧；跨块选区返回 null） */
+  const selBlock = (sel: string, off?: number): { idx: number; text: string } | null => {
     const doc = parseDoc(md)
+    type TextBlock = Extract<import('../logic/docModel.ts').DocBlock, { k: 'p' }>
+    const ok = (b: { k: string }): b is TextBlock => b.k === 'p' || b.k === 'h'
+    // ① 按预览偏移找块：渲染文本与源文的差异只影响几字，足以区分重复短语
+    if (typeof off === 'number' && off >= 0) {
+      let acc = 0
+      for (let i = 0; i < doc.length; i++) {
+        const b = doc[i]
+        const t = b.k === 'anno' || b.k === 'viz' || b.k === 'plan' || b.k === 'hr' ? '' : blockText(b)
+        const len = t.length
+        if (len && off >= acc && off <= acc + len + 2) {
+          if (ok(b) && locateInline(b.text, sel)) return { idx: i, text: b.text }
+          // 偏移落在相邻块边界：再试前后各一块
+          for (const j of [i + 1, i - 1]) {
+            const bj = doc[j]
+            if (bj && ok(bj) && locateInline(bj.text, sel)) return { idx: j, text: bj.text }
+          }
+        }
+        acc += len
+      }
+    }
+    // ② 回退：全文首个命中
     const i = findAnchorBlock(doc, sel)
     if (i < 0) return null
     const b = doc[i]
-    return b.k === 'p' || b.k === 'h' ? { idx: i, text: b.text } : null
+    return ok(b) ? { idx: i, text: b.text as string } : null
   }
 
   /** 在锚点块之后写入批注围栏；找不到锚点返回 false（原文可能已变化） */
-  const writeAnno = (anchor: string, anno: Omit<Anno, 'id' | 'by' | 'at'>): boolean => {
+  const writeAnno = (anchor: string, anno: Omit<Anno, 'id' | 'by' | 'at'>, off?: number): boolean => {
     const doc = parseDoc(md)
-    const i = findAnchorBlock(doc, anchor)
+    const hit = selBlock(anchor, off)
+    const i = hit ? hit.idx : findAnchorBlock(doc, anchor)
     if (i < 0) { setCtxMenu(null); return false }
-    const patch = insertAfter(md, doc[i], annoFence({ ...anno, id: '', by: 'me', at: Date.now() } as Anno))
+    const patch = insertAfter(md, doc[i], annoFence({ ...anno, id: newAnnoId(), by: 'me', at: Date.now() } as Anno))
     change(applyPatch(md, patch))
     return true
   }
 
+  /** 把新行内内容写回块：保留标题的 # 前缀与引用的 > 前缀，避免划线把标题降级成正文 */
+  const writeInline = (idx: number, next: string): boolean => {
+    const doc = parseDoc(md)
+    const b = doc[idx]
+    if (!b) return false
+    const range = blockRange(md, b)
+    const raw = md.slice(range.start, range.end)
+    if (b.k === 'h') {
+      const m = /^(#{1,6}\s+)/.exec(raw)
+      if (!m) return false
+      change(md.slice(0, range.start) + m[1] + next + md.slice(range.end))
+      return true
+    }
+    if (b.k === 'p') {
+      change(md.slice(0, range.start) + next + md.slice(range.end))
+      return true
+    }
+    if (b.k === 'quote') {
+      // 引用：按行加回 "> " 前缀
+      const lines = next.split('\n').map((l) => '> ' + l)
+      change(md.slice(0, range.start) + lines.join('\n') + md.slice(range.end))
+      return true
+    }
+    return false
+  }
+
   /** 给选区加划线；wrapMark 加不上时如实提示 */
-  const applyMark = (sel: string, color: MarkColor): void => {
-    const hit = selBlock(sel)
+  const applyMark = (sel: string, color: MarkColor, off?: number): void => {
+    const hit = selBlock(sel, off)
     if (!hit) { flash('跨段选区暂不支持划线，可以只选一段里的文字'); return }
+    // 已划线则改为换色（同一句重复点颜色不该报「加不了」）
+    const existing = markAt(hit.text, sel)
+    if (existing) {
+      const cleared = unwrapMark(hit.text, sel)
+      const next2 = cleared ? wrapMark(cleared, sel, color) : null
+      if (next2 && writeInline(hit.idx, next2)) { flash(`✓ 已改为${MARK_LABEL[color]}`); setCtxMenu(null); return }
+    }
     const next = wrapMark(hit.text, sel, color)
     if (!next) { flash('这里加不了划线（碰到 **粗体** / `代码` 的边界），可以试试少选一点'); return }
-    const doc = parseDoc(md)
-    const range = blockRange(md, doc[hit.idx])
-    change(md.slice(0, range.start) + next + md.slice(range.end))
+    if (!writeInline(hit.idx, next)) { flash('这段暂不支持划线（列表/表格/代码里请用笔记）'); return }
     flash(`✓ 已划${MARK_LABEL[color]}`)
     setCtxMenu(null)
   }
 
-  /** 写笔记 / 备注：先弹行内编辑器 */
-  const openAnnoDraft = (sel: string, k: 'note' | 'remark'): void => {
+  /** 取消划线：选中的文字已在某条划线上时，一键去掉（再点同色会提示「加不了」，必须给退路） */
+  const clearMark = (sel: string, off?: number): void => {
+    const hit = selBlock(sel, off)
+    if (!hit) { flash('跨段选区暂不支持'); return }
+    const next = unwrapMark(hit.text, sel)
+    if (!next) { flash('选区上没有划线'); return }
+    if (!writeInline(hit.idx, next)) { flash('这段暂不支持划线'); return }
+    flash('✓ 已取消划线')
     setCtxMenu(null)
-    setAnnoDraft({ q: sel, k, text: '' })
+  }
+  /** 选区是否已划线（菜单据此显示「取消划线」） */
+  const selMarked = (sel: string): boolean => {
+    if (!sel) return false
+    const hit = selBlock(sel)
+    return !!hit && !!markAt(hit.text, sel)
+  }
+
+  /** 写笔记 / 备注：先弹行内编辑器 */
+  const openAnnoDraft = (sel: string, k: 'note' | 'remark', off?: number): void => {
+    setCtxMenu(null)
+    setAnnoDraft({ q: sel, k, text: '', off })
+  }
+  /** 编辑已有批注：编辑器改为替换模式（保留原类型/回答字段，只改正文与原句） */
+  const editAnno = (id: string): void => {
+    const found = parseDoc(md).find((b) => b.k === 'anno' && b.anno.id === id)
+    if (!found || found.k !== 'anno') { flash('找不到这条批注（原文可能已变化）'); return }
+    setCtxMenu(null)
+    setAnnoDraft({ q: found.anno.q || '', k: found.anno.k, text: found.anno.t || found.anno.a || '', editId: id })
+  }
+  const deleteAnno = (id: string): void => {
+    const r = removeAnno(md, id)
+    if (!r) { flash('找不到这条批注（原文可能已变化）'); return }
+    change(applyPatch(md, r))
+    flash('✓ 已删除批注')
   }
   const saveAnnoDraft = (): void => {
     if (!annoDraft) return
     const t = annoDraft.text.trim()
     if (!t) { setAnnoDraft(null); return }
-    if (!writeAnno(annoDraft.q || title, { k: annoDraft.k, q: annoDraft.q || undefined, t })) { flash('找不到批注位置（原文可能已变化）'); return }
+    if (annoDraft.editId) {
+      const found = parseDoc(md).find((b) => b.k === 'anno' && b.anno.id === annoDraft.editId)
+      if (!found || found.k !== 'anno') { flash('找不到原批注（原文可能已变化）'); return }
+      const updated: Anno = { ...found.anno, k: annoDraft.k, q: annoDraft.q || undefined, t, by: 'me', at: Date.now() }
+      const r = replaceAnno(md, annoDraft.editId, updated)
+      if (!r) { flash('找不到原批注（原文可能已变化）'); return }
+      change(applyPatch(md, r))
+      setAnnoDraft(null)
+      flash('✓ 已更新批注')
+      return
+    }
+    if (!writeAnno(annoDraft.q || title, { k: annoDraft.k, q: annoDraft.q || undefined, t }, annoDraft.off)) { flash('找不到批注位置（原文可能已变化）'); return }
     setAnnoDraft(null)
     flash('✓ 已插入批注')
+  }
+
+  /** 预览里的批注卡：与导出同构（左色条 + 类型标签 + 原句 + 正文），悬停可编辑/删除 */
+  const renderAnnoCard = (raw: string): React.ReactNode => {
+    const a = parseAnno(raw)
+    if (!a) return null
+    // 亮色编辑模式下批注卡在浅底上：墨色改用固定深色（否则白底白字）
+    const aInk = (l: 1 | 2 | 3): string => (light ? ['#111111', '#4a4a4a', '#6b6b6b'][l - 1] : ink(l))
+    const tone = a.k === 'todo' ? sem.warn : a.k === 'ask' ? sem.run : a.k === 'insight' ? sem.focus : a.k === 'quotes' ? sem.warn : a.k === 'glossary' ? sem.calm : accent()
+    const body = a.t || a.a || ''
+    return (
+      <div className="anno-card" style={{ position: 'relative', margin: '10px 0 14px', borderLeft: `3px solid ${tone}`, background: fill(1), borderRadius: `0 ${R.md}px ${R.md}px 0`, padding: '10px 13px 11px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+          <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: light ? aInk(2) : tone }}>{ANNO_KIND_LABEL[a.k]}{a.by === 'ai' ? ' · AI' : ''}</span>
+          <span style={{ flex: 1 }} />
+          <span className="anno-card-acts" style={{ display: 'flex', gap: 2 }}>
+            <button type="button" className="hv" title="编辑这条批注" onClick={(e) => { e.stopPropagation(); editAnno(a.id) }} style={{ width: 22, height: 22, padding: 0, border: 'none', borderRadius: R.sm, background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><PenLine size={12} strokeWidth={1.9} /></button>
+            <button type="button" className="hv" title="删除这条批注" onClick={(e) => { e.stopPropagation(); deleteAnno(a.id) }} style={{ width: 22, height: 22, padding: 0, border: 'none', borderRadius: R.sm, background: 'transparent', color: sem.danger, cursor: 'pointer', display: 'grid', placeItems: 'center' }}><Trash2 size={12} strokeWidth={1.9} /></button>
+          </span>
+        </div>
+        {a.q ? <div style={{ fontSize: 11.5, lineHeight: 1.65, color: aInk(2), margin: '0 0 6px', paddingLeft: 8, borderLeft: `2px solid ${hairline(0.14)}` }}>「{a.q}」</div> : null}
+        {body ? <div style={{ fontSize: 12.5, lineHeight: 1.75, color: aInk(1) }}><Markdown text={body} light={light} noRemoteImages /></div> : null}
+        {a.items?.length ? <ul style={{ margin: body ? '6px 0 0' : 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.75, color: aInk(1) }}>{a.items.map((it, i) => <li key={i}>{it}</li>)}</ul> : null}
+        {a.terms?.length ? <div style={{ marginTop: body ? 6 : 0, fontSize: 12.5, lineHeight: 1.75, color: aInk(1) }}>{a.terms.map((g, i) => <div key={i}><b style={{ color: accentText(0.9) }}>{g.term}</b>：{g.def}</div>)}</div> : null}
+      </div>
+    )
   }
 
   /** AI 精读：结果先进结果面板，用户决定插回位置（不自动改文章） */
@@ -468,7 +652,8 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
       }
       const r = await onAI(sys[kind], target)
       if (!r.ok || !r.text) { flash(r.error || 'AI 处理失败'); return }
-      setReadOut({ title: ANNO_KIND_LABEL[kind], md: r.text.trim(), anchor: sel, kind })
+      const at = sel ? selBlock(sel, previewOffset()) : null
+      setReadOut({ title: ANNO_KIND_LABEL[kind], md: r.text.trim(), anchor: sel, kind, blockIdx: at?.idx })
     } catch (err) {
       flash(`精读失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { setAiBusy(null) }
@@ -478,14 +663,27 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   const insertReadOut = (atEnd: boolean): void => {
     if (!readOut) return
     const anno: Omit<Anno, 'id' | 'by' | 'at'> = { k: readOut.kind, q: readOut.anchor || undefined, t: readOut.md }
-    if (!atEnd && readOut.anchor && findAnchorBlock(parseDoc(md), readOut.anchor) >= 0) {
-      const i = findAnchorBlock(parseDoc(md), readOut.anchor)
-      change(applyPatch(md, insertAfter(md, parseDoc(md)[i], annoFence({ ...anno, id: '', by: 'ai', at: Date.now() } as Anno))))
+    const doc = parseDoc(md)
+    const byIdx = typeof readOut.blockIdx === 'number' && readOut.blockIdx >= 0 && readOut.blockIdx < doc.length ? readOut.blockIdx : -1
+    const anchorOk = byIdx >= 0 || (!!readOut.anchor && findAnchorBlock(doc, readOut.anchor) >= 0)
+    if (!atEnd && readOut.anchor && !anchorOk) flash('原文已变化，找不到锚点：已改为插入文末')
+    if (!atEnd && anchorOk) {
+      const i = byIdx >= 0 ? byIdx : findAnchorBlock(doc, readOut.anchor)
+      change(applyPatch(md, insertAfter(md, doc[i], annoFence({ ...anno, id: newAnnoId(), by: 'ai', at: Date.now() } as Anno))))
     } else {
-      change(applyPatch(md, appendDoc(md, annoFence({ ...anno, id: '', by: 'ai', at: Date.now() } as Anno))))
+      change(applyPatch(md, appendDoc(md, annoFence({ ...anno, id: newAnnoId(), by: 'ai', at: Date.now() } as Anno))))
     }
     setReadOut(null)
     flash('✓ 已插入文章')
+    // 插入后把新批注滚到视野里（否则用户看不到插到哪了）
+    requestAnimationFrame(() => {
+      const cards = Array.from(previewRef.current?.querySelectorAll('.anno-card') || [])
+      if (!cards.length) return
+      // 文末插入取最后一张；锚点插入取锚点附近（按原句匹配）的那张
+      const q = readOut.anchor.slice(0, 20)
+      const target = atEnd || !q ? cards[cards.length - 1] : (cards.find((c) => c.textContent?.includes(q)) || cards[cards.length - 1])
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
   }
 
   /* ============ 精排（AI 指令层） ============ */
@@ -499,8 +697,10 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
       const r = await onAI(system, user)
       if (!r.ok || !r.text) { flash(r.error || '精排失败'); return }
       const result: PlanResult = parsePlan(r.text, parseDoc(md))
+      planSourceRef.current = md
       setPlan(result.plan)
       setPlanRejected(result.rejected)
+      if (!result.error) setWxMagazine(true)
       if (result.error) flash(`精排未产出指令：${result.error}`)
       else flash(result.rejected.length ? `✓ 已生成精排方案（${result.rejected.length} 条指令被拒：锚点不在原文）` : '✓ 已生成精排方案')
       setWxOpen(true)
@@ -513,14 +713,54 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
 
   const wxAnnotations = (on: boolean): AnnoKind[] | false => (on ? ['note', 'remark', 'ask', 'insight', 'summary', 'quotes', 'glossary', 'todo', 'ai'] : false)
 
-  const buildWx = (): WxOutput => buildWechat(parseDoc(md), {
-    theme: wxTheme(wxThemeId),
-    title: title || undefined,
-    magazine: wxMagazine,
-    plan,
-    annotations: wxAnnotations(wxWithAnno),
-    meta: { minutes: stats.min }
-  })
+  /** 正文改动后重新校验精排指令：引文/强调/划重点必须仍在原文里，找不到就丢弃并计数 */
+  const validatePlan = (source: LayoutPlan | null, doc: ReturnType<typeof parseDoc>): { plan: LayoutPlan | null; stale: number } => {
+    if (!source) return { plan: null, stale: 0 }
+    if (planSourceRef.current === md) return { plan: source, stale: 0 }
+    let stale = 0
+    const keep = <T,>(arr: T[] | undefined, check: (v: T) => boolean): T[] | undefined => {
+      if (!arr?.length) return undefined
+      const kept = arr.filter(check)
+      stale += arr.length - kept.length
+      return kept.length ? kept : undefined
+    }
+    const pulls = keep(source.pulls, (p) => findAnchorBlock(doc, p.text) >= 0)
+    const emph = keep(source.emph, (e) => findAnchorBlock(doc, e.anchor) >= 0)
+    const takeaways = keep(source.takeaways, (t) => findAnchorBlock(doc, t) >= 0)
+    // 章节/可视化按块下标校验：越界即过期
+    const sections = keep(source.sections, (s2) => s2.blockIndex >= 0 && s2.blockIndex < doc.length && (sectionsAt(doc, s2.blockIndex)))
+    const viz = keep(source.viz, (v) => v.blockIndex >= 0 && v.blockIndex < doc.length)
+    const plan2: LayoutPlan = { ...source, pulls, emph, takeaways, sections, viz }
+    const empty = !plan2.kicker && !plan2.deck && !sections && !pulls && !emph && !viz && !takeaways && !plan2.editorNote
+    return { plan: empty ? null : plan2, stale }
+  }
+  const sectionsAt = (doc: ReturnType<typeof parseDoc>, i: number): boolean => {
+    const b = doc[i]
+    return !!b && b.k !== 'anno' && b.k !== 'plan'
+  }
+
+  const buildWx = (): WxOutput => {
+    const doc = parseDoc(md)
+    const checked = validatePlan(plan, doc)
+    const base = checked.plan
+    // AI 指令里的可视化优先；其余位置用原文自动提取的组件补足（只取原文数字/要点/判断句）
+    const used = new Set((base?.viz || []).map((v) => v.blockIndex))
+    const auto = wxAutoViz ? autoViz(doc).filter((v) => !used.has(v.blockIndex)) : []
+    const viz = [...(base?.viz || []), ...auto]
+    const merged: LayoutPlan | null = base || viz.length ? { ...(base || {}), viz } : null
+    const out = buildWechat(doc, {
+      theme: wxTheme(wxThemeId),
+      title: title || undefined,
+      magazine: wxMagazine,
+      plan: merged,
+      annotations: wxAnnotations(wxWithAnno),
+      // 「带上批注与划线」关掉时，正文里的划线也一并去掉（此前只关了批注卡）
+      marks: wxWithAnno,
+      meta: { minutes: stats.min }
+    })
+    if (checked.stale) out.notes.unshift(`${checked.stale} 条精排指令因正文已修改而失效，已丢弃（建议重新精排）`)
+    return out
+  }
 
   const openWx = (): void => { setWxOut(buildWx()); setWxOpen(true) }
 
@@ -536,10 +776,14 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
       需要 clipboard-read 权限、主进程没配权限处理器，所以读回必须走 island.clipReadText）。 */
   const copyWx = async (): Promise<void> => {
     const out = wxLive || buildWx()
+    const expect = out.plain.replace(/\s+/g, '')
+    if (!expect) { flash('这篇没有可复制的内容（先写点正文）'); return }
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([out.html], { type: 'text/html' }), 'text/plain': new Blob([out.plain], { type: 'text/plain' }) })])
-      const plain = await island.clipReadText()
-      if (!plain || plain.replace(/\s+/g, '').length < 20) { flash('复制失败：剪贴板读回校验没有通过，请重试一次'); return }
+      const plain = (await island.clipReadText()).replace(/\s+/g, '')
+      // 与将要复制的纯文本比对（短文档也不误报失败）：长度接近且首尾都有内容即视为写入成功
+      const ok = plain.length > 0 && Math.abs(plain.length - expect.length) <= Math.max(4, expect.length * 0.02)
+      if (!ok) { flash('复制失败：剪贴板读回校验没有通过，请重试一次'); return }
       setWxOut(out)
       flash(out.lint.ok ? '✓ 已复制，去公众号后台 Ctrl+V 粘贴' : `⚠ 已复制，但自检发现 ${out.lint.errors.length} 个兼容性问题`)
     } catch (err) {
@@ -662,6 +906,17 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   )
   // 工具栏弹层统一表面（fixed 浮层，允许 overlayPop 小位移弹出；圆角走 surface.overlay 的 R.overlay）
   const pop = (extra?: React.CSSProperties): React.CSSProperties => ({ position: 'absolute', top: 32, zIndex: 8, ...surface.overlay(), ...extra })
+  /** 菜单定位：优先向下展开；下方空间不够就贴底向上展开；高度上限跟随可用空间（内部滚动），永不越界 */
+  const menuPos = ((): { top?: number; bottom?: number; maxHeight: number } => {
+    if (!ctxMenu) return { top: 8, maxHeight: 480 }
+    const gap = 8
+    const vh = window.innerHeight
+    const spaceBelow = vh - ctxMenu.y - gap * 2
+    const spaceAbove = ctxMenu.y - gap * 2
+    // 240 是「菜单大概能不能放下」的经验阈值；放不下就选空间更大的一侧，并让高度不超过该侧空间
+    if (spaceBelow >= 240 || spaceBelow >= spaceAbove) return { top: ctxMenu.y + gap, maxHeight: Math.max(180, spaceBelow) }
+    return { bottom: vh - ctxMenu.y + gap, maxHeight: Math.max(180, spaceAbove) }
+  })()
 
   const editor = (
     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: SP.sm, minHeight: 0 }}>
@@ -814,10 +1069,12 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
   )
 
   const preview = (
-    <div ref={previewRef} className="ai-scroll" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); const sel = (window.getSelection()?.toString() || '').trim(); setCtxMenu({ x: e.clientX, y: e.clientY, sel }) }} style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', background: mode === 'read' ? (light ? '#ffffff' : 'transparent') : ui.prev, borderRadius: R.md, border: mode === 'read' ? 'none' : `0.5px solid ${ui.bd}` }}>
+    <div ref={previewRef} className="ai-scroll" onMouseDown={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); const sel = (window.getSelection()?.toString() || '').trim(); setCtxMenu({ x: e.clientX, y: e.clientY, sel, off: previewOffset() }) }} style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', background: mode === 'read' ? (light ? '#ffffff' : 'transparent') : ui.prev, borderRadius: R.md, border: mode === 'read' ? 'none' : `0.5px solid ${ui.bd}` }}>
       <div style={{ maxWidth: mode === 'read' ? rWidth : '100%', margin: '0 auto', padding: mode === 'read' ? '8px 34px 70px' : '16px 20px', fontSize: mode === 'read' ? rFont : undefined }}>
         {mode === 'read' && <div style={{ fontSize: rFont * 2, fontWeight: 900, color: light ? '#0f0f14' : ink(1), margin: '10px 0 22px', lineHeight: 1.25 }}>{title}</div>}
-        <Markdown text={md} reader light={light} />
+        <AnnoCtx.Provider value={renderAnnoCard}>
+          <Markdown text={md} reader light={light} />
+        </AnnoCtx.Provider>
       </div>
     </div>
   )
@@ -852,7 +1109,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
           {tbtn(Newspaper, '复制到微信公众号', () => openWx())}
           {tbtn(Images, '生成知识卡片（小红书竖版）', () => setCardOpen(true))}
           {tbtn(FolderOpen, '打开本地 .md', () => void openFile())}
-          {tbtn(Copy, '复制富文本', copyRich)}
+          {tbtn(Copy, '复制富文本（含批注与划线）', () => void copyRich())}
           <div style={{ position: 'relative', flex: 'none' }}>
             {tbtn(FileDown, '导出 PDF/HTML/TXT/MD', () => setExportMenu((v) => !v), exportMenu)}
             {exportMenu && (
@@ -906,7 +1163,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
                 <Button sm variant="primary" onClick={() => void runAsk()}>问</Button>
               </div>
               <div className="ai-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', ...(askA ? { ...surface.inset(), padding: 10 } : { padding: 0 }), fontSize: FS.small, lineHeight: 1.6 }}>
-                {askA ? <Markdown text={askA} light={light} /> : <div style={{ color: ui.sub, fontSize: FS.tiny, lineHeight: 1.7 }}>只依据当前文档内容回答，不改动正文。适合快速回顾、答疑。</div>}
+                {askA ? <Markdown text={askA} light={light} noRemoteImages /> : <div style={{ color: ui.sub, fontSize: FS.tiny, lineHeight: 1.7 }}>只依据当前文档内容回答，不改动正文。适合快速回顾、答疑。</div>}
               </div>
             </div>
           )}
@@ -930,7 +1187,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
         )}
       {/* 精读右键菜单：选中→段落级动作；未选中→整篇动作 */}
       {ctxMenu && (
-        <div data-solid style={{ position: 'fixed', zIndex: 260, left: Math.min(ctxMenu.x, window.innerWidth - 300), top: Math.max(8, Math.min(ctxMenu.y + 8, window.innerHeight - 380)), width: 288, maxHeight: '70vh', overflowY: 'auto', ...surface.overlay(), padding: 8 }} className="ai-scroll" onMouseDown={(e) => e.stopPropagation()}>
+        <div data-solid style={{ position: 'fixed', zIndex: 260, left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 304)), top: menuPos.top, bottom: menuPos.bottom, width: 288, maxHeight: menuPos.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain', ...surface.overlay(), padding: 8 }} className="ai-scroll" onMouseDown={(e) => e.stopPropagation()}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 6px 7px', borderBottom: `0.5px solid ${hairline(0.08)}` }}>
             <span style={{ ...text.overline(), flex: 1 }}>{ctxMenu.sel ? `选区 · ${ctxMenu.sel.length} 字` : '整篇精读'}</span>
             <button type="button" className="hv" onClick={() => setCtxMenu(null)} style={{ width: 20, height: 20, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><X size={12} strokeWidth={2} /></button>
@@ -941,11 +1198,14 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
                 <Highlighter size={12} strokeWidth={2} style={{ color: accentText(), flex: 'none' }} />
                 <span style={{ ...text.faint(), fontSize: 9.5, flex: 1 }}>划线</span>
                 {(['y', 'g', 'b', 'r', 'p'] as MarkColor[]).map((c) => (
-                  <button key={c} type="button" title={MARK_LABEL[c]} onClick={() => applyMark(ctxMenu.sel, c)} style={{ width: 17, height: 17, borderRadius: 999, border: 'none', cursor: 'pointer', background: WX_MARK_BG[c], boxShadow: `inset 0 0 0 0.5px ${hairline(0.2)}` }} />
+                  <button key={c} type="button" title={MARK_LABEL[c]} onClick={() => applyMark(ctxMenu.sel, c, ctxMenu.off)} style={{ width: 17, height: 17, borderRadius: 999, border: 'none', cursor: 'pointer', background: WX_MARK_BG[c], boxShadow: `inset 0 0 0 0.5px ${hairline(0.2)}` }} />
                 ))}
+                {selMarked(ctxMenu.sel) && (
+                  <button type="button" title="取消这条划线" onClick={() => clearMark(ctxMenu.sel, ctxMenu.off)} style={{ height: 20, padding: '0 7px', marginLeft: 2, borderRadius: R.sm, border: `0.5px solid ${hairline(0.16)}`, background: 'transparent', color: ink(2), fontSize: 9.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>取消</button>
+                )}
               </div>
               {([['note', NotebookPen, '写笔记'], ['remark', StickyNote, '备注']] as const).map(([k, Icon, label]) => (
-                <div key={k} className="hv" onClick={() => openAnnoDraft(ctxMenu.sel, k)} style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '6.5px 8px', borderRadius: R.sm, cursor: 'pointer', background: fill(2), color: ink(1), fontSize: 11.5, fontWeight: 600, margin: '2px 0' }}>
+                <div key={k} className="hv" onClick={() => openAnnoDraft(ctxMenu.sel, k, ctxMenu.off)} style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '6.5px 8px', borderRadius: R.sm, cursor: 'pointer', background: fill(2), color: ink(1), fontSize: 11.5, fontWeight: 600, margin: '2px 0' }}>
                   <Icon size={12} strokeWidth={1.9} style={{ color: accentText(0.85), flex: 'none' }} />{label}
                 </div>
               ))}
@@ -973,28 +1233,28 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
         <div data-solid style={{ position: 'fixed', zIndex: 262, left: '50%', top: '18%', transform: 'translateX(-50%)', width: 420, ...surface.overlay(), padding: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 7 }}>
             {annoDraft.k === 'note' ? <NotebookPen size={13} strokeWidth={2} style={{ color: accentText() }} /> : <StickyNote size={13} strokeWidth={2} style={{ color: accentText() }} />}
-            <span style={{ ...text.subtitle(), fontSize: 12.5, flex: 1 }}>{annoDraft.k === 'note' ? '写笔记' : '添加备注'}</span>
+            <span style={{ ...text.subtitle(), fontSize: 12.5, flex: 1 }}>{annoDraft.editId ? `编辑 · ${ANNO_KIND_LABEL[annoDraft.k]}` : annoDraft.k === 'note' ? '写笔记' : '添加备注'}</span>
             <button type="button" className="hv" onClick={() => setAnnoDraft(null)} style={{ width: 20, height: 20, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><X size={12} strokeWidth={2} /></button>
           </div>
           {annoDraft.q && <div style={{ fontSize: 10.5, color: ink(3), lineHeight: 1.5, margin: '0 0 7px', ...surface.inset(), padding: '6px 9px' }}>「{annoDraft.q.slice(0, 80)}{annoDraft.q.length > 80 ? '…' : ''}」</div>}
           <textarea value={annoDraft.text} onChange={(e) => setAnnoDraft({ ...annoDraft, text: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveAnnoDraft() } }} autoFocus placeholder={annoDraft.k === 'note' ? '你的笔记…（Ctrl+Enter 保存）' : '备注内容…（Ctrl+Enter 保存）'} className="ai-scroll" style={{ width: '100%', minHeight: 84, resize: 'vertical', ...surface.inset(), border: 'none', outline: 'none', color: ink(1), fontSize: 12.5, lineHeight: 1.6, padding: '8px 10px', fontFamily: 'inherit' }} />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
             <Button sm onClick={() => setAnnoDraft(null)}>取消</Button>
-            <Button sm variant="primary" onClick={saveAnnoDraft}>插入批注</Button>
+            <Button sm variant="primary" onClick={saveAnnoDraft}>{annoDraft.editId ? '保存修改' : '插入批注'}</Button>
           </div>
         </div>
       )}
 
       {/* AI 精读结果：插回锚点后 / 文末 / 复制 */}
       {readOut && (
-        <div data-solid style={{ position: 'fixed', zIndex: 261, right: 18, bottom: 52, width: 380, maxHeight: '56vh', display: 'flex', flexDirection: 'column', ...surface.overlay(), padding: 12 }}>
+        <div data-solid style={{ position: 'fixed', zIndex: 261, right: 18, bottom: 52, width: 400, maxHeight: '56vh', display: 'flex', flexDirection: 'column', ...surface.overlay(), background: 'oklch(var(--overlay-l, 0.2) calc(0.018 * var(--css, 1)) var(--ths) / 0.99)', padding: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
             <Sparkles size={13} strokeWidth={2} style={{ color: accentText() }} />
             <span style={{ ...text.subtitle(), fontSize: 12.5, flex: 1 }}>{readOut.title}</span>
             <button type="button" className="hv" onClick={() => setReadOut(null)} style={{ width: 20, height: 20, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><X size={12} strokeWidth={2} /></button>
           </div>
-          <div className="ai-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', ...surface.inset(), padding: '9px 11px', marginBottom: 9 }}>
-            <Markdown text={readOut.md} light={light} />
+          <div className="ai-scroll" data-readout style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: 'oklch(var(--panel-low-l, 0.1) calc(0.008 * var(--css, 1)) var(--ths) / 0.96)', border: `0.5px solid ${hairline(0.14)}`, borderRadius: R.md, padding: '10px 12px', marginBottom: 9, color: ink(1), fontSize: 13.5, lineHeight: 1.78 }}>
+            <Markdown text={readOut.md} light={false} noRemoteImages />
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {readOut.anchor && <Button sm variant="primary" icon={CornerDownRight} onClick={() => insertReadOut(false)}>插入到该段后</Button>}
@@ -1004,7 +1264,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
         </div>
       )}
 
-      {cardOpen && <CardStudio open title={title} md={md} onAI={onAI} llmReady={llmReady} onClose={() => setCardOpen(false)} />}
+      {cardOpen && <CardStudio open title={title} md={md} onAI={onAI} llmReady={llmReady} onBlockingChange={(b) => { cardBlockingRef.current = b }} onClose={() => setCardOpen(false)} />}
       {/* 公众号面板：三档（素排 / 美化 / 精排）+ 主题 + 预览 + 复制 */}
       {wxOpen && (
         <div data-solid style={{ position: 'fixed', inset: 0, zIndex: 265, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
@@ -1039,6 +1299,10 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady 
                 <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11, color: ink(1), cursor: 'pointer' }}>
                   <input type="checkbox" checked={wxWithAnno} onChange={(e) => setWxWithAnno(e.target.checked)} style={{ accentColor: accent() }} />
                   带上批注与划线
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11, color: ink(1), cursor: 'pointer' }} title="从原文自动提取数字、要点与核心判断，在适当位置插入视觉组件（内容全部来自原文）">
+                  <input type="checkbox" checked={wxAutoViz} onChange={(e) => setWxAutoViz(e.target.checked)} style={{ accentColor: accent() }} />
+                  可视化增强（原文自动提取）
                 </label>
                 {(planRejected.length > 0) && (
                   <div style={{ fontSize: 9.5, color: sem.warn, lineHeight: 1.5, ...surface.inset(), padding: '7px 9px' }}>

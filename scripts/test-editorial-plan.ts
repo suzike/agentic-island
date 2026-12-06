@@ -1,8 +1,8 @@
 // AI 精排指令层单测：逐字锚点校验 / 防御式解析 / 幻觉拒绝（raw node 直跑）。
 // 运行：node --experimental-strip-types scripts/test-editorial-plan.ts
 
-import { parseDoc } from '../src/renderer/src/logic/docModel.ts'
-import { parsePlan, buildEditorialPrompt, buildEditorialInput } from '../src/renderer/src/logic/editorial.ts'
+import { parseDoc, squash } from '../src/renderer/src/logic/docModel.ts'
+import { parsePlan, buildEditorialPrompt, buildEditorialInput, autoViz } from '../src/renderer/src/logic/editorial.ts'
 
 let failed = 0
 const ok = (cond: boolean, msg: string): void => {
@@ -92,6 +92,38 @@ ok(system.includes('不要代码围栏'), '提示词含输出契约')
 ok(/^\[\d+\] /m.test(user), '输入带块编号')
 ok(user.includes('标题：'), '标题块带前缀')
 ok(buildEditorialInput(doc, 200).length <= 260, '输入预算截断')
+
+console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
+if (failed) process.exit(1)
+
+/* ---------------- 自动可视化（原文提取，不编造） ---------------- */
+
+console.log('[自动可视化]')
+const vizDoc = parseDoc([
+  '# 数据与要点',
+  '',
+  '这几年效率工具真的变多了。据统计，平均每天要切换 40 次应用，每周浪费 3 小时，全年就是 150 小时。',
+  '',
+  '真正的价值创造者，会主动为自己的人生选定一条向上的轨道，而不是被推送牵着走。',
+  '',
+  '- 短内容：一分钟一层刺激',
+  '- 长随笔：二十分钟一个想法',
+  '- 关键在注意力停留时长',
+  '',
+  '这一小段没有任何信号。'
+].join('\n'))
+const av = autoViz(vizDoc)
+ok(av.length >= 2, `自动提取出 ${av.length} 处可视化`)
+ok(av.some((v) => v.blocks[0].t === 'stats' && (v.blocks[0].stats || []).some((s2) => s2.unit === '次' || s2.unit === '小时')), '数字段落 → 数据卡（值取自原文）')
+ok(av.some((v) => v.blocks[0].t === 'callout' || v.blocks[0].t === 'cards' || v.blocks[0].t === 'stats'), '至少生成两类可视化之一')
+// 单独验证关键判断句：不含数字的段落必须出 callout（相邻两张卡会互相节流，故单独成文）
+const keyOnly = parseDoc('# 判断\n\n真正的价值创造者，会主动为自己的人生选定一条向上的轨道，而不是被推送牵着走。')
+ok(autoViz(keyOnly).some((v) => v.blocks[0].t === 'callout' && (v.blocks[0].text || '').includes('真正的价值创造者')), '关键判断句 → 核心判断卡（逐字）')
+ok(av.some((v) => v.blocks[0].t === 'cards' && (v.blocks[0].cards || []).length === 3), '列表 → 要点卡')
+ok(av.every((v) => v.blockIndex >= 0 && v.blockIndex < vizDoc.length), 'blockIndex 全部有效')
+ok(av.every((v) => !v.blocks[0].text || squash(String(v.blocks[0].text)).length > 0), '文案非空')
+const noSignal = autoViz(parseDoc('# 空\n\n很短。\n\n也很短。'))
+ok(noSignal.length === 0, '无信号文章不硬凑卡')
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
 if (failed) process.exit(1)

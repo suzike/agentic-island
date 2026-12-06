@@ -21,6 +21,10 @@ export interface WxTheme {
   label: string
   hint: string
   mode: 'light' | 'dark'
+  /** 整篇底色：深色主题必须自带底色，否则复制到公众号白底后正文不可读 */
+  bg: string
+  /** 表格斑马纹底色 */
+  zebra: string
   /** 正文墨色（不用纯黑：编辑器会吞掉纯黑） */
   ink: string
   /** 唯一强调色 */
@@ -40,12 +44,12 @@ export interface WxTheme {
 }
 
 export const WX_THEMES: WxTheme[] = [
-  { id: 'plain', label: '原文素排', hint: '忠于原文的素净排版，几乎不加装饰', mode: 'light', ink: '#333333', accent: '#576b95', soft: '#f6f7f9', mute: '#888888', rule: '#e5e5e5', codeBg: '#f5f5f5', codeInk: '#333333', boldAccent: false, radius: 0 },
-  { id: 'ink', label: '墨白', hint: '纸白 + 朱砂点睛，随笔与长文的默认选择', mode: 'light', ink: '#2b2b2b', accent: '#b5322a', soft: '#faf2f0', mute: '#7a7a7a', rule: '#e6e1d8', codeBg: '#f4f1ea', codeInk: '#3a342b', boldAccent: true, radius: 6 },
-  { id: 'amber', label: '暖阳', hint: '暖橙强调，温和亲切，适合教程与方法', mode: 'light', ink: '#2f2a24', accent: '#c7650f', soft: '#fdf3e6', mute: '#85796b', rule: '#ece3d6', codeBg: '#f7f2ea', codeInk: '#43392c', boldAccent: true, radius: 8 },
-  { id: 'sea', label: '青蓝', hint: '沉静青蓝，适合科技与理性分析', mode: 'light', ink: '#26303a', accent: '#1f6f9f', soft: '#edf5fa', mute: '#6f7f8c', rule: '#dde6ec', codeBg: '#f1f5f8', codeInk: '#2c3a46', boldAccent: true, radius: 6 },
-  { id: 'pine', label: '松绿', hint: '松石绿，清爽克制，适合读书与成长', mode: 'light', ink: '#26302c', accent: '#0e7d5e', soft: '#ebf6f1', mute: '#71827b', rule: '#dce8e2', codeBg: '#f0f6f3', codeInk: '#2b3a34', boldAccent: true, radius: 8 },
-  { id: 'noir', label: '墨黑', hint: '近黑底 + 琥珀强调，深色专题质感', mode: 'dark', ink: '#e8e6e1', accent: '#f0b429', soft: '#2a2a2a', mute: '#9c9890', rule: '#3d3b37', codeBg: '#151515', codeInk: '#d6d3cc', boldAccent: true, radius: 6 }
+  { id: 'plain', bg: '#ffffff', zebra: '#fafafa', label: '原文素排', hint: '忠于原文的素净排版，几乎不加装饰', mode: 'light', ink: '#333333', accent: '#576b95', soft: '#f6f7f9', mute: '#888888', rule: '#e5e5e5', codeBg: '#f5f5f5', codeInk: '#333333', boldAccent: false, radius: 0 },
+  { id: 'ink', bg: '#ffffff', zebra: '#fbf8f3', label: '墨白', hint: '纸白 + 朱砂点睛，随笔与长文的默认选择', mode: 'light', ink: '#2b2b2b', accent: '#b5322a', soft: '#faf2f0', mute: '#7a7a7a', rule: '#e6e1d8', codeBg: '#f4f1ea', codeInk: '#3a342b', boldAccent: true, radius: 6 },
+  { id: 'amber', bg: '#ffffff', zebra: '#fdfaf4', label: '暖阳', hint: '暖橙强调，温和亲切，适合教程与方法', mode: 'light', ink: '#2f2a24', accent: '#c7650f', soft: '#fdf3e6', mute: '#85796b', rule: '#ece3d6', codeBg: '#f7f2ea', codeInk: '#43392c', boldAccent: true, radius: 8 },
+  { id: 'sea', bg: '#ffffff', zebra: '#f8fbfd', label: '青蓝', hint: '沉静青蓝，适合科技与理性分析', mode: 'light', ink: '#26303a', accent: '#1f6f9f', soft: '#edf5fa', mute: '#6f7f8c', rule: '#dde6ec', codeBg: '#f1f5f8', codeInk: '#2c3a46', boldAccent: true, radius: 6 },
+  { id: 'pine', bg: '#ffffff', zebra: '#f8fcfa', label: '松绿', hint: '松石绿，清爽克制，适合读书与成长', mode: 'light', ink: '#26302c', accent: '#0e7d5e', soft: '#ebf6f1', mute: '#71827b', rule: '#dce8e2', codeBg: '#f0f6f3', codeInk: '#2b3a34', boldAccent: true, radius: 8 },
+  { id: 'noir', bg: '#151515', zebra: '#1a1a1a', label: '墨黑', hint: '近黑底 + 琥珀强调，深色专题质感', mode: 'dark', ink: '#e8e6e1', accent: '#f0b429', soft: '#2a2a2a', mute: '#9c9890', rule: '#3d3b37', codeBg: '#151515', codeInk: '#d6d3cc', boldAccent: true, radius: 6 }
 ]
 
 export const wxTheme = (id: string | undefined): WxTheme => WX_THEMES.find((t) => t.id === id) || WX_THEMES[0]
@@ -174,13 +178,15 @@ function inline(ctx: Ctx, tokens: InlineToken[]): string {
   for (const t of tokens) {
     if (t.t === 'text') s += escLine(t.v)
     else if (t.t === 'strong') s += el('strong', { color: ctx.t.boldAccent ? ctx.t.accent : ctx.t.ink, 'font-weight': 700 }, inline(ctx, t.inner))
-    else if (t.t === 'em') s += el('em', {}, inline(ctx, t.inner))
+    // CJK 的合成斜体笔画发糊：改用加粗 + 细点下划线，保留强调语义
+    else if (t.t === 'em') s += el('em', { 'font-style': 'normal', 'font-weight': 600, 'border-bottom': `1px dotted ${ctx.t.rule}` }, inline(ctx, t.inner))
     else if (t.t === 'del') s += el('span', { 'text-decoration': 'line-through', opacity: 0.6 }, inline(ctx, t.inner))
     else if (t.t === 'mark') {
       if (ctx.o.marks === false) s += inline(ctx, t.inner)
       // e = 精排强调句：下划线式，不像荧光笔；其余颜色 = 读者的划线
       else if (t.color === 'e') s += el('span', { 'border-bottom': `2px solid ${ctx.t.accent}`, 'font-weight': 600 }, inline(ctx, t.inner))
-      else s += el('span', { 'background-color': WX_MARK_BG[t.color], padding: '1px 3px', 'border-radius': 3 }, inline(ctx, t.inner))
+      // 划线是浅色底：文字必须固定深色，否则 noiro 等深色主题会出现「浅底浅字」看不见
+      else s += el('span', { 'background-color': WX_MARK_BG[t.color], color: '#2b2b2b', padding: '0 3px', 'border-radius': 3 }, inline(ctx, t.inner))
     } else if (t.t === 'code') {
       s += el('code', { 'font-size': 14, color: ctx.t.accent, background: ctx.t.codeBg, padding: '2px 5px', 'border-radius': 4, 'font-family': MONO }, esc(t.v))
     } else if (t.t === 'link') {
@@ -210,11 +216,13 @@ const PARA: Style = { margin: '0 0 1.25em', 'letter-spacing': '0.4px', 'text-ali
 const TEXT: Style = { 'font-size': 16, 'line-height': 1.8 }
 
 function paragraph(ctx: Ctx, text: string, dropCap: boolean): string {
-  const base: Style = { ...PARA, ...TEXT, color: ctx.t.ink }
+  // 杂志版式：中文正文首行缩进 2 字（段落之间靠间距，缩进提供"书页"节奏）；首字下沉段不重复缩进
+  const indent: Style = ctx.o.magazine && !dropCap ? { 'text-indent': '2em' } : {}
+  const base: Style = { ...PARA, ...TEXT, color: ctx.t.ink, ...indent }
   const head = text.slice(0, 1)
   if (!dropCap || !/[\u4e00-\u9fffA-Za-z]/.test(head)) return el('p', base, inline(ctx, parseInline(text)))
   // 首字下沉：行高必须 ≥ 字号（官方规范），下沉感用行盒与负边距做
-  const cap = el('span', { float: 'left', 'font-size': 50, 'line-height': 1, padding: '6px 8px 0 0', 'font-weight': 700, color: ctx.t.accent }, esc(head))
+  const cap = el('span', { float: 'left', 'font-size': 72, 'line-height': 1, padding: '8px 10px 0 0', 'font-weight': 700, color: ctx.t.accent }, esc(head))
   return el('p', { ...base, overflow: 'hidden' }, cap + inline(ctx, parseInline(text.slice(1))))
 }
 
@@ -228,17 +236,20 @@ function heading(ctx: Ctx, level: number, text: string): string {
 /** 杂志章节头：小号编号标签 + 标题 + 短色条；标题自带序号（一、/第一章/1.）时不重复挂编号 */
 function sectionOpen(ctx: Ctx, number: number, title: string): string {
   const numbered = /^\s*(?:第\s*[一二三四五六七八九十百\d]+\s*[章节讲部]|[一二三四五六七八九十]+\s*[、..．]|[0-9]+\s*[、..．])/.test(title)
-  return el('section', { margin: '2.6em 0 1.1em' },
-    (numbered ? '' : el('section', { 'font-size': 12, 'letter-spacing': '3px', color: ctx.t.accent, 'font-weight': 700, 'line-height': 1.5 }, `SECTION ${String(number).padStart(2, '0')}`))
-    + el('section', { 'font-size': 21, 'font-weight': 700, 'line-height': 1.4, color: ctx.t.ink, margin: numbered ? '0' : '6px 0 0' }, inline(ctx, parseInline(title)))
-    + el('section', { width: 32, height: 3, background: ctx.t.accent, margin: '12px 0 0' }))
+  return el('section', { margin: '3em 0 1.4em' },
+    // 通栏细线 + 左侧大字序号（像杂志章节 opener）；标题自带序号时不重复编号
+    el('section', { height: 1, background: ctx.t.rule, 'font-size': 0, 'line-height': 0, margin: '0 0 16px' })
+    + el('section', { display: 'flex', 'align-items': 'flex-start' },
+      (numbered ? '' : el('section', { 'flex': 'none', width: 62, 'font-size': 40, 'line-height': 1, 'font-weight': 300, color: ctx.t.accent, 'letter-spacing': '-1px' }, String(number).padStart(2, '0')))
+      + el('section', { flex: 1, 'min-width': 0, 'font-size': 23, 'font-weight': 700, 'line-height': 1.32, color: ctx.t.ink, 'letter-spacing': '-0.3px' }, inline(ctx, parseInline(title))))
+    + el('section', { width: 36, height: 3, background: ctx.t.accent, margin: '14px 0 0' }))
 }
 
 function pullQuote(ctx: Ctx, text: string): string {
   return el('section', { margin: '2.2em 8%', 'text-align': 'center' },
     // 装饰引号：行高不能小于字号（官方规范），视觉上的收紧用负外边距做
     el('section', { 'font-size': 40, 'line-height': 1, color: ctx.t.accent, 'font-weight': 700, margin: '-10px 0 0' }, '“')
-    + el('section', { 'font-size': 19, 'line-height': 1.7, 'font-weight': 600, color: ctx.t.ink, margin: '8px 0 0' }, escLine(text))
+    + el('section', { 'font-size': 22, 'line-height': 1.65, 'font-weight': 700, color: ctx.t.ink, margin: '8px 0 0', 'letter-spacing': '0.3px' }, escLine(text))
     + el('section', { width: 24, height: 2, background: ctx.t.accent, margin: '16px auto 0' }))
 }
 
@@ -264,8 +275,10 @@ function codeBlock(ctx: Ctx, lang: string, code: string): string {
 
 function tableInner(ctx: Ctx, head: string[], rows: string[][], align: Array<'l' | 'c' | 'r'> = [], plain = false): string {
   const side = (j: number): string => (align[j] === 'c' ? 'center' : align[j] === 'r' ? 'right' : 'left')
-  const th = head.map((c, j) => el('th', { padding: '9px 10px', 'text-align': side(j), 'font-weight': 700, color: ctx.t.ink, 'border-bottom': `2px solid ${plain ? ctx.t.rule : ctx.t.ink}` }, inline(ctx, parseInline(c)))).join('')
-  const trs = rows.map((r) => el('tr', {}, head.map((_h, j) => el('td', { padding: '8px 10px', 'text-align': side(j), 'border-bottom': `1px solid ${ctx.t.rule}` }, inline(ctx, parseInline(r[j] || '')))).join(''))).join('')
+  // 列数取 max(表头, 各行)：数据行多出的单元格也必须渲染（此前被静默丢弃）
+  const cols = Math.max(head.length, ...rows.map((r) => r.length), 1)
+  const th = Array.from({ length: cols }, (_, j) => el('th', { padding: '10px 10px', 'text-align': side(j), 'font-weight': 700, 'font-size': 13.5, color: ctx.t.ink, background: ctx.t.soft, 'border-bottom': `2px solid ${ctx.t.ink}` }, inline(ctx, parseInline(head[j] || '')))).join('')
+  const trs = rows.map((r, ri) => el('tr', {}, Array.from({ length: cols }, (_, j) => el('td', { padding: '10px', 'text-align': side(j), 'font-size': 14.5, 'border-bottom': `1px solid ${ctx.t.rule}`, 'word-break': 'break-word', ...(ri % 2 ? { background: ctx.t.zebra } : {}) }, inline(ctx, parseInline(r[j] || '')))).join(''))).join('')
   return `<table style="${st({ 'border-collapse': 'collapse', width: '100%', 'font-size': 14, 'line-height': 1.6, color: ctx.t.ink })}"><thead>${el('tr', {}, th)}</thead><tbody>${trs}</tbody></table>`
 }
 
@@ -322,35 +335,47 @@ function vizModule(ctx: Ctx, blocks: Block[]): string {
   for (const b of blocks) {
     const title = b.title ? labelRow(ctx, b.title, { margin: '0 0 8px' }) : ''
     if (b.t === 'callout' && b.text) {
-      out.push(el('section', { ...CARD, padding: '13px 15px', 'border-radius': ctx.t.radius, background: ctx.t.soft },
-        (b.title ? el('section', { 'font-size': 15, 'font-weight': 700, color: ctx.t.accent, 'line-height': 1.6, margin: '0 0 4px' }, escLine(b.title)) : '')
-        + el('section', { 'font-size': 15, 'line-height': 1.8, color: ctx.t.ink }, inline(ctx, parseInline(b.text)))))
+      out.push(el('section', { ...CARD, padding: '16px 18px 17px', 'border-radius': ctx.t.radius + 2, border: `1px solid ${ctx.t.accent}` },
+        el('section', { 'font-size': 30, 'line-height': 1, color: ctx.t.accent, 'font-weight': 700, margin: '0 0 2px' }, '“')
+        + (b.title ? el('section', { 'font-size': 12.5, 'letter-spacing': '2px', 'font-weight': 700, color: ctx.t.accent, 'line-height': 1.6, margin: '0 0 6px' }, escLine(b.title)) : '')
+        + el('section', { 'font-size': 16, 'line-height': 1.82, color: ctx.t.ink, 'font-weight': 600 }, inline(ctx, parseInline(b.text)))))
     } else if (b.t === 'stats' && b.stats?.length) {
-      const cells = b.stats.slice(0, 3).map((s, n) => el('section', { padding: '12px 10px', 'box-sizing': 'border-box', flex: 1, ...(n ? { 'border-left': `1px solid ${ctx.t.rule}` } : {}) },
-        el('section', { 'font-size': 26, 'font-weight': 700, 'line-height': 1.2, color: ctx.t.accent }, esc(s.value) + (s.unit ? el('span', { 'font-size': 14, 'font-weight': 400, 'margin-left': 2 }, esc(s.unit)) : ''))
-        + el('section', { 'font-size': 13, 'line-height': 1.5, color: ctx.t.mute, margin: '5px 0 0' }, esc(s.label)))).join('')
-      out.push(el('section', CARD, title + el('section', { display: 'flex', background: ctx.t.soft, 'border-radius': ctx.t.radius, overflow: 'hidden' }, cells)))
+      // 数据卡：顶部强调色条 + 大号数字 + 小号单位 + 灰色标签（三级层级，值全部来自原文）
+      const cells = b.stats.slice(0, 3).map((s, n) => el('section', { padding: '14px 12px 13px', 'box-sizing': 'border-box', flex: 1, ...(n ? { 'border-left': `1px solid ${ctx.t.rule}` } : {}) },
+        el('section', { width: 22, height: 3, background: ctx.t.accent, margin: '0 0 12px' })
+        + el('section', { 'font-size': b.stats!.length >= 3 ? 34 : 38, 'font-weight': 700, 'line-height': 1.05, color: ctx.t.accent, 'letter-spacing': '-1px', 'font-variant-numeric': 'tabular-nums', 'white-space': 'nowrap' }, esc(s.value) + (s.unit ? el('span', { 'font-size': 15, 'font-weight': 400, 'margin-left': 3, color: ctx.t.mute, 'letter-spacing': 0 }, esc(s.unit)) : ''))
+        + el('section', { 'font-size': 12.5, 'line-height': 1.55, color: ctx.t.mute, margin: '7px 0 0' }, esc(s.label)))).join('')
+      out.push(el('section', CARD, title + el('section', { display: 'flex', background: ctx.t.soft, 'border-radius': ctx.t.radius + 2, overflow: 'hidden', border: `1px solid ${ctx.t.rule}` }, cells)))
     } else if (b.t === 'cards' && b.cards?.length) {
-      const cards = b.cards.slice(0, 6).map((c) => el('section', { margin: '0 0 8px', padding: '11px 13px', background: ctx.t.soft, 'border-radius': ctx.t.radius, 'border-left': `3px solid ${ctx.t.accent}` },
-        (c.title ? el('section', { 'font-size': 15, 'font-weight': 700, color: ctx.t.ink, 'line-height': 1.6, margin: '0 0 3px' }, escLine(c.title)) : '')
-        + (c.text ? el('section', { 'font-size': 14.5, 'line-height': 1.75, color: ctx.t.mute }, inline(ctx, parseInline(c.text))) : ''))).join('')
+      const cards = b.cards.slice(0, 6).map((c) => {
+        const num = c.title && /^\d{1,2}$/.test(c.title.trim())
+        return el('section', { margin: '0 0 9px', padding: '12px 14px', background: ctx.t.soft, 'border-radius': ctx.t.radius + 2, border: `1px solid ${ctx.t.rule}` },
+          el('section', { display: 'flex', 'align-items': 'flex-start' },
+            // 序号徽标：autoViz 的列表卡统一用大号数字，视觉上立刻认出「清单」
+            el('section', { 'flex': 'none', width: num ? 30 : 4, ...(num ? { 'font-size': 22, 'font-weight': 700, color: ctx.t.accent, 'line-height': 1.2, margin: '0 10px 0 0' } : { height: 18, background: ctx.t.accent, 'border-radius': 2, margin: '5px 12px 0 0' }) }, num ? esc(c.title!.trim()) : '')
+            + el('section', { flex: 1, 'min-width': 0 },
+              (c.title && !num ? el('section', { 'font-size': 15, 'font-weight': 700, color: ctx.t.ink, 'line-height': 1.55, margin: '0 0 3px' }, escLine(c.title)) : '')
+              + (c.text ? el('section', { 'font-size': 15, 'line-height': 1.78, color: ctx.t.ink }, inline(ctx, parseInline(c.text))) : ''))))
+      }).join('')
       out.push(el('section', CARD, title + cards))
     } else if (b.t === 'compare' && b.left && b.right) {
       const side = (s: { title?: string; items?: string[] }, hi: boolean): string =>
-        el('td', { width: '50%', padding: '10px 12px', 'vertical-align': 'top', border: `1px solid ${ctx.t.rule}`, background: hi ? ctx.t.soft : 'transparent' },
+        el('td', { width: '46%', padding: '11px 12px', 'vertical-align': 'top', border: `1px solid ${ctx.t.rule}`, background: hi ? ctx.t.soft : 'transparent' },
           (s.title ? el('section', { 'font-size': 15, 'font-weight': 700, color: hi ? ctx.t.accent : ctx.t.ink, 'line-height': 1.6, margin: '0 0 5px' }, escLine(s.title || '')) : '')
           + (s.items || []).map((it) => el('section', { 'font-size': 14.5, 'line-height': 1.75, color: ctx.t.ink }, el('span', { color: ctx.t.accent, 'margin-right': '0.35em' }, '·') + inline(ctx, parseInline(it)))).join(''))
       const verdict = b.verdict ? el('tr', {}, el('td', { colspan: 2, padding: '6px 4px 0', 'font-size': 14, 'line-height': 1.7, color: ctx.t.mute }, esc(b.verdict))) : ''
-      out.push(el('section', CARD, title + `<table style="${st({ width: '100%', 'border-collapse': 'separate', 'border-spacing': 5 })}"><tbody>${el('tr', {}, side(b.left, true) + side(b.right, false))}${verdict}</tbody></table>`))
+      const vs = el('td', { width: '8%', 'text-align': 'center', 'vertical-align': 'middle', 'font-size': 12, 'letter-spacing': 2, 'font-weight': 700, color: ctx.t.mute }, 'VS')
+      out.push(el('section', CARD, title + `<table style="${st({ width: '100%', 'border-collapse': 'separate', 'border-spacing': 0, 'table-layout': 'fixed' })}"><tbody>${el('tr', {}, side(b.left, true) + vs + side(b.right, false))}${verdict}</tbody></table>`))
     } else if (b.t === 'timeline' && b.timeline?.length) {
+      // 连续竖线：序号列右边框贯穿每一行（此前每行 13px 断口，看起来像坏掉的列表）
       const rows = b.timeline.map((it, n) => el('section', { display: 'flex' },
-        el('section', { 'flex': 'none', width: 26, color: ctx.t.accent, 'font-size': 13, 'font-weight': 700, 'line-height': 1.7 }, String(n + 1).padStart(2, '0'))
-        + el('section', { 'flex': 'none', width: 12, 'border-left': `2px solid ${ctx.t.rule}`, margin: '5px 8px 5px 0' })
-        + el('section', { 'font-size': 14.5, 'line-height': 1.75, color: ctx.t.ink, padding: '0 0 9px', margin: '0 0 8px', 'border-bottom': `1px dashed ${ctx.t.rule}` },
-          (it.title ? el('span', { 'font-weight': 700, 'margin-right': '0.4em' }, esc(it.title)) : '') + inline(ctx, parseInline(it.text || ''))))).join('')
+        el('section', { 'flex': 'none', width: 40, 'font-size': 16, 'font-weight': 700, color: ctx.t.accent, 'line-height': 1.7, 'font-variant-numeric': 'tabular-nums', 'text-align': 'center', 'border-right': `1px solid ${ctx.t.rule}`, 'padding-right': 8, 'margin-right': 14 }, String(n + 1).padStart(2, '0'))
+        + el('section', { 'font-size': 14.5, 'line-height': 1.75, color: ctx.t.ink, padding: '0 0 16px' },
+          (it.title ? el('section', { 'font-size': 15.5, 'font-weight': 700, 'line-height': 1.5, margin: '0 0 3px' }, esc(it.title)) : '')
+          + el('section', { color: ctx.t.mute }, inline(ctx, parseInline(it.text || '')))))).join('')
       out.push(el('section', CARD, title + rows))
     } else if (b.t === 'table' && b.head?.length) {
-      out.push(tableHtml(ctx, b.head, b.rows || [], b.align || []))
+      out.push(el('section', CARD, title + tableInner(ctx, b.head, b.rows || [], b.align || [])))
     } else if (b.t === 'chart' && b.data?.length && b.kind === 'bar') {
       // 条形图：纯 CSS 百分比宽度
       const max = Math.max(...b.data.map((d) => Number(d.value) || 0), 1)
@@ -366,7 +391,7 @@ function vizModule(ctx: Ctx, blocks: Block[]): string {
     } else if (b.t === 'p' && b.text) {
       out.push(paragraph(ctx, b.text, false))
     } else if ((b.t === 'ul' || b.t === 'steps') && (b.items?.length || b.steps?.length)) {
-      out.push(list(ctx, { ordered: false, start: 1, items: (b.items || (b.steps || []).map((s) => s.label)).map((x) => ({ text: x || '', indent: 0 })) }))
+      out.push(el('section', CARD, title + list(ctx, { ordered: false, start: 1, items: (b.items || (b.steps || []).map((s) => s.label)).map((x) => ({ text: x || '', indent: 0 })) })))
     }
   }
   return out.join('')
@@ -416,8 +441,14 @@ export function docPlain(blocks: DocBlock[], title: string, annotations: AnnoKin
       continue
     }
     if (b.k === 'viz') { const text = vizPlainText(vizOf(b.raw)); if (text) parts.push(text); continue }
-    if (b.k === 'h') { parts.push(`${'#'.repeat(b.level)} ${blockText(b)}`); continue }
-    if (b.k === 'list') { parts.push(b.items.map((it, n) => `${b.ordered ? `${b.start + n}.` : '-'} ${inlineText(parseInline(it.text))}`).join('\n')); continue }
+    if (b.k === 'h') { parts.push(`${'#'.repeat(b.level)} ${b.text}`); continue }
+    if (b.k === 'p') { parts.push(b.text); continue }
+    if (b.k === 'list') { parts.push(b.items.map((it, n) => `${b.ordered ? `${b.start + n}.` : '-'} ${it.task ? `[${it.done ? 'x' : ' '}] ` : ''}${it.text}`).join('\n')); continue }
+    if (b.k === 'quote') { parts.push(b.lines.map((l) => `> ${l}`).join('\n')); continue }
+    if (b.k === 'code') { parts.push('```' + (b.lang || '') + '\n' + b.code + '\n' + '```'); continue }
+    if (b.k === 'img') { parts.push(`![${b.alt}](${b.src})`); continue }
+    if (b.k === 'math') { parts.push(`$$${b.tex}$$`); continue }
+    if (b.k === 'table') { parts.push([b.head.join(' | '), ...b.rows.map((r) => r.join(' | '))].join('\n')); continue }
     const text = blockText(b)
     if (text) parts.push(text)
   }
@@ -459,8 +490,10 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
   }
   if (o.magazine) for (let i = start; i < blocks.length; i++) { const hb = blocks[i]; if (hb.k === 'h' && hb.level <= 2) openers.set(i, blockText(hb)) }
   const secNo = new Map([...openers.keys()].sort((a, b) => a - b).map((i, n) => [i, n + 1]))
-  const pulls = new Map((plan?.pulls || []).map((p) => [p.blockIndex, p]))
-  const viz = new Map((plan?.viz || []).map((v) => [v.blockIndex, v]))
+  // 同一块可以有多条引文：数组按序渲染（Map 会让后者覆盖前者）
+  const pullsAt = (i: number): NonNullable<LayoutPlan['pulls']> => (plan?.pulls || []).filter((p) => p.blockIndex === i)
+  // 同一块可以有多组可视化：数组按序渲染（Map 会让后者覆盖前者）
+  const vizAt = (i: number): NonNullable<LayoutPlan['viz']> => (plan?.viz || []).filter((v) => v.blockIndex === i)
   for (const e of plan?.emph || []) {
     if (!ctx.emph.has(e.blockIndex)) ctx.emph.set(e.blockIndex, [])
     ctx.emph.get(e.blockIndex)!.push(e.anchor)
@@ -501,15 +534,19 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
         break
     }
 
-    const v = viz.get(i)
-    if (v?.blocks.length) out.push(vizModule(ctx, v.blocks))
-    const pull = pulls.get(i)
-    if (o.magazine && pull && i - lastPull >= 2) { out.push(pullQuote(ctx, pull.text)); lastPull = i }
+    for (const v of vizAt(i)) if (v.blocks.length) out.push(vizModule(ctx, v.blocks))
+    for (const pull of pullsAt(i)) {
+      if (o.magazine && i !== lastPull) { out.push(pullQuote(ctx, pull.text)); lastPull = i }
+    }
   }
 
   if (plan?.takeaways?.length) {
-    const items = plan.takeaways.map((s) => el('section', { 'font-size': 15.5, 'line-height': 1.8, color: t.ink, margin: '0 0 6px' }, el('span', { color: t.accent, 'margin-right': '0.45em', 'font-weight': 700 }, '—') + inline(ctx, parseInline(s)))).join('')
-    out.push(el('section', { margin: '2.4em 0 .4em', padding: '16px 18px', background: t.soft, 'border-radius': t.radius }, labelRow(ctx, '划重点', { margin: '0 0 8px' }) + items))
+    const items = plan.takeaways.map((s, n) => el('section', { 'font-size': 15.5, 'line-height': 1.8, color: t.ink, margin: '0 0 10px' },
+      el('span', { color: t.accent, 'margin-right': '0.5em', 'font-weight': 700, 'font-variant-numeric': 'tabular-nums' }, String(n + 1).padStart(2, '0')) + inline(ctx, parseInline(s)))).join('')
+    out.push(el('section', { margin: '2.6em 0 .4em', padding: '18px 20px 20px', background: t.soft, 'border-radius': t.radius + 2, 'border-top': `3px solid ${t.accent}` },
+      labelRow(ctx, '划重点', { margin: '0 0 10px', 'font-size': 13, 'letter-spacing': '4px' })
+      + items
+      + el('section', { 'font-size': 13, 'line-height': 1.6, color: t.mute, margin: '4px 0 0' }, '收藏这篇，下次直接照着做')))
   }
   if (plan?.editorNote) {
     out.push(el('section', { margin: '2em 0 .4em', 'padding-top': '1.2em', 'border-top': `1px solid ${t.rule}` },
@@ -517,13 +554,16 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
       + el('section', { 'font-size': 15, 'line-height': 1.85, color: t.mute, 'text-align': 'justify' }, inline(ctx, parseInline(plan.editorNote)))))
   }
   if (ctx.footnotes.length) {
-    const items = ctx.footnotes.map((f, n) => el('section', { 'font-size': 13, 'line-height': 1.8, color: t.mute, margin: '5px 0 0', 'word-break': 'break-all' },
-      el('span', { color: t.accent, 'margin-right': '0.4em' }, `[${n + 1}]`) + esc(f.title && f.title !== f.url ? `${f.title}：` : '') + esc(f.url))).join('')
+    const items = ctx.footnotes.map((f, n) => el('section', { 'font-size': 13.5, 'line-height': 1.7, color: t.mute, margin: '6px 0 0', 'padding-left': 20, 'text-indent': -20, 'word-break': 'break-word' },
+      el('span', { color: t.accent, 'margin-right': '0.5em', 'font-weight': 600 }, `[${n + 1}]`) + esc(f.title && f.title !== f.url ? `${f.title}：` : '') + esc(f.url))).join('')
     out.push(el('section', { margin: '2.6em 0 .2em', 'padding-top': '1.2em', 'border-top': `1px solid ${t.rule}` },
       labelRow(ctx, '参考链接', { 'font-size': 13, color: t.mute }) + items))
   }
 
-  const html = el('section', { 'letter-spacing': '0.4px', color: t.ink }, out.join(''))
+  // 深色主题整篇自带底色（公众号白底上否则不可读）；浅色主题保持透明，交给公众号页面背景
+  const rootStyle: Style = { 'letter-spacing': '0.4px', color: t.ink }
+  if (t.mode === 'dark') { rootStyle.background = t.bg; rootStyle.padding = '20px 16px' }
+  const html = el('section', rootStyle, out.join(''))
   const lint = lintWechatHtml(html)
   if (droppedOpeners) notes.push(`${droppedOpeners} 个章节指令落在题目块上，已并入刊头`)
   if (lint.stats.images.external || lint.stats.images.insecure) notes.push(`${lint.stats.images.external + lint.stats.images.insecure} 张外链图片公众号不认，需在编辑器里重新插入`)

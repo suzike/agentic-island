@@ -3188,6 +3188,18 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     return r ? { ok: false, error: r } : { ok: true }
   })
   ipcMain.handle('clip-read-text', () => clipboard.readText())
+  // 内置子集字体：打包版是 file:// 页面，渲染层 fetch(woff2) 会被拦；导出内嵌字体必须走主进程读
+  ipcMain.handle('read-font-file', async (_e, name: string) => {
+    const allowed = new Set(['NotoSerifSC-subset.woff2', 'NotoSansSC-subset.woff2'])
+    if (!allowed.has(String(name))) return { ok: false, error: '未知字体' }
+    try {
+      const file = join(__dirname, '../renderer/fonts', String(name))
+      const buf = await readFile(file)
+      return { ok: true, dataUrl: `data:font/woff2;base64,${buf.toString('base64')}` }
+    } catch (error) {
+      return { ok: false, error: String(error instanceof Error ? error.message : error) }
+    }
+  })
   ipcMain.on('clip-write-text', (_e, t: string) => { void clipboard.writeText(String(t)).catch(() => {}) })
 
   // 本地 Agent CLI（Claude Code / Codex 无头模式，JSONL 流式）：问答的另一种引擎，继承本机全部配置

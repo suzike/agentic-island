@@ -44,6 +44,8 @@ const LightCtx = createContext(false)
 /** 富视觉块渲染器：由问答气泡注入，让本机 Agent（Claude Code / Codex）的 Markdown 回答
  *  也能用 ```island:viz 围栏画图表/卡片。不注入的场景（笔记、资讯、复盘）里围栏按普通代码显示。 */
 export const VizCtx = createContext<((block: Block) => React.ReactNode) | null>(null)
+/** 批注围栏渲染器：工作台预览注入，把 ```island:anno 围栏画成批注卡（不注入时按普通代码显示） */
+export const AnnoCtx = createContext<((raw: string) => React.ReactNode) | null>(null)
 // 仅助手气泡启用阅读排版；同一上下文也阻止回复中的远程图片自动加载。
 const AnswerCtx = createContext(false)
 /** 导出卡模式：隐藏代码工具条、禁用展开等交互（导出图里不该出现 UI 按钮）。 */
@@ -73,10 +75,17 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
   const onWiki = useContext(WikiCtx)
   const lt = useContext(LightCtx)
   const answer = useContext(AnswerCtx)
-  const parts = text.split(/(`[^`\n]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+|\$[^$\n]+\$)/g).filter(Boolean)
+  const parts = text.split(/(`[^`\n]+`|==[a-z]?:(?:[^=\n]|\n(?!\n))+==|==(?:[^=\n]|\n(?!\n))+==|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+|\$[^$\n]+\$)/g).filter(Boolean)
   return (
     <>
       {parts.map((p, i) => {
+        // 精读划线 ==文字== / ==g:文字==（五色荧光底，与公众号导出同色系）
+        const mark = p.match(/^==(?:([a-z]):)?([^=][\s\S]*)==$/)
+        if (mark && (!mark[1] || 'ygbpre'.includes(mark[1]))) {
+          const bg = mark[1] === 'g' ? '#d8f0cf' : mark[1] === 'b' ? '#d5e7fb' : mark[1] === 'r' ? '#fcd9d4' : mark[1] === 'p' ? '#eadcff' : mark[1] === 'e' ? undefined : '#fff1a8'
+          if (mark[1] === 'e') return <strong key={i} style={{ color: lt ? '#b5322a' : accentText(.9), fontWeight: 700 }}><Inline text={mark[2]} /></strong>
+          return <mark key={i} style={{ background: bg, color: '#1a1a1a', padding: '0.08em 0.28em', borderRadius: 3, boxDecorationBreak: 'clone', WebkitBoxDecorationBreak: 'clone' }}><Inline text={mark[2]} /></mark>
+        }
         if (p.startsWith('$') && p.endsWith('$') && p.length > 2) {
           const expr = p.slice(1, -1)
           // 货币 "$5 and $10" 不进 KaTeX：只把含公式符号/命令的片段当数学
@@ -88,7 +97,7 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
         if (p.startsWith('~~') && p.endsWith('~~'))
           return <s key={i} style={{ opacity: 0.65 }}>{p.slice(2, -2)}</s>
         if (p.startsWith('*') && p.endsWith('*') && !p.startsWith('**'))
-          return <i key={i}>{p.slice(1, -1)}</i>
+          return <i key={i}><Inline text={p.slice(1, -1)} /></i>
         const md = p.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/)
         const url = safeUrl(md ? md[2] : p)
         if (url) return <ExternalLink key={i} url={url} label={md ? md[1] : p} />
@@ -109,7 +118,7 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
         if (p.startsWith('**') && p.endsWith('**'))
           return (
             <strong key={i} style={{ color: lt ? '#111' : ink(1), fontWeight: 700 }}>
-              {p.slice(2, -2)}
+              <Inline text={p.slice(2, -2)} />
             </strong>
           )
         return <span key={i}>{p}</span>
@@ -162,6 +171,7 @@ const splitRow = (line: string): string[] =>
 function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { text: string; onWikiLink?: (title: string) => void; reader?: boolean; light?: boolean; noRemoteImages?: boolean }): React.JSX.Element {
   const answer = useContext(AnswerCtx)
   const renderViz = useContext(VizCtx)
+  const renderAnno = useContext(AnnoCtx)
   const lines = (text || '').replace(/\r\n?/g, '\n').split('\n')
   const out: React.JSX.Element[] = []
   let i = 0
@@ -194,6 +204,12 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages }: { tex
       if (i < lines.length) i++
       const lang = fence[2].trim().split(/\s/)[0]
       const code = buf.join('\n')
+      // 工作台预览里的 ```island:anno：围栏内是批注 JSON，交给注入的渲染器画成批注卡；
+      // JSON 坏了仍按代码块显示（用户能看到并修好，绝不静默丢失）
+      if (renderAnno && /^(?:island[:\-])?anno$/i.test(lang)) {
+        const card = renderAnno(code)
+        if (card !== null && card !== undefined) { out.push(<div key={key++}>{card}</div>); continue }
+      }
       // 问答气泡里的 ```island:viz：围栏内是富块 JSON，交给注入的渲染器；
       // 混入的基础块用 Markdown 降级（解析失败才整体按代码块显示）
       if (answer && renderViz && /^(?:island[:\-])?viz$/i.test(lang)) {

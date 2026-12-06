@@ -4516,6 +4516,7 @@ export function App(): React.JSX.Element {
           onClose={() => setStudio(null)}
           llmReady={llmReady}
           onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false, undefined, true)}
+          onDetachNote={() => setStudio((s) => (s ? { ...s, id: null } : s))}
           onSave={(title, md) => {
             if (studio.id != null) {
               const id = studio.id

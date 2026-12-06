@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.15.0](https://img.shields.io/badge/release-v1.15.0-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.15.0)
+[![Release v1.15.2](https://img.shields.io/badge/release-v1.15.2-e89a2e)](https://github.com/suzike/agentic-island/releases/tag/v1.15.2)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1150.png" alt="Agentic-Island v1.15.0 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
+<img src="screenshots/ask-v1152.png" alt="Agentic-Island v1.15.2 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
 
 </div>
 
@@ -35,21 +35,15 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.15.0 · 精读批注 / 公众号排版 / 杂志精排 / 知识卡片
+## v1.15.2 · 两轮穷举审查后的集中修复与视觉升级
 
-把「收藏一篇文章」走完到「发布出去」：在 Markdown 工作台里精读、批注、精排，然后一键复制到公众号或排成小红书竖版知识卡。
+两轮多路审查（共 300+ 条发现）后的收尾版：数据安全、精读渲染、卡片门禁与导出、公众号保真全部加固，卡片与公众号视觉再上一档。
 
-- **精读批注（内嵌原文）**：预览区右键即精读——选中文字可划线（五色）、写笔记、备注、就这段提问、AI 批注、提金句；未选中则整篇总结要点、提炼金句、术语表、行动清单、起草读后感。批注以可读可手改的围栏内嵌进原文，复制到任何工具都原样带走。
-- **一键复制到微信公众号**：三档排版（原文素排 / 美化主题 / 精排）× 六套主题，预览渲染的就是要复制的同一段 HTML；按公众号官方规范生成（全内联样式、压缩输出、外链转脚注），附兼容性自检与复制读回校验。
-- **AI 杂志级精排**：AI 只产出排版指令（栏目/导语/章节/引文/强调/数据卡/划重点），原文一字不改；引文与强调必须逐字摘自原文，锚点不在原文的指令直接丢弃并如实列出。
-- **一键知识卡片**：AI 把文章编成封面 + 要点页 + 结尾页的竖版组图，1080×1440 画布导出 2160×2880 高清 PNG；四套版式语言（静纸/实证/墨黑/杂志白）、逐页可编辑、机器门禁（越界/碰撞/塌陷逐页检测）、内置思源宋黑子集字体（任何机器都有真粗体衬线标题），导出后一键打开文件夹。无模型可用「示例」脚本预览。
-- **验证**：115 个离线测试（新增文档模型 / 精排指令 / 卡片脚本三套，130+ 断言）、typecheck、build 通过；隔离 Electron 审计全链路通过（右键精读 → 划线写入 → 批注内嵌 → 公众号复制读回校验 → 卡片 2160×2880 落盘逐张验证分辨率）；公众号 HTML 四种组合全部通过静态兼容性自检。
-
-<p align="center">
-  <img src="screenshots/studio-reading-v1150.png" alt="精读右键菜单：五色划线 · 写笔记 · 备注 · 提问 · AI 批注 · 金句与整篇精读动作" width="31%"/>
-  <img src="screenshots/studio-wechat-v1150.png" alt="公众号导出面板：同源预览、三档排版、六套主题与兼容性自检" width="31%"/>
-  <img src="screenshots/studio-cards-v1150.png" alt="知识卡片工坊：四套版式语言、逐页编辑与 2160×2880 高清导出" width="31%"/>
-</p>
+- **数据安全**：打开本地 .md 保存不再写回便签；撤销/重做修复；Tab 选区按行缩进；表格美化跳过代码块。
+- **重复文本定位**：划线/批注/AI 结果按选区偏移落到正确段落。
+- **卡片**：门禁现场重测、导出读回校验像素尺寸、导出中冻结编辑、图片失败占位、封面任意位置提升、无 alt 图片估高修复、打包版字体内嵌改走主进程。
+- **公众号**：纯文本含精排文案、题目判定与多引文/多可视化修复、表格斑马纹与最大列、中文引文、强调色收敛。
+- **视觉**：主题版式签名（页边距/装饰线/序号形态）、幽灵页码绝对定位、封面收藏 chip、结尾双 CTA、数据卡 34/38px、时间轴连续线、对比 VS、划重点加重、首字下沉 72px。
 
 ## v1.14.8 · X 长文评分 / 图片剪藏 / 便签底栏
 
@@ -92,27 +86,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1150.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v1150.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1152.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v1152.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v1150.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v1150.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v1152.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v1152.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v1150.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v1150.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v1152.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v1152.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v1150.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v1150.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v1152.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v1152.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v1150.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v1152.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v1150.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v1152.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -215,7 +209,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.15.0.exe
+Agentic-Island-Setup-1.15.2.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

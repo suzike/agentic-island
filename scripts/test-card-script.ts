@@ -2,7 +2,8 @@
 // 运行：node --experimental-strip-types scripts/test-card-script.ts
 
 import { parseDoc } from '../src/renderer/src/logic/docModel.ts'
-import { parseCardScript, demoCardScript, buildCardPrompt, CARD_THEMES } from '../src/renderer/src/logic/cardScript.ts'
+import { parseCardScript, demoCardScript, buildCardPrompt, paginateFull, CARD_THEMES } from '../src/renderer/src/logic/cardScript.ts'
+import { blockText, type DocBlock } from '../src/renderer/src/logic/docModel.ts'
 
 let failed = 0
 const ok = (cond: boolean, msg: string): void => {
@@ -80,6 +81,57 @@ ok(/^\[\d+\] /m.test(user), '输入带编号')
 console.log('[主题]')
 ok(CARD_THEMES.length === 4 && CARD_THEMES.every((t) => t.bg && t.ink && t.accent && t.rule), '四套主题数据完整')
 ok(CARD_THEMES.every((t) => t.bg.toLowerCase() !== '#ffffff' && t.ink.toLowerCase() !== '#000000'), '不用纯白纯黑')
+
+console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
+if (failed) process.exit(1)
+
+/* ---------------- 全文分页（默认卡片模式） ---------------- */
+
+console.log('[全文分页]')
+const fullDoc = parseDoc([
+  '# 深度随笔',
+  '',
+  '如果你之前从没动过笔，那就从今天开始写。',
+  '',
+  '## 一、互联网没死',
+  '',
+  '社交媒体和 AI，正在对人类文明构成直接威胁。这句话听起来像疯话，但数据支持它。',
+  '',
+  '真正的价值创造者，会主动为自己的人生选定一条向上的轨道，死磕那些真正能推动自己往前走的兴趣与技能。',
+  '',
+  '## 二、为什么是随笔',
+  '',
+  '- 短内容：被动接收',
+  '- 长随笔：主动推理',
+  '- 关键在停留时长',
+  '',
+  '| 维度 | 快餐 | 随笔 |',
+  '| --- | --- | --- |',
+  '| 时长 | 1 分钟 | 20 分钟 |'
+].join('\n'))
+const full = paginateFull(fullDoc, '深度随笔')
+ok(full.pages.length >= 3, `分页出 ${full.pages.length} 页`)
+ok(full.pages[0].k === 'cover' && full.pages[full.pages.length - 1].k === 'end', '首尾是封面与结尾')
+const allText = full.pages.flatMap((p) => p.blocks.map((b) => blockText(b))).join('').replace(/\s/g, '')
+const need = ['如果你之前从没动过笔', '社交媒体和 AI', '真正的价值创造者', '短内容', '关键在停留时长', '时长'].map((x) => x.replace(/\s/g, ''))
+ok(need.every((x) => allText.includes(x)), '原文逐字完整（含列表项与表格）')
+ok(full.pages.some((p) => p.title === '一、互联网没死') || allText.includes('一、互联网没死'), '章节标题保留')
+ok(!allText.startsWith('深度随笔'), '文章题目不在正文重复')
+// 结构保留：列表与表格以块存在，而不是被拼成纯文本
+const kinds = new Set(full.pages.flatMap((p) => p.blocks.map((b) => b.k)))
+ok(kinds.has('list') && kinds.has('table') && kinds.has('p'), `块结构保留（${[...kinds].join(',')}）`)
+// 超长段落必须被切开，不能靠裁剪
+const longDoc = parseDoc('正文。\n\n' + '这一句很长。'.repeat(200))
+const longFull = paginateFull(longDoc, '长文')
+ok(longFull.pages.length >= 2 && longFull.pages.every((p) => p.blocks.every((b) => blockText(b).length < 1200)), '超长段落句级切分')
+// 连续标题不丢
+const twoH = paginateFull(parseDoc('## 甲\n\n## 乙\n\n正文段落够长一些。'), '标题测试')
+const twoText = twoH.pages.flatMap((p) => [p.title || '', ...p.blocks.map((b) => blockText(b))]).join('|')
+ok(twoText.includes('甲') && twoText.includes('乙'), '连续标题都保留')
+// 文档以标题结尾
+const tailH = paginateFull(parseDoc('正文段落够长一些。\n\n## 后记'), '后记测试')
+ok(tailH.pages.flatMap((p) => [p.title || '', ...p.blocks.map((b) => blockText(b))]).join('|').includes('后记'), '文末标题不丢')
+ok(paginateFull(parseDoc(''), '空').pages.length === 2, '空文档也是封面+结尾')
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
 if (failed) process.exit(1)

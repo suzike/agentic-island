@@ -9,7 +9,7 @@
 
 import { parseBlocks } from './chat.ts'
 import { wrapMark } from './docModel.ts'
-import { blockText, proseOf, squash, type DocBlock } from './docModel.ts'
+import { blockText, inlineText, parseInline, proseOf, squash, type DocBlock } from './docModel.ts'
 import type { Block } from '../types.ts'
 import type { LayoutPlan } from './wechatHtml.ts'
 
@@ -209,4 +209,96 @@ export function buildEditorialPrompt(blocks: DocBlock[]): { system: string; user
     `- 正文编号见下（blockIndex 从 0 开始，共 ${proseOf(blocks).length} 块）：`
   ].join('\n')
   return { system, user }
+}
+
+/* ---------------- 自动可视化（不调模型，也能在原文适当位置插入精美视觉组件） ---------------- */
+
+/** 关键判断句的信号词：出现这些词的句子更适合做成「核心判断」卡 */
+const KEY_HINT = /(必须|只有|本质|核心|关键|唯一|最重要|说到底|归根结底|真正|反而|恰恰)/
+/** 数字 + 单位的组合（用于数据卡，值全部来自原文，不推算、不编造） */
+// 单位按长度降序（倍速在倍之前、个月在月之前），允许负号（下降/退款不能被取成正数）
+const NUM_UNIT = /(-?\d+(?:\.\d+)?)\s*(%|％|倍速|小时|分钟|个月|万人|万元|亿|万|倍|次|个(?!小时|分钟|月|天|周|年)|天|周|月|年|条|页|岁)/g
+
+/** 一句话里抽出「数字 + 单位」及其前面的名词短语（最多 8 字），给数据卡当 label */
+function numStats(text: string): Array<{ label: string; value: string; unit: string }> {
+  const out: Array<{ label: string; value: string; unit: string }> = []
+  const NL = String.fromCharCode(92) + 'n'
+  for (const m of text.matchAll(NUM_UNIT)) {
+    const at = m.index ?? 0
+    const raw = m[1]
+    const unit = m[2] === '％' ? '%' : m[2]
+    // 排除年份（2024 年）与页码（第 3 页）：它们不是「数据」
+    if (unit === '年' && /^(?:19|20)\d{2}$/.test(raw)) continue
+    if (unit === '页' && /第\s*$/.test(text.slice(Math.max(0, at - 4), at))) continue
+    const before = text.slice(Math.max(0, at - 14), at).trimEnd()
+    // label 只取名词性短语：优先「的」后的词，其次「为/达/共/约/是」前的词；取不到就叫「指标」
+    // 优先「的X」（名词），其次数字前最后 2 个汉字（切换/浪费/成本 多为 2-4 字）
+    let label = (before.match(new RegExp('的([一-鿿]{2,4})$')) || [])[1]
+      || (before.match(new RegExp('([一-鿿]{2})$')) || [])[1] || ''
+    // 剥掉副词/动词前缀，留下名词性短语（切换/浪费/花/用 这类动作词不是指标名）
+    label = label.replace(/^(大约|将近|超过|不到|只有|平均|每天|每周|每年|每月|每次|全年|一共|总共|必须|需要|抓住|切换|浪费|花费|花了?|用了?|达到|增长|下降|提升|减少|增加|就是|是|有|要|能|会|才|就)+/, '')
+    label = label.replace(/^(大约|将近|超过|不到|只有|平均|每天|每周|每年|必须|需要|抓住|花了?|用了?)/, '')
+    // 「升了/就是」这类残词不当作指标名：退化为空，由渲染层决定不显示标签
+    if (/[了的地得是在]$/.test(label) || label.length < 2) label = ''
+    out.push({ label: label || '指标', value: raw, unit })
+    if (out.length >= 3) break
+  }
+  return out
+}
+
+
+/** 段落里最像「核心判断」的一句（逐字，不改写） */
+function keySentence(text: string): string | null {
+  for (const sen of text.split(/(?<=[。！？；])/)) {
+    const t = sen.trim()
+    if (t.length >= 12 && t.length <= 70 && KEY_HINT.test(t)) return t
+  }
+  return null
+}
+
+/**
+ * 自动可视化：在原文的适当位置插入视觉组件，**只摘取原文内容**（关键判断句 / 数字 / 列表），
+ * 不编造、不改写；返回的 blockIndex 是全文档下标，供 buildWechat 在对应块之后插入。
+ * 保守策略：每篇最多 4 处，同一块不重复，段落 <40 字不插（信息量不足做卡反而更空）。
+ */
+export function autoViz(blocks: DocBlock[], max = 4): NonNullable<LayoutPlan['viz']> {
+  const prose = proseOf(blocks)
+  const out: NonNullable<LayoutPlan['viz']> = []
+  let lastAt = -9
+  const toDoc = (pi: number): number => {
+    const b = prose[pi]
+    return b ? blocks.indexOf(b) : -1
+  }
+  for (let i = 0; i < prose.length && out.length < max; i++) {
+    const b = prose[i]
+    const text = blockText(b)
+    if (!text.trim() || text.length < 24) continue
+    // 相邻太近不插（避免视觉组件扎堆）
+    // 相邻两段不连续插卡（避免视觉组件扎堆）；隔一段更自然
+    if (i - lastAt < 2) continue
+    const di = toDoc(i)
+    if (di < 0) continue
+    // ① 列表 ≥3 项且每项短 → 要点卡（最稳，信息已结构化）
+    if (b.k === 'list' && (b.items?.length || 0) >= 3 && b.items.every((it) => it.text.length <= 46)) {
+      out.push({ blockIndex: di, blocks: [{ t: 'cards', cards: b.items.slice(0, 3).map((it, n) => ({ title: `${n + 1}`, text: inlineText(parseInline(it.text)) })) }] })
+      lastAt = i
+      continue
+    }
+    // ② 段落含 ≥2 个「数字+单位」→ 数据卡（值全部来自原文）
+    if (b.k === 'p') {
+      const stats = numStats(text)
+      if (stats.length >= 2) {
+        out.push({ blockIndex: di, blocks: [{ t: 'stats', stats: stats.map((s2) => ({ label: s2.label, value: s2.value, unit: s2.unit })) }] })
+        lastAt = i
+        continue
+      }
+      // ③ 含强力判断句 → 核心判断卡（逐字引用）
+      const key = keySentence(text)
+      if (key) {
+        out.push({ blockIndex: di, blocks: [{ t: 'callout', tone: 'accent', title: '核心判断', text: key }] })
+        lastAt = i
+      }
+    }
+  }
+  return out
 }

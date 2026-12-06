@@ -1987,6 +1987,8 @@ export interface IslandBridgeApi {
   terminalListDir: (path: string) => Promise<{ ok: boolean; path?: string; entries?: Array<{ name: string; dir: boolean }>; error?: string }>
   /** 剪贴板文本读/写（主进程 clipboard，无焦点也可用） */
   clipReadText: () => Promise<string>
+  /** 读取内置子集字体（dataURL）：打包版 file:// 下渲染层 fetch 受限，导出内嵌字体走主进程 */
+  readFontFile: (name: string) => Promise<{ ok: boolean; dataUrl?: string; error?: string }>
   clipWriteText: (t: string) => void
   /** 截图工坊：主动拉起框选截图（结果仍走 onScreenshot 事件） */
   triggerScreenshot: (target?: ScreenshotTarget) => void

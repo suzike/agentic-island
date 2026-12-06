@@ -696,3 +696,25 @@ export function docPlainText(blocks: DocBlock[]): string {
     return blockText(b)
   }).join('\n\n')
 }
+
+/** 选区是否已落在某条划线上（返回覆盖它的 mark token 区间，用于「取消划线」判断） */
+export function markAt(src: string, anchor: string): { start: number; end: number } | null {
+  const pos = locateInline(src, anchor)
+  if (!pos) return null
+  for (const t of parseInline(src)) {
+    if (t.t !== 'mark') continue
+    const [cs, ce] = contentRange(t)
+    if (pos.start >= cs && pos.end <= ce) return { start: t.s, end: t.e }
+  }
+  return null
+}
+
+/** 去掉覆盖 anchor 的那条划线标记，返回新源文（选区没落在划线上返回 null） */
+export function unwrapMark(src: string, anchor: string): string | null {
+  const hit = markAt(src, anchor)
+  if (!hit) return null
+  const t = parseInline(src).find((x) => x.s === hit.start && x.e === hit.end)
+  if (!t || t.t !== 'mark') return null
+  const inner = src.slice(t.inner[t.inner.length - 1] ? t.inner[0].s : t.s, t.inner.length ? t.inner[t.inner.length - 1].e : t.e)
+  return src.slice(0, hit.start) + inner + src.slice(hit.end)
+}
