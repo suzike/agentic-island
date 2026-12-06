@@ -342,7 +342,7 @@ try {
     if (tab === '循环') {
       const clickText = async (scope, text) => {
         for (let n = 0; n < 40; n++) {
-          if (await evaluate(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(x => x.textContent.trim() === ${JSON.stringify(text)} && !x.disabled); if (!b) return false; b.click(); return true })()`)) return
+          if (await evaluate(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(x => x.textContent.trim().startsWith(${JSON.stringify(text)}) && !x.disabled); if (!b) return false; b.click(); return true })()`)) return
           await sleep(100)
         }
         throw Error(`找不到演示控件：${text}`)

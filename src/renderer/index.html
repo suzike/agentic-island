@@ -94,6 +94,21 @@
       }
       body { font-family: var(--font, -apple-system, 'SF Pro SC', 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif); }
 
+      /* 内置子集字体（GB2312 全集 + 常用符号，OFL 授权）：卡片引擎的画质基线——
+         任何机器都有真粗体衬线/黑体；生僻字由 CSS 回退链兜底。 */
+      @font-face {
+        font-family: 'NotoSerifSC';
+        src: url('./fonts/NotoSerifSC-subset.woff2') format('woff2-variations');
+        font-weight: 200 900;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'NotoSansSC';
+        src: url('./fonts/NotoSansSC-subset.woff2') format('woff2-variations');
+        font-weight: 100 900;
+        font-display: swap;
+      }
+
       /* 卡片入场：纯淡入（无位移/缩放——带 translate 的动画会让卡片飘出面板边界） */
       @keyframes ai-fadein {
         0% { opacity: 0; }
