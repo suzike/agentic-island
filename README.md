@@ -9,14 +9,14 @@
 在 Claude Code、Codex、本地终端、项目任务、知识资料和资讯之间，
 建立一条可观察、可审批、可执行、可复盘的桌面工作链路。
 
-[![Release v1.17.0](https://img.shields.io/badge/release-v1.17.0-e89a2e)](https://github.com/suzike/agentic-island/releases)
+[![Release v1.17.1](https://img.shields.io/badge/release-v1.17.1-e89a2e)](https://github.com/suzike/agentic-island/releases)
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-241d3d?logo=windows&logoColor=f5b45c)
 ![Electron](https://img.shields.io/badge/Electron-44-241d3d?logo=electron&logoColor=f5b45c)
 ![React](https://img.shields.io/badge/React-19-241d3d?logo=react&logoColor=f5b45c)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.7-241d3d?logo=typescript&logoColor=f5b45c)
 [![License](https://img.shields.io/badge/license-MIT-e8862e)](LICENSE)
 
-<img src="screenshots/ask-v1170.png" alt="Agentic-Island v1.17.0 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
+<img src="screenshots/ask-v1171.png" alt="Agentic-Island v1.17.1 · 问答：按内容自适应渲染指标、卡片、表格与图表，并支持一键导出" width="880"/>
 
 </div>
 
@@ -35,17 +35,21 @@ Agentic-Island 不是一个聊天窗口的桌面外壳。它解决 AI Agent 真�
 
 窗口常驻屏幕顶部，空闲时收起；需要审批、提醒或用户主动唤出时展开。打开网页、文件、文件夹、会议或原生文件对话框前，应用会主动收起并暂时取消最高层级，避免覆盖外部目标窗口。
 
-## v1.17.0 · 海报与卡片的视觉终稿 / 全链路排版精修
+## v1.17.1 · 点击可靠性 / 切换流畅性 / 全链路审查修复
 
+- **点击不再“箭头等一会才变手型”**：修复主进程直接改穿透后渲染层缓存失步的问题——面板展开时鼠标移动 100ms 内强制恢复可点击，分区切换在 pointerdown 阶段即生效；从资讯/设置/问答首次点 Agents 不再需要点几次。
+- **问答切换提速**：长对话只先渲染最近 4 条（更早历史一键展开），上下文统计只在“上下文”面板打开时计算，代码高亮按内容 memo；真实长会话首次切换 847ms → 约 120ms，回切约 50ms。
+- **便签底栏指令即时反馈**：金句海报点击后立即打开工坊并显示“AI 正在提炼金句…”，AI 增强菜单项点击后立即变为“处理中…”；长文卡片收起态只解析可视所需的预览，展开仍挂载完整原文。
+- **全链路审查**：两轮 8 个审查 agent 共定位 200+ 个具体问题；本版修复了审批快捷键/队列双击绕过危险确认、截图历史目录穿越、低分资讯被物理删除、待办批量导入 ID 冲突、便签草稿用占位符覆盖原图、提示词导入脏数据白屏/锁定失效/填槽串值、终端搜索框被抢焦点、导出分辨率自检、OCR 中文分块乱码等一批 Critical/Important 项，并补了顶层 ErrorBoundary。
 - **海报视觉终稿**：正文分页改为与渲染共用同一套真实字宽测量（20px 最坏情况容量），长文不再压页脚、越界或整行被裁；引号按首行 baseline 锚定，收束标签紧贴末行；中文避头尾 + 标点悬挂 + 黏着字避让，解决行首「，。」与孤字行；信笺横线跟着真实行高画，不再穿过正文；脊标移入装订沟、宣纸列表整块居中、杂志底框线与出处留足 16px。
 - **自动标题不再冒充出处**：从粘贴文字派生的标题只在编辑器里作为系列名，成品图不再重复首句或加「——」；AI 给了真正的系列标题才显示出处；标题过长按画布宽度缩字号，不再二次截断。
 - **工坊**：三栏布局（编辑 / 预览 / 版式），右栏新增「发布检查」（分页字数、版式画幅、输出规格）；操作按钮紧跟配色，窄窗自动降为两栏且不再横向溢出；未配置模型时「AI 美化排版」禁用并提示，把「仅分页」设为主入口。
 - **AI 长文不丢原文**：模型只吃前 12000 字，后段按原文自动分页追加；超过 30 页明确提示截断；AI 输出被截断时如实告知并本地补齐。
 - **富文本到底**：表格支持 `\|` 转义与省略首尾竖线的 GFM 写法；行内图片、链接包裹图片、HTML `<img>` 块都能进正文与卡片；`_斜体_`、`__粗体__`、反斜杠转义、带括号 URL、链接内嵌强调全部按富文本渲染；中文硬折行不再插空格；frontmatter 与 setext 不再误吞正文。
-- **性能与安全**：分区切换用低优先级渲染，标签高亮即时；便签首屏 8 张 + 滚动自动续页 + 卡片正文懒渲染，100 条长便签切换从 748ms 降到约 120ms、最长任务 348ms 降到 60ms 左右，回切约 45ms；首图/摘要/任务行/双链图/全库统计按正文缓存；海报标题用低优先级重绘；Collapsible 不再每次渲染重建 ResizeObserver；打开外部 Markdown 限制 20MB；保存先写临时文件再原子替换，rename 失败才退回直写。
-- **验证**：typecheck / build / 115 离线测试全过；便签、回归、亮色、公众号、阅读、编辑器、长文压力 7 套隔离审计全绿；卡片 6 主题 0 错误、填满度 87%–100%；海报探针覆盖 8 风格 × 横竖 × 长文/列表/无标点/多行诗句，渲染异常 0。
+- **性能与安全**：分区切换用低优先级渲染，标签高亮即时；便签首屏 8 张 + 滚动自动续页 + 卡片正文懒渲染，100 条长便签切换从 748ms 降到约 120ms、回切 40–75ms；首图/摘要/任务行/双链图/全库统计按正文缓存；海报标题用低优先级重绘；Collapsible 不再每次渲染重建 ResizeObserver；打开外部 Markdown 限制 20MB；保存先写临时文件再原子替换，rename 失败才退回直写。
+- **验证**：typecheck / build / 115 离线测试全过；便签、回归、亮色、公众号、阅读、编辑器、长文压力、对比度、启动 8 套隔离审计全绿；卡片 6 主题 0 错误、填满度 87%–100%；海报探针覆盖 8 风格 × 横竖 × 长文/列表/无标点/多行诗句，渲染异常 0。
 
-<img src="screenshots/poster-v1170.png" alt="自由海报工坊：粘贴文字自动分页，宣纸排版、发布检查与保存全部" width="880"/>
+<img src="screenshots/poster-v1171.png" alt="自由海报工坊：粘贴文字自动分页，宣纸排版、发布检查与保存全部" width="880"/>
 
 媒体能力的逐项对标（含仍明确没做的场景/来源模型、云分享、动态遮罩）见 [docs/MEDIA_TOOL_BENCHMARK.md](docs/MEDIA_TOOL_BENCHMARK.md)。
 
@@ -78,27 +82,27 @@ Agentic-Island.exe --super-mcp [--mcp-token <共享密钥>]
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="screenshots/ask-v1170.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
-<td width="50%" align="center"><img src="screenshots/shortcuts-v1170.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
+<td width="50%" align="center"><img src="screenshots/ask-v1171.png" alt="问答工作台"/><br/><b>问答</b><br/><sub>分析流式/停止 · 上一版对比 · 终端现场 · 本机 Agent 权限/技能 · 会话分支</sub></td>
+<td width="50%" align="center"><img src="screenshots/shortcuts-v1171.png" alt="快捷工程工作流"/><br/><b>快捷</b><br/><sub>项目上下文 · 12 条工程工作流</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/todos-v1170.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
-<td width="50%" align="center"><img src="screenshots/notes-v1170.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
+<td width="50%" align="center"><img src="screenshots/todos-v1171.png" alt="智能待办工作台"/><br/><b>待办</b><br/><sub>计划 · 看板 · 任务属性 · AI 执行辅助</sub></td>
+<td width="50%" align="center"><img src="screenshots/notes-v1171.png" alt="灵感便签知识工作台"/><br/><b>灵感便签</b><br/><sub>Markdown · 双链 · 模板 · 知识工具</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/news-v1170.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
-<td width="50%" align="center"><img src="screenshots/review-v1170.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
+<td width="50%" align="center"><img src="screenshots/news-v1171.png" alt="资讯情报工作台"/><br/><b>资讯</b><br/><sub>观察清单 · 信号处置 · 情报雷达</sub></td>
+<td width="50%" align="center"><img src="screenshots/review-v1171.png" alt="每日复盘与工作洞察"/><br/><b>复盘</b><br/><sub>活动流水 · 日报周报 · 效率洞察</sub></td>
 </tr>
 <tr>
-<td width="50%" align="center"><img src="screenshots/loop-v1170.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
-<td width="50%" align="center"><img src="screenshots/recording-v1170.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
+<td width="50%" align="center"><img src="screenshots/loop-v1171.png" alt="循环：后台自主 Agent 循环的监控与拍板"/><br/><b>循环</b><br/><sub>计划库与计划图 · AI 编排 · 验收证据 · SSE 实时</sub></td>
+<td width="50%" align="center"><img src="screenshots/recording-v1171.png" alt="专业录屏工坊"/><br/><b>录屏</b><br/><sub>原生清晰度 · 原始采集 · 导出期运镜/光晕/角标 · 自动剪空白</sub></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><img src="screenshots/settings-v1170.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
+<td colspan="2" align="center"><img src="screenshots/settings-v1171.png" alt="设置与主题系统" width="70%"/><br/><b>设置</b><br/><sub>供应商隔离 · 连接诊断 · 多显示器 · 主题</sub></td>
 </tr>
 </table>
 
-<div align="center"><img src="screenshots/terminal-v1170.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
+<div align="center"><img src="screenshots/terminal-v1171.png" alt="PowerShell ConPTY 可恢复开发工作区" width="880"/><br/><b>终端</b><br/><sub>现场恢复 · 历史分组清理 · 项目任务 · AI 诊断 · 隐私快照</sub></div>
 
 ## 功能全景
 
@@ -201,7 +205,7 @@ Electron 主进程掌握系统权限、网络、终端、文件对话框和持�
 前往 [GitHub Releases](https://github.com/suzike/agentic-island/releases/latest) 下载：
 
 ```text
-Agentic-Island-Setup-1.17.0.exe
+Agentic-Island-Setup-1.17.1.exe
 ```
 
 当前安装包未做商业代码签名，Windows SmartScreen 可能显示未知发布者。请仅从本仓库 Releases 下载并核对发布页中的 SHA-256。

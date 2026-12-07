@@ -2,7 +2,7 @@
 // 用于计划审阅、Agent 提问等上下文内容，替代生肉 Markdown 文本。
 // 另含 Collapsible：长内容默认折叠，可展开/收起。
 
-import { createContext, memo, useContext, useEffect, useRef, useState, useLayoutEffect } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { Check, Code2, Copy } from 'lucide-react'
 import hljs from 'highlight.js/lib/core'
 import katex from 'katex'
@@ -202,10 +202,11 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
   </button>
   const lang = (language || '').trim().split(/\s/)[0].toLowerCase()
   const hlLang = HL_ALIAS[lang] || lang
-  let highlighted: string | null = null
-  if (answer && hlLang && hljs.getLanguage(hlLang)) {
-    try { highlighted = hljs.highlight(code, { language: hlLang, ignoreIllegals: true }).value } catch { highlighted = null }
-  }
+  // 流式/父层重渲染时不要对同一段代码重复跑 highlight.js
+  const highlighted = useMemo(() => {
+    if (!answer || !hlLang || !hljs.getLanguage(hlLang)) return null
+    try { return hljs.highlight(code, { language: hlLang, ignoreIllegals: true }).value } catch { return null }
+  }, [answer, hlLang, code])
   return (
     <div className={answer ? 'ask-code' : 'code-block'} style={answer ? undefined : { position: 'relative', margin: '4px 0' }}>
       {answer && !exportMode && <div className="ask-code-bar"><span><Code2 size={13} aria-hidden />{lang || '代码'}</span>{button}</div>}
@@ -562,7 +563,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
 }
 
 /* ---------- 可折叠容器：超过 collapsedHeight 时默认折叠 ---------- */
-export function Collapsible({ children, collapsedHeight = 120 }: { children: React.ReactNode; collapsedHeight?: number }): React.JSX.Element {
+export function Collapsible({ children, collapsedHeight = 120, preview }: { children: React.ReactNode; collapsedHeight?: number; /** 收起态只渲染这一份轻量预览；展开后才挂载完整 children（长文卡片首屏提速） */ preview?: React.ReactNode }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const [overflowing, setOverflowing] = useState(false)
   const [open, setOpen] = useState(false)
@@ -593,7 +594,7 @@ export function Collapsible({ children, collapsedHeight = 120 }: { children: Rea
           transition: 'max-height .2s ease'
         }}
       >
-        {children}
+        {open ? children : (preview ?? children)}
         {!open && overflowing && (
           <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 34, background: 'linear-gradient(180deg, transparent, oklch(var(--panel-hi-l) calc(0.02 * var(--css, 1)) var(--ths) / .95))', pointerEvents: 'none' }} />
         )}

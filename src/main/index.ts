@@ -151,7 +151,7 @@ if (superMcpMode) {
 let win: BrowserWindow | null = null
 /** 变更类 IPC 的统一来源守卫：只接受主窗口主 frame（与 save-state 同源）。
  *  回答/结案/停止/规则动作/规则落盘都会产生真实副作用或改写本机文件，不能让子 frame 或其它 webContents 代发。 */
-const ipcOwnerOk = (e: Electron.IpcMainInvokeEvent): boolean =>
+const ipcOwnerOk = (e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean =>
   !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame
 let hitTestTimer: NodeJS.Timeout | null = null
 let lastInteractiveIgnore: boolean | null = null
@@ -1696,9 +1696,19 @@ const safeExt = (ext: string): string | null => {
 // （声音在主进程触发，不依赖渲染层——渲染层触发链曾在无焦点窗口下失效）
 let prevPending = new Set<string>()
 let prevWaiting = new Set<string>()
+// Agent 一轮工具调用会产生多条事件：快照 80ms 合并，避免渲染层被事件洪泛反复整树重渲染
+let snapTimer: NodeJS.Timeout | null = null
+let snapPending = false
+const flushAgentSnap = (): void => {
+  if (snapTimer) { clearTimeout(snapTimer); snapTimer = null }
+  if (!snapPending) return
+  snapPending = false
+  safeSend('snapshot', store.snapshot())
+}
 store.on('change', () => {
+  snapPending = true
+  if (!snapTimer) { snapTimer = setTimeout(flushAgentSnap, 80); snapTimer.unref?.() }
   const snap = store.snapshot()
-  safeSend('snapshot', snap)
   const pend = snap.agents.filter((a) => a.status === 'needs_approval')
   const wait = snap.agents.filter((a) => a.status === 'waiting')
   const newPend = pend.filter((a) => a.requestId && !prevPending.has(a.requestId))
@@ -1930,7 +1940,8 @@ function wireIpc(): void {
   }))
   ipcMain.handle('get-snapshot', () => store.snapshot())
 
-  ipcMain.on('decide', (_e, msg: DecisionMessage) => {
+  ipcMain.on('decide', (e, msg: DecisionMessage) => {
+    if (!ipcOwnerOk(e)) return
     store.decide(msg.requestId, msg.decision, msg.reason)
   })
 
@@ -2594,7 +2605,11 @@ function wireIpc(): void {
       await writeFile(target, bytes)
       // 写盘成功不等于图片正确：读回真实像素尺寸，界面据此显示并发现"导出被缩小"的回归。
       const decoded = nativeImage.createFromBuffer(bytes)
-      const size = decoded.isEmpty() ? { width: 0, height: 0 } : decoded.getSize()
+      if (decoded.isEmpty()) {
+        await rm(target, { force: true }).catch(() => {})
+        return { ok: false, error: '图片数据无法解码（文件已删除，未留下损坏成品）' }
+      }
+      const size = decoded.getSize()
       return { ok: true, path: target, width: size.width, height: size.height }
     } catch (error) {
       return { ok: false, error: String(error instanceof Error ? error.message : error) }
@@ -2902,6 +2917,9 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
         outputFps: Math.max(1, Math.min(120, Number(rawRequest.outputFps) || Number(rawRequest.fps) || 30)),
         subtitleFilePath: undefined
       }
+      if (Array.isArray(request.edit?.segments) && request.edit!.segments!.length > 0 && request.edit!.segments!.every((segment) => segment.enabled === false)) {
+        return { ok: false, error: '所有片段都被设为不导出，没有可生成的成片' }
+      }
       // 导出期光晕：把渲染层给的光斑 PNG 落到临时文件，再把路径交给纯函数式的参数拼装
       if (request.glow?.pngDataUrl) {
         const comma = request.glow.pngDataUrl.indexOf(',')
@@ -2938,7 +2956,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
         }
         const segments = recordingExportSubtitleSegments(request).slice(0, 20_000)
         if (segments.length) {
-          exportTempDir = await mkdtemp(join(tmpdir(), 'agentic-island-subtitle-'))
+          if (!exportTempDir) exportTempDir = await mkdtemp(join(tmpdir(), 'agentic-island-export-'))
           const subtitlePath = join(exportTempDir, 'subtitle.srt')
           const body = segments.map((item, index) => `${index + 1}\n${timecode(item.startMs)} --> ${timecode(item.endMs)}\n${item.text.replace(/\r?\n/g, ' ')}\n`).join('\n')
           await writeFile(subtitlePath, body, 'utf8')
@@ -2951,6 +2969,15 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
       const strategy = recordingExportStrategy(request, sourceContainer)
       if (strategy === 'copy') {
         await copyFile(inputPath, outputPath)
+        // 直接拷贝也要读回元数据：源文件截断/损坏时不能把“复制成功”当成品合格
+        const copyExecutable = app.isPackaged ? String(ffmpegStatic || '').replace('app.asar', 'app.asar.unpacked') : String(ffmpegStatic || '')
+        if (copyExecutable) {
+          try {
+            const copyCheck = await verifyRecordingOutput(copyExecutable, outputPath, request)
+            sendProgress('done', 1, copyCheck.ok ? `原始录制已保存 · ${copyCheck.summary}` : `原始录制已保存（${copyCheck.warnings[0]}）`)
+            return { ok: true, path: outputPath, check: copyCheck }
+          } catch { /* 探测失败不影响原始文件交付 */ }
+        }
         sendProgress('done', 1, '原始录制已保存')
         return { ok: true, path: outputPath }
       }
@@ -3460,7 +3487,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     }
   })
   // 审批卡片「本会话放行」：记住该会话的这条命令（当前请求由渲染层另行 decide 放行）
-  ipcMain.on('approval-session-allow', (_e, agentId: string, command: string) => approvalSessionAllow(String(agentId), String(command)))
+  ipcMain.on('approval-session-allow', (e, agentId: string, command: string) => { if (ipcOwnerOk(e)) approvalSessionAllow(String(agentId), String(command)) })
 }
 
 /** WP-2/4 的 IPC：验证门配置读写、证据查询、冻结与预算（挂接在 wireIpc 内调用） */
@@ -4311,6 +4338,13 @@ app.whenReady().then(async () => {
   setApprovalAuditSink((entry) => {
     safeSend('approval-audit', entry)
     try { void appendFile(approvalAuditFile(), JSON.stringify(entry) + String.fromCharCode(10), 'utf8').catch(() => {}) } catch { /* 审计落盘失败不阻断审批 */ }
+  })
+  ipcMain.on('approval-audit-note', (ev, entry) => {
+    if (!ipcOwnerOk(ev) || !entry || typeof entry !== 'object') return
+    const e = entry as { ts?: unknown; command?: unknown; rule?: unknown; scope?: unknown }
+    const safe = { ts: Number(e.ts) || Date.now(), command: String(e.command || '').slice(0, 2000), rule: String(e.rule || '').slice(0, 200), scope: 'auto' as const }
+    safeSend('approval-audit', safe)
+    try { void appendFile(approvalAuditFile(), JSON.stringify(safe) + String.fromCharCode(10), 'utf8').catch(() => {}) } catch { /* 忽略 */ }
   })
   ipcMain.handle('approval-audit-history', async () => {
     try {

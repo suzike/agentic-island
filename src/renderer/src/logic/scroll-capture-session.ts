@@ -76,7 +76,8 @@ export async function startScrollCapture(sourceId: string, options: ScrollCaptur
     // 绝不能再把“已拼接长图”混进 frames（高度不同会被 stitch 整帧丢弃，三帧后高度冻结）。
     const chunks: Uint8ClampedArray[] = []
     const rowBytes = width * 4
-    const maxHeight = Math.max(height, Math.min(200_000, Math.round(options.maxHeight ?? 40_000)))
+    // 按像素预算限流：宽度 2560 时 4 万行会到 4 亿像素，chunks+成品会直接 OOM
+    const maxHeight = Math.max(height, Math.min(200_000, Math.round(options.maxHeight ?? 40_000), Math.floor(40_000_000 / Math.max(1, width))))
     let totalHeight = 0
     let previous: ScrollFrame | null = null
     let frameCount = 0

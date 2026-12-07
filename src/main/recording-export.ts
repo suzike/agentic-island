@@ -300,6 +300,8 @@ export interface RecordingOutputProbe {
   hasVideo: boolean
   hasAudio: boolean
   videoCodec: string
+  width?: number
+  height?: number
 }
 
 /** 解析 `ffmpeg -i <file>` 的流信息（纯函数，便于用固定文本做离线测试）。 */
@@ -308,17 +310,22 @@ export function parseRecordingOutputProbe(text: string): RecordingOutputProbe {
   const durationMs = duration
     ? Math.round((Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3])) * 1000)
     : 0
-  const videoLine = /Stream #\d+:\d+.*: Video: ([a-z0-9_]+).*?(\d+(?:\.\d+)?) fps/.exec(text)
+  const videoStreamLine = text.split(String.fromCharCode(10)).find((line) => /: Video:/.test(line)) || ''
+  const videoCodec = /: Video: ([a-z0-9_]+)/.exec(videoStreamLine)?.[1] || ''
+  const res = /(\d{2,5})x(\d{2,5})/.exec(videoStreamLine)
+  const videoFps = /(\d+(?:\.\d+)?) fps/.exec(videoStreamLine)?.[1] || 0
   const hasVideo = Boolean(/Stream #\d+:\d+.*: Video:/.test(text))
   const hasAudio = /Stream #\d+:\d+.*: Audio:/.test(text)
   const frames = Number(/frame=\s*(\d+)/.exec(text)?.[1] || 0)
   return {
     durationMs,
-    fps: Number(videoLine?.[2] || 0),
+    fps: Number(videoFps || 0),
     frames,
     hasVideo,
     hasAudio,
-    videoCodec: videoLine?.[1] || ''
+    videoCodec,
+    width: Number(res?.[1] || 0) || undefined,
+    height: Number(res?.[2] || 0) || undefined
   }
 }
 
@@ -364,6 +371,11 @@ export function recordingExportVerdict(request: RecordingExportRequest, probe: R
     }
   }
   if (request.hasAudio && request.edit?.muteAudio !== true && !probe.hasAudio) warnings.push('请求里带音轨，但成品没有声音')
+  const wantW = Number(request.outputWidth || request.width) || 0
+  const wantH = Number(request.outputHeight || request.height) || 0
+  if (probe.width && probe.height && wantW && wantH && (Math.abs(probe.width - wantW) > 2 || Math.abs(probe.height - wantH) > 2)) {
+    warnings.push(`分辨率对不上：请求 ${wantW}×${wantH}，成品 ${probe.width}×${probe.height}`)
+  }
   // 运镜要源画幅与目标画幅一致（zoompan 按源像素取景再输出目标尺寸，画幅不同会拉伸），
   // 不一致时如实说"没生效"，不能静默丢掉
   if (request.motion?.frames?.length && !recordingMotionUsable(request)) warnings.push('画幅与素材不一致，导出期运镜本次未生效（请把输出画幅设为与素材一致）')

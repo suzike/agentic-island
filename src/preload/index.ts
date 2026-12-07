@@ -17,6 +17,7 @@ const api: IslandBridgeApi = {
     return () => ipcRenderer.removeListener('update-state', handler)
   },
   approvalAuditHistory: (): Promise<{ ok: boolean; entries?: ApprovalAuditEntry[]; error?: string }> => ipcRenderer.invoke('approval-audit-history'),
+  approvalAuditNote: (entry: ApprovalAuditEntry): void => ipcRenderer.send('approval-audit-note', entry),
   onStoreError: (cb: (message: string) => void): (() => void) => {
     const h = (_e: Electron.IpcRendererEvent, message: string): void => cb(message)
     ipcRenderer.on('store-error', h)

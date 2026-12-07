@@ -971,12 +971,18 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
 
   const captureKeyframe = (at: number, markTimeline = true): void => {
     const canvas = canvasRef.current
-    if (!canvas || !canvas.width) return
+    const rawVideo = sourcePreviewVideoRef.current
+    // 原始采集不跑画布：关键帧必须从视频元素取，否则拍到空白/上一轮画面
+    const source: HTMLCanvasElement | HTMLVideoElement | null = captureMode === 'raw' && rawVideo?.videoWidth ? rawVideo : canvas
+    if (!source) return
+    const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.width
+    const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.height
+    if (!sw || !sh) return
     const preview = document.createElement('canvas')
-    const width = Math.min(960, canvas.width)
+    const width = Math.min(960, sw)
     preview.width = width
-    preview.height = Math.max(2, Math.round(width * canvas.height / canvas.width))
-    preview.getContext('2d')!.drawImage(canvas, 0, 0, preview.width, preview.height)
+    preview.height = Math.max(2, Math.round(width * sh / sw))
+    preview.getContext('2d')!.drawImage(source, 0, 0, preview.width, preview.height)
     const frame = { at, dataUrl: preview.toDataURL('image/jpeg', 0.76) }
     setKeyframes((items) => [...items.slice(-11), frame])
     if (markTimeline) setTimeline((items) => [...items, { at, type: 'keyframe', label: '关键帧' }])
@@ -2117,7 +2123,8 @@ export function ScreenRecorderStudio({ contextDataUrl, llmReady, llmConfig, onBa
     const exportTarget: RecordingResolution = exportResolution === '720p' ? '1080p' : exportResolution
     const outputSize = recordingOutputSize(recordingSize.width, recordingSize.height, exportTarget, exportAspect)
     if (exportResolution === '720p') {
-      const shrink = 720 / Math.max(1, outputSize.height)
+      // 720p 按短边算：竖屏 1080×1920 应输出 720×1280，而不是 405×720
+      const shrink = 720 / Math.max(1, Math.min(outputSize.width, outputSize.height))
       outputSize.width = Math.max(2, Math.round(outputSize.width * shrink / 2) * 2)
       outputSize.height = Math.max(2, Math.round(outputSize.height * shrink / 2) * 2)
     }

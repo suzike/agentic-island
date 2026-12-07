@@ -451,8 +451,9 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
       if (!r.ok || typeof r.content !== 'string') { if (r.error) flash(`导入失败：${r.error}`); return }
       const parsed = markdownToTodos(r.content)
       if (!parsed.length) { flash('没有找到 Markdown 复选框任务（- [ ] …）'); return }
-      p.onBulkAdd(parsed.map((x, i) => ({ text: x.text, due: x.due, priority: x.priority, tags: x.tags, subs: x.subs?.map((s, j) => ({ ...s, id: Date.now() * 10 + i * 10 + j })) })))
-      flash(`✓ 已导入 ${parsed.length} 条任务`)
+      const capped = parsed.slice(0, 500)
+      p.onBulkAdd(capped.map((x, i) => ({ text: x.text, done: x.done, due: x.due, priority: x.priority, tags: x.tags, subs: x.subs?.map((s, j) => ({ ...s, id: Date.now() * 1000 + i * 10 + j })) })))
+      flash(parsed.length > 500 ? `已导入前 500 条（原清单 ${parsed.length} 条，超出部分未导入）` : `✓ 已导入 ${parsed.length} 条任务`)
     } catch (err) { flash(`导入失败：${err instanceof Error ? err.message : String(err)}`) }
   }
   const exportMarkdown = async (): Promise<void> => {

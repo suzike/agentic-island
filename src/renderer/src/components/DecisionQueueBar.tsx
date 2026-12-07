@@ -97,10 +97,7 @@ function QueueRow({ item, onOpen, onDecide }: { item: DecisionQueueItem; onOpen:
         {item.lane ? ` · ${item.lane}` : ''}
       </span>
       {isFront && item.kind === 'danger' && item.requestId && (
-        <span style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
-          <button type="button" onClick={() => onDecide(item.requestId!, 'allow')} style={{...rowBtnStyle, color: accentText(0.9)}}>允许</button>
-          <button type="button" onClick={() => onDecide(item.requestId!, 'deny')} style={{...rowBtnStyle, color: sem.danger}}>拒绝</button>
-          </span>
+        <button type="button" onClick={() => onOpen(item)} style={{ ...rowBtnStyle, color: sem.danger }}>查看并裁决</button>
       )}
       {!isFront && (
         <button type="button" onClick={() => onOpen(item)} style={rowBtnStyle}>查看</button>

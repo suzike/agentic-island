@@ -192,6 +192,8 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
   const [fillOpen, setFillOpen] = useState(false)
   const [fillValues, setFillValues] = useState<Record<string, string>>({})
   const [lastValues, setLastValues] = useState<Record<string, Record<string, string>>>({})
+  // 切提示词时清空填槽：A 的值绝不能带进 B 的模板
+  useEffect(() => { setFillOpen(false); setFillValues(lastValues[selId || ''] || {}) }, [selId])
 
   // —— 浮层菜单与窄档分组管理 ——
   const [listMenuOpen, setListMenuOpen] = useState(false)
@@ -274,6 +276,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
     if (draft) promptDraftStash.delete(draft.id)
   }
   const tidyAndSave = (item: Prompt): void => {
+    if (item.locked) { setImportNote('该提示词已锁定，先解锁再排版'); return }
     const tidied = tidyPromptText(item.body)
     if (tidied === item.body) return
     update((l) => ({
@@ -347,7 +350,19 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
       const keys = new Set(prompts.map((x) => `${x.title}\u0000${x.body}`))
       const groupIds = new Set(groups.map((g) => g.id))
       const addGroups = (own.groups as PromptGroup[]).filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string' && !groupIds.has(g.id))
-      const addPrompts = (own.prompts as Prompt[]).filter((x) => x && typeof x.id === 'string' && typeof x.body === 'string' && !existingIds.has(x.id) && !keys.has(`${x.title}\u0000${x.body}`))
+        .map((g) => ({ ...g, parentId: typeof g.parentId === 'string' ? g.parentId : null, order: Number(g.order) || 0 }))
+      const addPrompts = (own.prompts as Prompt[]).filter((x) => x && typeof x.id === 'string' && typeof x.body === 'string' && !existingIds.has(x.id) && !keys.has(`${String(x.title ?? '')}\u0000${x.body}`))
+        .map((x) => ({
+          ...x,
+          title: typeof x.title === 'string' ? x.title : '未命名提示词',
+          groupId: typeof x.groupId === 'string' ? x.groupId : null,
+          order: Number(x.order) || 0,
+          kind: (['snippet', 'method', 'analysis', 'automation', 'command'] as const).includes(x.kind) ? x.kind : 'snippet' as const,
+          tags: Array.isArray(x.tags) ? x.tags : [],
+          useCount: Number(x.useCount) || 0,
+          createdAt: Number(x.createdAt) || Date.now(),
+          updatedAt: Number(x.updatedAt) || Date.now()
+        }))
       if (addGroups.length || addPrompts.length) update((l) => ({ ...l, groups: [...l.groups, ...addGroups], prompts: [...addPrompts, ...l.prompts], updatedAt: Date.now() }))
       setImportNote(`导入完成：新增 ${addPrompts.length} 条 · 跳过重复 ${(own.prompts as unknown[]).length - addPrompts.length}`)
       return
@@ -482,6 +497,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
       return
     }
     const apply = (targetId: string, body: string, origin: string, extra?: Partial<Prompt>): void => {
+      if (prompts.find((x) => x.id === targetId)?.locked) { setImportNote('该提示词已锁定，先解锁再采纳 AI 结果'); return }
       update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === targetId ? { ...x, body, updatedAt: Date.now(), versions: [...(x.versions || []), { id: `v-${Date.now()}`, body: x.body, at: Date.now(), origin }], ...extra } : x)) }))
     }
     if (aiTidy && aiTidy.targetId === sel?.id) { apply(aiTidy.targetId, aiTidy.after.body, 'ai-tidy', { title: aiTidy.after.title, summary: aiTidy.after.summary, tags: aiTidy.after.tags, vars: aiTidy.after.vars }); setAiTidy(null) }
@@ -497,6 +513,7 @@ export function PromptsTab(p: PromptsTabProps): React.JSX.Element {
     return chunks
   }
   const runAiSearch = async (): Promise<void> => {
+    if (aiBusy) return
     const pool = prompts.filter((x) => !x.trashed)
     const q = query.trim()
     if (!pool.length) return
@@ -523,7 +540,7 @@ ${index}`)
       } else {
         setImportNote(failed ? 'AI 语义搜索失败，请检查模型配置或稍后重试' : 'AI 语义搜索无匹配结果')
       }
-    } finally { if (seq === aiSearchSeq.current) setAiBusy(null) }
+    } finally { setAiBusy((cur) => (cur === 'search' ? null : cur)) }
   }
   const runAiMeta = async (item: Prompt): Promise<void> => {
     setAiBusy('meta')
@@ -1017,7 +1034,7 @@ ${index}`)
                   })}
                   {selVars.length > 0 && (
                     <Button sm onClick={() => {
-                      update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === sel.id ? { ...x, vars: selVars.map((name) => ({ name, ...(varsDraft[name] || {}) })), updatedAt: Date.now() } : x)) }))
+                      update((l) => ({ ...l, prompts: l.prompts.map((x) => (x.id === sel.id ? { ...x, vars: selVars.map((name) => ({ ...(sel.vars?.find((v) => v.name === name) || {}), ...(varsDraft[name] || {}), name })), updatedAt: Date.now() } : x)) }))
                       setVarsOpen(false)
                     }}>保存变量定义</Button>
                   )}

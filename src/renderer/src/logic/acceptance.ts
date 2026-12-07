@@ -456,7 +456,7 @@ export function archiveFromAgent(a: AgentVM, now = Date.now()): AcceptanceRecord
     termHwnd: a.termHwnd,
     ppid: a.ppid,
     plan: plan && a.plan ? { ...a.plan, text: plan.text } : undefined,
-    planTruncated: plan?.truncated || undefined,
+    planTruncated: plan?.truncated || a.plan?.truncated || undefined,
     baselineLate: a.baselineLate,
     lastReply: reply?.text,
     lastReplyTruncated: reply?.truncated || undefined,

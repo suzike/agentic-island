@@ -244,7 +244,7 @@ function RecordCard(p: {
   }
   const copyPrompt = (e: React.MouseEvent): void => {
     e.stopPropagation()
-    navigator.clipboard?.writeText(followPrompt).catch(() => {})
+    island.clipWriteText(followPrompt)
     setCopiedPrompt(true)
     setTimeout(() => setCopiedPrompt(false), 1500)
   }
@@ -265,7 +265,7 @@ function RecordCard(p: {
   const copyCommit = (e: React.MouseEvent): void => {
     e.stopPropagation()
     if (!commit) return
-    navigator.clipboard?.writeText(commit).catch(() => {})
+    island.clipWriteText(commit)
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -502,7 +502,7 @@ function RecordCard(p: {
               icon={Copy}
               onClick={(e) => {
                 e.stopPropagation()
-                navigator.clipboard?.writeText(buildAcceptanceCertificate(r, a)).catch(() => {})
+                island.clipWriteText(buildAcceptanceCertificate(r, a))
                 setCertCopied(true)
                 setTimeout(() => setCertCopied(false), 1500)
               }}

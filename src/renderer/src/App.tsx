@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import type { AgentCliEvent, AgentPermissionMode, AgentSlashItem, ApprovalAuditEntry, ApprovalPolicy, CalendarEvent, DisplayInfo, GitHubRepo, IslandSnapshot, KbSourceView, LlmRequestConfig, LlmStreamEvent, RuntimeInfo, SuperAgentSettings, SuperAgentSnapshot, UpdateState, PromptLibrary, Prompt } from '../../shared/protocol'
 import type { VerificationRules } from '../../shared/verification'
 import { loopApprovalSilent } from '../../shared/super-loop-approval'
@@ -69,8 +69,8 @@ import { shouldAutoCollapse } from './logic/collapse-guard'
 import { captureScreenNative, cropDataUrlToRegion } from './logic/screenshot'
 import { startScrollCapture } from './logic/scroll-capture-session'
 import { motion } from 'framer-motion'
-import { ArrowUpRight, BellOff, Camera, Check, ChevronDown, Download, Expand, Maximize2, Minimize2, Moon, Pin, Shrink, Timer, Video, Waves, X } from 'lucide-react'
-import { accentText, accent, fill, gradient, hairline, ink, semBg } from './ui/tokens'
+import { AlertTriangle, ArrowUpRight, BellOff, Camera, Check, ChevronDown, Download, Expand, Maximize2, Minimize2, Moon, Pin, Shrink, Timer, Video, Waves, X } from 'lucide-react'
+import { accentText, accent, fill, gradient, hairline, ink, sem, semBg } from './ui/tokens'
 import { Ico } from './ui/icons'
 
 type Tab = 'agents' | 'accept' | 'ask' | 'prompts' | 'shortcuts' | 'todos' | 'notes' | 'news' | 'review' | 'repos' | 'term' | 'loop' | 'settings'
@@ -138,6 +138,26 @@ const WIDGET_BRIEF_SYSTEM =
 
 const RECORDING_STUDIO_CONTEXT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mNkYGD4z8DAwMDEAAUADikBA7xgG3sAAAAASUVORK5CYII='
 
+/** 水合聊天历史：坏数据不能让整个岛白屏（blocks/tags/quotes 缺字段都会在渲染期崩） */
+const sanitizeChatMessages = (raw: unknown): ChatMessage[] => {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((m): m is ChatMessage => !!m && typeof m === 'object' && ((m as ChatMessage).role === 'user' || (m as ChatMessage).role === 'agent'))
+    .map((m) => ({
+      ...m,
+      text: typeof m.text === 'string' ? m.text : '',
+      blocks: Array.isArray(m.blocks) ? m.blocks : undefined,
+      quotes: Array.isArray(m.quotes) ? m.quotes : undefined,
+      attachments: Array.isArray(m.attachments) ? m.attachments : undefined,
+      followups: Array.isArray(m.followups) ? m.followups : undefined,
+      ts: typeof m.ts === 'number' ? m.ts : undefined
+    }))
+}
+const sanitizeQuickPrompts = (raw: unknown): QuickPrompt[] => {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((q): q is QuickPrompt => !!q && typeof q === 'object' && typeof (q as QuickPrompt).text === 'string')
+    .map((q, i) => ({ ...q, id: Number.isFinite(q.id) ? q.id : i + 1, icon: typeof q.icon === 'string' ? q.icon : '✨', label: typeof q.label === 'string' && q.label ? q.label : q.text.slice(0, 12) }))
+}
+
 export function App(): React.JSX.Element {
   // 真实快照（唯一 Agent 数据源）
   const [snap, setSnap] = useState<IslandSnapshot>({ agents: [] })
@@ -155,8 +175,23 @@ export function App(): React.JSX.Element {
   const [bridgeConnected, setBridgeConnected] = useState(false)
 
   const [tab, setTab] = useState<Tab>('agents')
-  // 标签高亮即时响应；内容区低优先级渲染，重分区的 mount 不再阻塞点击反馈
-  const contentTab = useDeferredValue(tab)
+  // 分区切换在 pointerdown 就生效：不依赖 click（透明置顶窗/拖拽/动画偶尔会吞掉首次 click）
+  const tabNowRef = useRef<Tab>('agents'); tabNowRef.current = tab
+  useEffect(() => {
+    const onDown = (ev: PointerEvent): void => {
+      const el = (ev.target as HTMLElement | null)?.closest?.('[data-main-tab]') as HTMLElement | null
+      const key = el?.getAttribute('data-main-tab') as Tab | null
+      if (key && key !== tabNowRef.current) { tabNowRef.current = key; setTab(key); island.setIgnoreMouse(false) }
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    return () => document.removeEventListener('pointerdown', onDown, true)
+  }, [])
+  // 设置页体积大：首次进入后保持挂载，切回不再重新构建整页表单
+  const [settingsMounted, setSettingsMounted] = useState(false)
+  useEffect(() => { if (tab === 'settings') setSettingsMounted(true) }, [tab])
+  // 资讯列表较长：首次进入后保持挂载，切回不再重建时间线
+  const [newsMounted, setNewsMounted] = useState(false)
+  useEffect(() => { if (tab === 'news') setNewsMounted(true) }, [tab])
   const [theme, setTheme] = useState('aurora')
   const [askMode, setAskMode] = useState<'fast' | 'deep'>('fast')
   const [revealed, setRevealed] = useState(false)
@@ -509,6 +544,8 @@ export function App(): React.JSX.Element {
   const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const lastIgnore = useRef<boolean>(true)
+  // 渲染层最近一次真正发出的穿透指令：主进程会直接改穿透，去抖缓存必须能被展开/覆盖层重同步
+  const lastSentIgnoreRef = useRef<{ v: boolean; at: number }>({ v: true, at: -1e9 })
   const tabBarRef = useRef<HTMLDivElement>(null)
 
   // 托盘"展开灵动岛"
@@ -581,19 +618,19 @@ export function App(): React.JSX.Element {
         if (Array.isArray(s.radar)) setRadar(s.radar as RadarItem[])
         setEmbedConfig(migrateEmbeddingSettings(s.embeddingConfig, s.embedModel, hydratedLlm))
         if (Array.isArray(s.askThread)) {
-          const askThread = s.askThread as ChatMessage[]
+          const askThread = sanitizeChatMessages(s.askThread)
           setThreads((th) => ({ ...th, ask: askThread }))
           // 旧版只有 askThread、没有活动分支元数据：首次升级时从首问生成稳定根分支标题。
           if (!s.activeAskBranch) setActiveAskBranch({ ...newAskBranch(conversationTitle(askThread)), createdAt: askThread[0]?.ts || Date.now() })
         }
-        if (Array.isArray(s.askSessions)) setAskSessions(s.askSessions as AskSession[])
+        if (Array.isArray(s.askSessions)) setAskSessions((s.askSessions as AskSession[]).filter((x) => x && typeof x.id === 'string').map((x) => ({ ...x, title: typeof x.title === 'string' ? x.title : '会话', msgs: sanitizeChatMessages(x.msgs) })))
         if (s.activeAskBranch && typeof s.activeAskBranch === 'object') setActiveAskBranch((v) => ({ ...v, ...(s.activeAskBranch as Partial<AskBranchMeta>) }))
         const migratedProjects = migrateProjects(s)
         setWorkbenchProjects(migratedProjects)
         if (typeof s.activeProjectId === 'string' && migratedProjects.some((p) => p.id === s.activeProjectId)) setActiveProjectId(s.activeProjectId)
         if (Array.isArray(s.workflowRuns)) setWorkflowRuns((s.workflowRuns as WorkflowRun[]).slice(0, 100))
         if (Array.isArray(s.workArtifacts)) setWorkArtifacts((s.workArtifacts as WorkArtifact[]).slice(0, 100))
-        if (Array.isArray(s.quickPrompts) && s.quickPrompts.length) setQuickPrompts(s.quickPrompts as QuickPrompt[])
+        if (Array.isArray(s.quickPrompts) && s.quickPrompts.length) { const qp = sanitizeQuickPrompts(s.quickPrompts); if (qp.length) setQuickPrompts(qp) }
         if (typeof s.icsUrl === 'string') setIcsUrl(s.icsUrl)
         if (s.caldav && typeof s.caldav === 'object') setCaldav((v) => ({ ...v, ...(s.caldav as typeof v) }))
         if (Array.isArray(s.notes)) {
@@ -1106,10 +1143,14 @@ export function App(): React.JSX.Element {
     return out
   }, [pending, now])
 
+  // 展开的瞬间补一次 now：收起期间不逐秒重渲染，倒计时在打开后仍然准确
+  useEffect(() => { if (isShown) setNow(Date.now()) }, [isShown])
+
   // 逐秒计时：仅在专注或有待处理时触发重渲染（避免 PRD §18 的 max-height 卡顿坑）
   useEffect(() => {
     const t = setInterval(() => {
-      if (focusActive || hasPending) setNow(Date.now())
+      // 只在面板可见时才刷新秒表：收起时没有必要每秒重渲染整棵树
+      if ((focusActive || hasPending) && isShown) setNow(Date.now())
       if (focusUntil > 0 && Date.now() >= focusUntil) {
         setFocusUntil(0)
         if (focusTodoId != null) {
@@ -1120,14 +1161,14 @@ export function App(): React.JSX.Element {
       }
     }, 1000)
     return () => clearInterval(t)
-  }, [focusActive, hasPending, focusUntil, focusTodoId, pendingLoud.length])
+  }, [focusActive, hasPending, focusUntil, focusTodoId, pendingLoud.length, isShown])
 
   // 番茄钟节拍：逐秒刷新 + 阶段自然结束时切换（专注完成计一次 → 喂复盘/洞察）
   useEffect(() => {
     if (pomo.phase === 'idle') return
     const t = setInterval(() => {
       const n = Date.now()
-      setNow(n)
+      if (isShown) setNow(n)
       if (n >= pomo.endsAt) {
         if (pomo.phase === 'work') {
           const k = dayKey(n)
@@ -1146,7 +1187,7 @@ export function App(): React.JSX.Element {
       }
     }, 1000)
     return () => clearInterval(t)
-  }, [pomo.phase, pomo.endsAt, pomoCfg, settings.sound, settings.rulePomoCapsule])
+  }, [pomo.phase, pomo.endsAt, pomoCfg, settings.sound, settings.rulePomoCapsule, isShown])
 
   // 配置持久化：任一相关设置变化后写回本机（加密存储）
   useEffect(() => {
@@ -1230,7 +1271,7 @@ export function App(): React.JSX.Element {
   }, [settings, approvalPolicy, verificationRules, acceptanceGate, automations, soundMap, activeMonitor, superCfg, todos, theme, threads, askSessions, activeAskBranch, workbenchProjects, activeProjectId, workflowRuns, workArtifacts, quickPrompts, icsUrl, caldav, barCfg, islandWidth, fullscreen, fontChoice, uiZoom, cornerR, feedSources, feedItems, feedHidden, feedAiEnrich, feedInterests, feedMinScore, feedDailies, newsWatches, clips, activityLog, acceptance, reviews, pomo, pomoDone, customThemes, calcSheet, repos, githubToken, repoBookmarks, shortcuts, askEngine, agentCwd, agentPermission, agentFollowProject, agentModel, srsState, radar, embedConfig, notes, llm.provider, llm.model, llm.baseUrl, llm.apiKey, llm.saved, llm.modelLists, llm.profiles, llm.providerCatalogVersion])
 
   // 审批审计历史：从主进程 JSONL 读回最近 100 条，重启后不再是一条空流水
-  useEffect(() => { void island.approvalAuditHistory().then((r) => { if (r.ok && Array.isArray(r.entries)) setApprovalAudit(r.entries.slice(0, 100)) }).catch(() => {}) }, [])
+  useEffect(() => { void island.approvalAuditHistory().then((r) => { if (r.ok && Array.isArray(r.entries)) setApprovalAudit((prev) => { const seen = new Set(prev.map((e) => `${e.ts}|${e.command}|${e.rule}`)); return [...prev, ...r.entries!.filter((e) => !seen.has(`${e.ts}|${e.command}|${e.rule}`))].sort((a, b) => b.ts - a.ts).slice(0, 100) }) }).catch(() => {}) }, [])
 
   // 主进程落盘失败（磁盘满/权限/DPAPI）：在岛内显性提示，不能让用户以为已保存
   useEffect(() => island.onStoreError((message) => {
@@ -1742,13 +1783,14 @@ export function App(): React.JSX.Element {
       lastIgnore.current = ig
       island.setIgnoreMouse(ig)
     }
-    // 收起态鼠标每帧都会走这里：穿透状态不变时不再发 IPC（1.5s 强制重同步一次，防主进程直改失步）
-    const lastSentIgnore = { v: true, at: -1e9 }
+    // 收起态鼠标每帧都会走这里：穿透状态不变时不再发 IPC。
+    // true（穿透）去抖 1.5s；false（可点击）每 400ms 至少重发一次，避免主进程直改导致“点不动”。
     const pushIgnore = (ig: boolean): void => {
       const now = performance.now()
-      if (ig === lastSentIgnore.v && now - lastSentIgnore.at < 1500) return
-      lastSentIgnore.v = ig
-      lastSentIgnore.at = now
+      const last = lastSentIgnoreRef.current
+      const ttl = ig ? 1500 : 400
+      if (ig === last.v && now - last.at < ttl) return
+      lastSentIgnoreRef.current = { v: ig, at: now }
       setIgnore(ig)
     }
     const compactProbe = { v: false, at: -1e9 }
@@ -1808,6 +1850,15 @@ export function App(): React.JSX.Element {
         const overRecordingControl = !!document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-recording-control]')
         pushIgnore(!overRecordingControl)
         return
+      }
+      // 面板已展开时，任何移动都必须在 100ms 内把穿透关掉：
+      // 主进程会在关胶囊/外部让位时直接 setIgnoreMouseEvents(true)，缓存去抖会让用户先看到箭头、点几下才变手型。
+      if ((revealedRef.current || forcedRef.current || pendingRef.current || overlayRef.current) && !isCompactRecording()) {
+        const now = performance.now()
+        if (lastSentIgnoreRef.current.v !== false || now - lastSentIgnoreRef.current.at > 100) {
+          lastSentIgnoreRef.current = { v: false, at: now }
+          setIgnore(false)
+        }
       }
       // 收起态：岛只存在于顶部区域，指针远离顶部时无需 elementFromPoint。
       // 主窗口铺满工作区且转发鼠标事件，这里是"鼠标一动就卡"的最热路径。
@@ -1930,6 +1981,7 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (isShown || anyOverlay || ambientHotzone) {
       lastIgnore.current = false
+      lastSentIgnoreRef.current = { v: false, at: performance.now() }
       island.setIgnoreMouse(false)
     }
   }, [isShown, anyOverlay, ambientHotzone])
@@ -1937,11 +1989,15 @@ export function App(): React.JSX.Element {
   // 新的待审批/等待到达时的提示音由主进程直接播放（见 main/index.ts），渲染层不再触发，避免链路失效/双响
 
   // 「本会话自动允许只读/测试类命令」：勾选后，安全命令到达即自动放行（此前只是个摆设）
+  const autoAllowedRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     if (!autoAllowSafe) return
     pending.forEach((a) => {
-      if (a.requestId && !a.isPlan && riskOf(a.command).level === 'safe') {
+      if (a.requestId && !a.isPlan && riskOf(a.command).level === 'safe' && !autoAllowedRef.current.has(a.requestId)) {
+        autoAllowedRef.current.add(a.requestId)
         island.decide({ requestId: a.requestId, decision: 'allow' })
+        // 自动放行必须留痕：写入与人工/策略放行同一份审计流水
+        island.approvalAuditNote({ ts: Date.now(), command: a.command || '', rule: '本会话自动允许安全命令', scope: 'auto' })
       }
     })
   }, [pending, autoAllowSafe])
@@ -1949,6 +2005,8 @@ export function App(): React.JSX.Element {
   // 快捷键 Y/N/Esc/Ctrl+\
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // 按住键产生的重复 keydown 不能连续触发 arm→allow（危险命令会被秒放行）
+      if (e.repeat) return
       // IME 合成中的 Esc 是取消候选，不应触发关闭/裁决快捷键
       if (e.isComposing) return
       const t = e.target as HTMLElement | null
@@ -1959,7 +2017,7 @@ export function App(): React.JSX.Element {
           // 录制中工坊的关闭按钮是禁用的，Esc 也不能绕过（会静默结束录制/遗留采集轨道）
           const recActive = !!document.querySelector('[data-recording-studio][data-recording-active="true"]')
           if (themeDesignerOpen) resetThemePreview()
-          setCapsuleOpen(false); setPaletteOpen(false); setBrainOpen(false); setKbOpen(false); setStudio(null); setThemeDesignerOpen(false); setCalcOpen(false); setLearnOpen(false); setShotImg(null)
+          setCapsuleOpen(false); setPaletteOpen(false); setBrainOpen(false); setKbOpen(false); setStudio(null); setThemeDesignerOpen(false); setCalcOpen(false); setLearnOpen(false); setShotImg(null); setSuperStudioOpen(false); setSuperStudioAi(false)
           if (!recActive) { setShotStudio(null); island.capsuleClosed() }
           else setToast('录制进行中，请先结束录制再关闭工作台')
         }
@@ -3108,11 +3166,8 @@ export function App(): React.JSX.Element {
         const parsed = res.ok ? parseProcess(res.text) : null
         const currentItem = feedItemsRef.current.find((x) => x.id === item.id)
         const pinnedIntelligence = !!currentItem && (currentItem.fav === true || !!currentItem.signalStatus || (currentItem.projectIds?.length || 0) > 0)
-        // ③ 逐条落地。低于门槛 = 不满足要求 → 直接清出（进 hidden 防回流），收藏/项目情报例外
-        if (parsed && parsed.score < feedMinRef.current && !pinnedIntelligence) {
-          setFeedItems((list) => list.filter((it) => it.id !== item.id))
-          setFeedHidden((h) => [item.id, ...h].slice(0, 500))
-        } else if (parsed) {
+        // ③ 逐条落地。低于门槛只影响“精选”视图，不能物理删除/拉黑（用户降低门槛后要能找回）
+        if (parsed) {
           setFeedItems((list) => list.map((it) => (it.id === item.id ? { ...it, processed: true, procError: undefined, score: parsed.score, tag: parsed.tag, brief: parsed.brief, summary: parsed.summary || undefined } : it)))
         } else {
           // 失败不能标记 processed：保留原条目并记录原因，用户可手动重试；绝不静默丢文章
@@ -3263,13 +3318,6 @@ export function App(): React.JSX.Element {
     feedBusyRef.current = true
     setFeedRefreshing(true)
     try {
-      // 存量清扫：历史遗留的已评低分条目一并清出（收藏例外）——"全部"里不再显示与需求无关的
-      const min = feedMinRef.current
-      const purged = feedItemsRef.current.filter((i) => !i.fav && !i.signalStatus && !(i.projectIds?.length) && i.score !== undefined && i.score < min).map((i) => i.id)
-      if (purged.length) {
-        setFeedItems((list) => list.filter((i) => !purged.includes(i.id)))
-        setFeedHidden((h) => [...purged, ...h].slice(0, 500))
-      }
       // X 长文走独立评分流水线，不能混进通用 RSS 的 300 字摘要评分
       const enabled = feedSourcesRef.current.filter((s) => s.enabled && s.id !== 'x-long')
       // 每个源单独兜错：一个源 rejects 不能让整轮刷新中断，失败源要显式告诉用户
@@ -3402,7 +3450,7 @@ export function App(): React.JSX.Element {
       const arr = m ? (JSON.parse(m[0]) as unknown[]) : []
       const subs = arr.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean).slice(0, 6)
       if (!subs.length) return 'AI 未返回有效步骤'
-      setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), ...subs.map((text) => ({ id: Date.now() * 10 + (subSeq.current++ % 10), text, done: false }))] } : t)))
+      setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), ...subs.map((text) => ({ id: Date.now() * 1000 + (subSeq.current++ % 1000), text, done: false }))] } : t)))
       return `✓ 已拆解为 ${subs.length} 个子步骤`
     } catch {
       return 'AI 返回无法解析'
@@ -3529,7 +3577,7 @@ export function App(): React.JSX.Element {
       const named = it.project ? workbenchProjects.find((p) => p.name === it.project) : undefined
       const projectId = named?.id || it.projectId || (it.project ? undefined : activeProject?.id)
       const project = it.project || (projectId === activeProject?.id ? activeProject?.name : named?.name)
-      return { ...it, id: Date.now() * 100 + (todoSeq.current++ % 100), text: it.text, done: false, status: it.status || 'todo', projectId, project, createdAt: Date.now() }
+      return { ...it, id: Date.now() * 1000 + (todoSeq.current++ % 1000), text: it.text, done: it.done === true, status: it.status || (it.done ? 'done' : 'todo'), doneAt: it.done ? (it.doneAt || Date.now()) : undefined, projectId, project, createdAt: Date.now() }
     }), ...l])
   const todoSnooze = (id: number, minutes: number): void =>
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, due: Date.now() + minutes * 60000, notified: false } : t)))
@@ -3538,7 +3586,7 @@ export function App(): React.JSX.Element {
   const todoClearDone = (): void => setTodos((l) => l.filter((t) => !t.done))
   const todoSetNote = (id: number, note: string): void => setTodos((l) => l.map((t) => (t.id === id ? { ...t, note } : t)))
   const todoAddSub = (id: number, text: string): void =>
-    setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), { id: Date.now() * 10 + (subSeq.current++ % 10), text, done: false }] } : t)))
+    setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: [...(t.subs || []), { id: Date.now() * 1000 + (subSeq.current++ % 1000), text, done: false }] } : t)))
   const todoToggleSub = (id: number, subId: number): void =>
     setTodos((l) => l.map((t) => (t.id === id ? { ...t, subs: (t.subs || []).map((s) => (s.id === subId ? { ...s, done: !s.done } : s)) } : t)))
   const todoDeleteSub = (id: number, subId: number): void =>
@@ -3579,7 +3627,7 @@ export function App(): React.JSX.Element {
     })
   }
   const copyCommit = (id: string, commit: string): void => {
-    navigator.clipboard?.writeText(commit).catch(() => {})
+    island.clipWriteText(commit)
     setCopiedId(id)
     clearTimeout(copyTimer.current)
     copyTimer.current = setTimeout(() => setCopiedId(null), 1800)
@@ -3619,15 +3667,18 @@ export function App(): React.JSX.Element {
 
   // 规则①：每天首次唤醒 → 自动生成晨间简报
   const morningFiredRef = useRef('')
+  const morningFailRef = useRef<{ day: string; at: number }>({ day: '', at: 0 })
   useEffect(() => {
     if (!revealed || !settings.ruleMorning) return
     const k = dayKey(Date.now())
     if (morningFiredRef.current === k) return
+    // 失败后 10 分钟内不因待办/资讯变化反复重试（避免模型持续失败时形成请求风暴）
+    if (morningFailRef.current.day === k && Date.now() - morningFailRef.current.at < 10 * 60_000) return
     morningFiredRef.current = k
     void genReview(`m:${k}`, MORNING_SYSTEM, morningPrompt(morningInput), false).then((ok) => {
       if (!ok) {
-        // 没生成成功就不算今天已触发：配置好模型后再次展开岛还能重试
-        if (morningFiredRef.current === k) morningFiredRef.current = ''
+        // 失败后进入退避：10 分钟后或重新展开岛时再试，不在素材每次变化时重发
+        if (morningFiredRef.current === k) { morningFiredRef.current = k; morningFailRef.current = { day: k, at: Date.now() } }
         return
       }
       // Stage 联动（spec §3.8 晨间简报）：作战地图生成后迷你条 HUD 速报一条，点击直达复盘页
@@ -4038,6 +4089,7 @@ export function App(): React.JSX.Element {
                     aria-controls="main-tab-panel"
                     data-main-tab={key}
                     className={active ? undefined : 'ui-tab'}
+                    onMouseDown={() => island.setIgnoreMouse(false)}
                     onClick={() => setTab(key)}
                     style={tabStyle(active)}
                   >
@@ -4099,14 +4151,14 @@ export function App(): React.JSX.Element {
           </div>
           <div className="ai-scroll" style={{ padding: '0 10px 18px 18px', margin: '0 4px 0 0', maxHeight: fullscreen ? `calc(100vh - ${decisionQueue.length ? 149 + queueBarPx : 140}px)` : settings.largeSize ? `min(844px, calc(100vh - ${decisionQueue.length ? 225 : 175}px))` : 500, overflowY: 'auto' }}>
             <div id="main-tab-panel" role="tabpanel" data-main-tab-content>
-            {contentTab === 'agents' && (
+            {tab === 'agents' && (
               <AgentsTab
                 agents={agents} armed={armed} autoAllowSafe={autoAllowSafe} onToggleAutoAllow={() => setAutoAllowSafe((v) => !v)}
                 onDecide={decide} onSessionAllow={sessionAllow}
                 onJump={jump} onCopyCommit={copyCommit} copiedId={copiedId} waitSecs={waitSecs}
               />
             )}
-            {contentTab === 'accept' && (
+            {tab === 'accept' && (
               <AcceptTab
                 plans={pending.filter((a) => a.isPlan)}
                 records={acceptance}
@@ -4149,7 +4201,7 @@ export function App(): React.JSX.Element {
                 waitSecs={waitSecs}
               />
             )}
-            {contentTab === 'ask' && (
+            {tab === 'ask' && (
               <AskTab
                 modelLabel={askModelLabel} onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
                 models={providerModelChoices(llm)}
@@ -4185,7 +4237,7 @@ export function App(): React.JSX.Element {
                 clipClustering={clipClustering}
               />
             )}
-            {contentTab === 'todos' && (
+            {tab === 'todos' && (
               <TodoTab
                 projects={workbenchProjects} activeProjectId={activeProjectId}
                 onSelectProject={selectWorkbenchProject} onCreateProject={createWorkbenchProject}
@@ -4201,7 +4253,7 @@ export function App(): React.JSX.Element {
                 meetings={meetings} onJoinMeeting={(link) => island.openExternal(link)}
               />
             )}
-            {contentTab === 'notes' && (
+            {tab === 'notes' && (
               <NotesTab
                 notes={notes}
                 onAdd={noteAdd} onUpdate={noteUpdate} onPatch={notePatch} onDelete={noteDelete} onTogglePin={noteTogglePin}
@@ -4214,7 +4266,8 @@ export function App(): React.JSX.Element {
                 llmReady={llmReady}
               />
             )}
-            {contentTab === 'news' && (
+            {newsMounted && (
+              <div style={{ display: tab === 'news' ? 'contents' : 'none' }}>
               <NewsTab
                 projects={workbenchProjects} activeProjectId={activeProjectId}
                 onSelectProject={selectWorkbenchProject} onCreateProject={createWorkbenchProject}
@@ -4281,8 +4334,9 @@ export function App(): React.JSX.Element {
                 onSynthesize={synthesizeNews}
                 onSaveArtifact={saveNewsArtifact}
               />
+              </div>
             )}
-            {contentTab === 'review' && (
+            {tab === 'review' && (
               <ReviewTab
                 todos={todos}
                 activities={activityLog}
@@ -4301,7 +4355,7 @@ export function App(): React.JSX.Element {
                 onOpenLlmSettings={() => { setTab('settings'); setLlm((s) => ({ ...s, open: true })) }}
               />
             )}
-            {contentTab === 'repos' && (
+            {tab === 'repos' && (
               <ReposTab
                 repos={repos}
                 onAdd={(path) => setRepos((l) => (l.some((r) => r.path === path) ? l : [...l, { path }]))}
@@ -4317,7 +4371,7 @@ export function App(): React.JSX.Element {
                 focusPath={repoFocus}
               />
             )}
-            {contentTab === 'prompts' && (
+            {tab === 'prompts' && (
               <PromptsTab
                 active={isShown}
                 library={promptLib}
@@ -4341,7 +4395,7 @@ export function App(): React.JSX.Element {
                 <button onClick={() => setPromptClip(null)} style={{ background: 'none', border: 'none', color: 'oklch(0.8 0 0)', cursor: 'pointer', fontSize: 14, lineHeight: 1 }}>×</button>
               </div>
             )}
-            {contentTab === 'shortcuts' && (
+            {tab === 'shortcuts' && (
               <ShortcutsTab
                 projects={workbenchProjects} activeProjectId={activeProjectId}
                 onSelectProject={selectWorkbenchProject} onCreateProject={createWorkbenchProject}
@@ -4383,7 +4437,7 @@ export function App(): React.JSX.Element {
                 onOverlayChange={setShortcutsOverlay}
               />
             )}
-            {contentTab === 'term' && <TerminalTab
+            {tab === 'term' && <TerminalTab
               tall={settings.largeSize || fullscreen} full={fullscreen} agents={agents} llm={{ model: llm.model, baseUrl: llm.baseUrl, apiKey: llm.apiKey }} onKeyboardActivity={holdPanelForTerminal} soundOn={settings.sound}
               onAskPrefill={(text) => { goTab('ask'); patchComposer('ask', { text }) }}
               onNoteAdd={({ title, md }) => { const t = Date.now(); setNotes((l) => [{ id: t, emoji: '🖥️', title: title.slice(0, 40), md, color: 'amber', tags: ['终端'], createdAt: t, updatedAt: t }, ...l] ) }}
@@ -4410,7 +4464,7 @@ export function App(): React.JSX.Element {
               onGitPulse={handleTerminalGitPulse}
               onLocateInRepos={handleLocateInRepos}
             />}
-            {contentTab === 'loop' && (
+            {tab === 'loop' && (
               <SuperTab
                 snap={superSnap}
                 cfg={superCfg}
@@ -4438,7 +4492,8 @@ export function App(): React.JSX.Element {
                 keyboardBlocked={anyOverlay}
               />
             )}
-            {contentTab === 'settings' && (
+            {settingsMounted && (
+              <div style={{ display: tab === 'settings' ? 'contents' : 'none' }}>
               <SettingsTab
                 runtimeInfo={runtimeInfo} bridgeConnected={bridgeConnected}
                 updateState={updateState} onCheckUpdates={() => island.checkForUpdates()} onInstallUpdate={() => island.installUpdate()}
@@ -4465,6 +4520,7 @@ export function App(): React.JSX.Element {
                 onDeleteCustomTheme={(key) => { setCustomThemes((l) => l.filter((x) => x.key !== key)); if (theme === key) setTheme('aurora') }}
                 onEditTheme={(key) => { setThemeEditKey(key); setThemeDesignerOpen(true) }}
               />
+              </div>
             )}
             </div>
           </div>
@@ -4472,15 +4528,22 @@ export function App(): React.JSX.Element {
       </div>
 
       {/* toasts */}
-      {toast && (
-        <div data-solid style={toastStyle}>
-          <div style={{ width: 20, height: 20, borderRadius: 999, background: gradient.primary(), display: 'flex', alignItems: 'center', justifyContent: 'center', color: gradient.onPrimary(), boxShadow: `0 0 10px ${accent(0.7, 0.4)}` }}>
-            <Check size={12} strokeWidth={3} />
+      {toast && (() => {
+        const text = String(toast)
+        const bad = /失败|错误|异常|无效|不支持|拒绝|无法|不可|不能|未通过|不存在|已中止/.test(text)
+        const warn = /⚠|请先|尚未|没有|还没有|先配置|注意|请确认/.test(text)
+        const color = bad ? sem.danger : warn ? sem.warn : accent()
+        const ToneIcon = bad || warn ? AlertTriangle : Check
+        return (
+          <div data-solid style={toastStyle}>
+            <div style={{ width: 20, height: 20, borderRadius: 999, background: bad || warn ? semBg(color, 0.22) : gradient.primary(), display: 'flex', alignItems: 'center', justifyContent: 'center', color: bad || warn ? color : gradient.onPrimary(), boxShadow: `0 0 10px ${semBg(color, 0.35)}` }}>
+              <ToneIcon size={12} strokeWidth={3} />
+            </div>
+            <span style={{ color: ink(1), fontSize: 12.5, fontWeight: 500 }}>{text}</span>
+            <X size={13} strokeWidth={2} style={{ color: ink(3), cursor: 'pointer' }} onClick={() => setToast(null)} />
           </div>
-          <span style={{ color: ink(1), fontSize: 12.5, fontWeight: 500 }}>{toast}</span>
-          <X size={13} strokeWidth={2} style={{ color: ink(3), cursor: 'pointer' }} onClick={() => setToast(null)} />
-        </div>
-      )}
+        )
+      })()}
       {jumpToast && (
         <div style={{ position: 'fixed', top: 'calc(100vh - 78px)', left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 6, padding: '10px 18px', borderRadius: 999, background: 'oklch(var(--overlay-l) calc(0.02 * var(--css, 1)) var(--ths) / var(--glass-a))', backdropFilter: 'blur(var(--glass-blur))', border: `0.5px solid ${accent(.7, .24)}`, color: ink(1), fontSize: 12, boxShadow: '0 14px 34px rgb(0 0 0 / calc(.5 * var(--shadow-k)))' }}>
           <ArrowUpRight size={13} strokeWidth={2} style={{ color: accentText() }} />{jumpToast}
@@ -4668,7 +4731,7 @@ const panelOutline = (bodyW: number, height: number, bottomR = PANEL_BOTTOM_R): 
   ].join(' ')
 }
 const toastStyle: React.CSSProperties = {
-  position: 'fixed', top: 118, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 10, pointerEvents: 'none',
+  position: 'fixed', top: 118, left: '50%', transform: 'translateX(-50%)', display: 'flex', alignItems: 'center', gap: 10,
   padding: '11px 16px', borderRadius: 999, background: 'oklch(var(--panel-l) calc(0.02 * var(--css, 1)) var(--ths) / var(--glass-a))', backdropFilter: 'blur(var(--glass-blur)) saturate(160%)',
   border: `0.5px solid ${accent(.7, .24)}`, boxShadow: '0 18px 40px rgb(0 0 0 / calc(.5 * var(--shadow-k)))', animation: 'ai-toast .34s cubic-bezier(.34,1.3,.64,1)'
 }

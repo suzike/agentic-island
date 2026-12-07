@@ -4,6 +4,7 @@
 
 import { useMemo, useRef, useState, useEffect, useLayoutEffect, useDeferredValue } from 'react'
 import { motion } from 'framer-motion'
+import { createPortal } from 'react-dom'
 import {
   AlignHorizontalSpaceAround, Baby, Bold, BookOpen, BookMarked, Brackets, Briefcase, Camera, CheckSquare, ClipboardCheck, Code,
   Copy, CornerDownRight, ExternalLink, FileDown, FileText, FolderOpen, Globe, GraduationCap, Heading1, Heading2, Heading3,
@@ -1565,7 +1566,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
           </div>
         )}
       {/* 精读右键菜单：选中→段落级动作；未选中→整篇动作 */}
-      {ctxMenu && (
+      {ctxMenu && createPortal((
         <div data-solid style={{ position: 'fixed', zIndex: 260, left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 304)), top: menuPos.top, bottom: menuPos.bottom, width: 288, maxHeight: menuPos.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain', ...overlaySurface(), padding: 8 }} className="ai-scroll" onMouseDown={(e) => e.stopPropagation()}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 6px 7px', borderBottom: `0.5px solid ${hairline(0.08)}` }}>
             <span style={{ ...text.overline(), flex: 1 }}>{ctxMenu.sel ? `选区 · ${ctxMenu.sel.length} 字` : '整篇精读'}</span>
@@ -1605,7 +1606,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
             </div>
           ))}
         </div>
-      )}
+      ), document.body)}
 
       {/* 手写批注编辑器 */}
       {annoDraft && (

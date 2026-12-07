@@ -457,6 +457,13 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const [editText, setEditText] = useState('')
   const [editArm, setEditArm] = useState(false)
   const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null)
+  // 长对话只先渲染最近 12 条：切回问答不再把整段历史所有 Markdown 一次性解析
+  const [showAllMsgs, setShowAllMsgs] = useState(false)
+  const firstMsgTsRef = useRef<number | undefined>(p.messages[0]?.ts)
+  useEffect(() => {
+    const head = p.messages[0]?.ts
+    if (head !== firstMsgTsRef.current) { firstMsgTsRef.current = head; setShowAllMsgs(false) }
+  }, [p.messages])
   // 行内交互都按数组下标保存；消息增删后下标会指向另一条消息（追问/编辑/Fork 会挂错对象）。
   // 长度变化时统一收起这些浮层，宁可让用户重开，也不把操作落到错误的消息上。
   useEffect(() => {
@@ -509,7 +516,10 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
   const noteRef = useRef<HTMLTextAreaElement>(null)
   const fuRef = useRef<HTMLTextAreaElement>(null)
 
-  const contextStats = useMemo(() => conversationContextStats(p.messages, p.memory || ''), [p.messages, p.memory])
+  // 上下文统计只在这一个面板真正打开时才算：长会话挂载/每个流式 flush 不再全量 blocksToText
+  const contextStats = useMemo(() => panel === 'context'
+    ? conversationContextStats(p.messages, p.memory || '')
+    : { included: 0, pinned: 0, excluded: 0, attachments: 0, estimatedTokens: 0 }, [panel, p.messages, p.memory])
   const lastQuestion = useMemo(() => [...p.messages].reverse().find((message) => message.role === 'user' && message.text?.trim())?.text?.trim() || '', [p.messages])
   // 回答方法目录（读库，spec §F.5.4）：App 层从提示词库 kind='method' 条目摄取；缺省回退出厂目录
   const answerMethods = useMemo(() => p.answerMethods ?? ANSWER_METHODS, [p.answerMethods])
@@ -698,6 +708,11 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
     navigator.clipboard.writeText(value).then(() => flash('已复制')).catch(() => flash('复制失败'))
   }
 
+  // 长对话窗口化：保留完整历史，只把更早的消息折叠在一次点击后
+  const MSG_WINDOW = 4
+  const hiddenMsgs = showAllMsgs ? 0 : Math.max(0, p.messages.length - MSG_WINDOW)
+  const shownMsgs = p.messages.slice(hiddenMsgs).map((m, i) => ({ m, mi: hiddenMsgs + i }))
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%', boxSizing: 'border-box' }}>
       {p.messages.length > 0 && p.branch && (
@@ -865,7 +880,10 @@ export function IslandChat(p: ChatProps): React.JSX.Element {
           }}
           style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: p.maxH ?? 230, overflowY: 'auto', paddingRight: 2, scrollBehavior: 'smooth' }}
         >
-          {p.messages.map((m, mi) =>
+          {hiddenMsgs > 0 && (
+            <button type="button" className="hv" onClick={() => setShowAllMsgs(true)} style={{ alignSelf: 'center', padding: '4px 12px', borderRadius: 999, border: `0.5px solid ${hairline(0.14)}`, background: 'transparent', color: accentText(0.82), fontSize: FS.tiny, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit' }}>显示更早的 {hiddenMsgs} 条</button>
+          )}
+          {shownMsgs.map(({ m, mi }) =>
             m.role === 'user' ? (
               <motion.div key={m.typing || m.live ? `${m.role}-pending-${mi}` : `${m.role}-${m.ts ?? mi}`} data-message-index={mi} variants={fadeScaleIn} initial="initial" animate="animate" className="msg" style={{ alignSelf: 'flex-end', maxWidth: '86%', display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-end' }}>
                 {(m.quotes?.length ?? 0) > 0 && (

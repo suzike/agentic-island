@@ -2256,7 +2256,8 @@ export function TerminalTab({ tall, full, agents, llm, onKeyboardActivity, onAsk
       clearInterval(blockBeat)
       if (blockRafRef.current) { cancelAnimationFrame(blockRafRef.current); blockRafRef.current = 0 }
     }
-  }, [active, tall, full, searchOpen, workspaceReady, recordCommand, gateDangerCommand, drainInjections, onKeyboardActivity, syncBlockUi, syncImeUi])
+  // 尺寸/搜索状态由 ResizeObserver 与独立布局处理；放进这里会重挂 xterm 并抢走搜索框焦点
+  }, [active, workspaceReady, recordCommand, gateDangerCommand, drainInjections, onKeyboardActivity, syncBlockUi, syncImeUi])
 
   const addTab = (): void => {
     onKeyboardActivity?.()

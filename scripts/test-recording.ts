@@ -590,7 +590,7 @@ const crossRequest: RecordingExportRequest = {
   outputHeight: 1920,
   motion: { fps: 30, frames: [{ x: 0.5, y: 0.5, zoom: 1.2 }, { x: 0.6, y: 0.5, zoom: 1.3 }], crop: narrow }
 }
-const crossVerdict = recordingExportVerdict(crossRequest, { ...parsed, durationMs: 5_000, fps: 30, frames: 150 })
+const crossVerdict = recordingExportVerdict(crossRequest, { ...parsed, width: 1080, height: 1920, durationMs: 5_000, fps: 30, frames: 150 })
 assert.equal(recordingMotionUsable(crossRequest), true, '给了裁切窗口时跨画幅运镜可用')
 assert.equal(crossVerdict.warnings.some((w) => /未生效/.test(w)), false, '跨画幅运镜不应再报"未生效"')
 assert.equal(crossVerdict.warnings.some((w) => /铺满/.test(w)), false, '"按铺满重组"是预期行为，不能塞进告警把自检判成有疑问')

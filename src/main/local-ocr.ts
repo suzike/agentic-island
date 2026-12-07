@@ -9,6 +9,7 @@
  * 失败一律返回错误字符串，由渲染层决定是否退回云端视觉模型——静默失败是最糟的选项。
  */
 import { spawn } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -90,10 +91,12 @@ function runPowerShell(script: string, imagePath: string): Promise<string> {
       try { child.kill() } catch { /* 已退出 */ }
       reject(new Error('本地 OCR 超时'))
     }, 30_000)
-    const collect = (chunk: Buffer): void => { output = (output + String(chunk)).slice(-200_000) }
+    // PowerShell 输出是分块到达的：直接 String(chunk) 会在多字节汉字中间切断，产生乱码
+    const decoder = new StringDecoder('utf8')
+    const collect = (chunk: Buffer): void => { output = (output + decoder.write(chunk)).slice(-200_000) }
     child.stdout?.on('data', collect)
     child.stderr?.on('data', collect)
     child.once('error', (error) => { if (!settled) { settled = true; clearTimeout(timer); reject(error) } })
-    child.once('close', () => { if (!settled) { settled = true; clearTimeout(timer); resolve(output) } })
+    child.once('close', () => { if (!settled) { settled = true; clearTimeout(timer); resolve((output + decoder.end()).slice(-200_000)) } })
   })
 }

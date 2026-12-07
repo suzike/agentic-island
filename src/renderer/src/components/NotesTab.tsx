@@ -187,7 +187,9 @@ const noteExcerpt = (md: string, max = 120): string => {
 }
 /** 懒渲染占位：廉价剥标记，不做 parseDoc；只用于“还没进入视口”的卡片 */
 const cheapNoteExcerpt = (md: string, max = 180): string => {
-  const text = md
+  // 只处理有限前缀，避免对整篇（可能含 base64 图片）跑 7 个全局正则
+  const source = md.length > max * 6 ? md.slice(0, max * 6) : md
+  const text = source
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -224,7 +226,21 @@ const noteCoverSrc = (md: string): string | null => {
 }
 /** 卡片里的富文本正文：memo 后父层筛选/勾选重渲染不再重复解析 Markdown */
 const NoteRichBody = memo(function NoteRichBody({ md, onWikiLink }: { md: string; onWikiLink: (title: string) => void }): React.JSX.Element {
-  return <Collapsible collapsedHeight={110}><Markdown text={md} onWikiLink={onWikiLink} /></Collapsible>
+  // 长文卡片收起时只解析前 4k 字：视觉上仍是同一段富文本，展开后才挂载完整 Markdown
+  let preview = ''
+  if (md.length > 1200) {
+    const cut = md.slice(0, 900)
+    const nl = cut.lastIndexOf(String.fromCharCode(10))
+    let body = nl > 500 ? cut.slice(0, nl) : cut
+    const fences = (body.match(/^```/gm) || []).length
+    if (fences % 2) body += String.fromCharCode(10) + '```'
+    preview = body
+  }
+  return (
+    <Collapsible collapsedHeight={110} preview={preview ? <Markdown text={preview} onWikiLink={onWikiLink} /> : undefined}>
+      <Markdown text={md} onWikiLink={onWikiLink} />
+    </Collapsible>
+  )
 })
 /**
  * 懒渲染卡片正文：首屏几十张卡只对“接近视口”的卡片解析 Markdown，
@@ -946,6 +962,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     setPosterBusyId(n.id)
     setPosterSourceText('')
     setPosterCloseArm(false)
+    // 先打开工坊骨架：AI 提炼可能要几秒，不能让用户点完像“没反应”
+    setPosterSource('ai')
+    setPosterTitleAuto(false)
+    setPoster({ title: [...n.title].slice(0, 32).join(''), emoji: n.emoji, items: [] })
+    setPosterEditMode('page')
+    setPosterIdx(0)
+    setPosterDraft('')
     const local = localQuotes(n.md, 10)
     try {
       const r = await p.onAI('从下面的内容里提炼最多 10 句最有力量的金句，每句一行，只输出金句，不带序号、不带引号，每句不超过 40 字。', aiText(n.md).slice(0, 12000))
@@ -958,7 +981,10 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         ? [...uniq, ...local.filter((q) => !uniq.some((u) => u === q))].slice(0, 10)
         : local
       const items = uniq.length >= 2 ? uniq : merged
-      if (!items.length) { flash('这条便签还没有可以作海报的正文'); return }
+      if (!items.length) {
+        if (token === posterSessionRef.current) setPoster(null)
+        flash('这条便签还没有可以作海报的正文'); return
+      }
       if (token !== posterSessionRef.current) return
       if (!r.ok || !r.text) flash(`模型调用失败：${r.error || '未知错误'}；已用本地候选 ${items.length} 句`)
       else if (uniq.length < 2) flash(`已本地提炼 ${items.length} 句金句（模型未返回足够内容）`)
@@ -2259,6 +2285,11 @@ ${n.md}`
   // 模板/日记/收集箱等新建后立即定位：否则被当前筛选/排序藏住时看起来像点击没反应
   const revealNote = (n: StickyNote): void => {
     showNewest()
+    // 日记/模板目标可能在首屏 8 条之外：展开到目标索引，避免“点了没反应”
+    const idx = sortedLiveNotes().findIndex((x) => x.id === n.id)
+    const aim = Math.max(NOTE_PAGE, idx >= 0 ? idx + NOTE_PAGE : NOTE_PAGE)
+    jumpAimRef.current = aim
+    setVisibleCount(aim)
     if (layout === 'gallery' && !noteCoverSrc(n.md)) setLayout('grid')
     keepExpandedRef.current = true
     setFocusId(n.id)
@@ -2528,6 +2559,9 @@ ${n.md}`
   const startEdit = (n: StickyNote): void => {
     setAiMenuId(null); setAppendId(null)
     if (n.locked) { flash('便签已锁定，先解锁再编辑'); return }
+    // 编辑目标不在当前分页窗口时先展开到它，否则编辑卡被卸载，看起来点了没反应
+    const editIdx = sortedLiveNotes().findIndex((x) => x.id === n.id)
+    if (editIdx >= visibleCount) setVisibleCount(editIdx + NOTE_PAGE)
     // 切换编辑对象前先把上一条的草稿写回（曾直接覆盖，草稿静默丢失）
     if (draft && editId != null) {
       if (editId === n.id) return
@@ -3050,7 +3084,7 @@ ${n.md}`
                   <LazyNoteBody md={!showTrash && tasks.length > 0 ? withoutTaskLines(n.md, 4) : n.md} onWikiLink={jumpToTitleStable} eager={idx < 8} />
                 </div>
               )}
-              {layout === 'list' && <div style={{ color: ink(2), fontSize: FS.tiny, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{noteExcerpt(n.md)}</div>}
+              {layout === 'list' && <div style={{ color: ink(2), fontSize: FS.tiny, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{cheapNoteExcerpt(n.md, 120)}</div>}
               {layout === 'gallery' && cover && (
                 <img src={cover} alt="" onClick={(e) => { e.stopPropagation(); openRead(n) }} style={{ width: '100%', maxHeight: 180, objectFit: 'cover', borderRadius: R.sm, cursor: 'zoom-in', border: `0.5px solid ${hairline(0.1)}` }} />
               )}
@@ -3114,11 +3148,14 @@ ${n.md}`
               {/* AI 增强菜单 */}
               {aiMenuId === n.id && !showTrash && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4, padding: 7, borderRadius: R.md, background: fill(3) }} onClick={(e) => e.stopPropagation()}>
-                  {NOTE_AI.map((a) => (
-                    <div key={a.key} className="hv" title={a.hint} onClick={() => void runNoteAi(n, a.key)} style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '4px 6px', borderRadius: R.sm, cursor: 'pointer', background: fill(1), color: ink(1), fontSize: FS.tiny - 1, fontWeight: 600 }}>
-                      <a.Icon size={11} strokeWidth={1.9} style={{ flex: 'none', color: hueAccent(String(h), .1, .85) }} />{a.label}
+                  {NOTE_AI.map((a) => {
+                    const busy = noteAiBusy === `${n.id}:${a.key}`
+                    return (
+                    <div key={a.key} className="hv" title={a.hint} onClick={() => { if (!busy) void runNoteAi(n, a.key) }} style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '4px 6px', borderRadius: R.sm, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.55 : 1, background: fill(1), color: ink(1), fontSize: FS.tiny - 1, fontWeight: 600 }}>
+                      <a.Icon size={11} strokeWidth={1.9} style={{ flex: 'none', color: hueAccent(String(h), .1, .85) }} />{busy ? '处理中…' : a.label}
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
               {/* 灵感追加：直接追加 or AI 增强追加 */}
@@ -3334,7 +3371,7 @@ ${n.md}`
                 )}
                 {posterUrl
                   ? <img src={posterUrl} alt="金句海报" style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
-                  : <div style={{ display: 'grid', placeItems: 'center', color: ink(3), fontSize: 11, height: '100%' }}>在左侧粘贴文字，点「AI 美化排版」或「仅分页」</div>}
+                  : <div style={{ display: 'grid', placeItems: 'center', color: ink(3), fontSize: 11, height: '100%', textAlign: 'center', padding: 20 }}>{posterBusyId != null ? 'AI 正在提炼金句，完成后自动填充…' : '在左侧粘贴文字，点「AI 美化排版」或「仅分页」'}</div>}
                 {poster.items.length > 1 && posterIdx < poster.items.length - 1 && (
                   <button type="button" title="下一张" onClick={() => selectPosterPage(posterIdx + 1)} style={{ position: 'absolute', right: 0, zIndex: 2, width: 34, height: 34, borderRadius: 999, border: 'none', cursor: 'pointer', background: 'rgba(0,0,0,.42)', color: '#fff', fontSize: 20, lineHeight: '32px', display: 'grid', placeItems: 'center' }}>›</button>
                 )}

@@ -525,7 +525,7 @@ export interface ApprovalAuditEntry {
   ts: number
   command: string
   rule: string
-  scope: 'rule' | 'session'
+  scope: 'rule' | 'session' | 'auto'
 }
 
 /** 渲染进程 → 主进程：用户对某请求的裁决 */
@@ -1838,6 +1838,8 @@ export interface IslandBridgeApi {
   onApprovalAudit: (cb: (entry: ApprovalAuditEntry) => void) => () => void
   /** 读取主进程 JSONL 审计历史（重启后仍可回查） */
   approvalAuditHistory: () => Promise<{ ok: boolean; entries?: ApprovalAuditEntry[]; error?: string }>
+  /** 渲染层产生的审计（如本会话自动放行安全命令），由主进程统一落盘并广播 */
+  approvalAuditNote: (entry: ApprovalAuditEntry) => void
   /** 主进程持久化失败（磁盘满/权限/DPAPI）：渲染层必须显性提示，不能静默丢状态 */
   onStoreError: (cb: (message: string) => void) => () => void
   onSnapshot: (cb: (snap: IslandSnapshot) => void) => () => void
