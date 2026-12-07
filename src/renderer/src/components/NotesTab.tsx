@@ -357,13 +357,19 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [posterTall, setPosterTall] = useState(false)
   /** 海报用内置子集字体：canvas 不会等 @font-face，必须显式 load 后重绘一次 */
   const [posterFonts, setPosterFonts] = useState(false)
+  const [posterFontWarn, setPosterFontWarn] = useState(false)
   useEffect(() => {
     let alive = true
     void Promise.all([
       document.fonts.load('600 54px "NotoSerifSC"'),
       document.fonts.load('700 54px "NotoSansSC"'),
       document.fonts.load('400 25px "NotoSerifSC"')
-    ]).then(() => { if (alive) setPosterFonts(true) }).catch(() => { if (alive) setPosterFonts(true) })
+    ]).then(() => {
+      if (!alive) return
+      const ok = document.fonts.check('600 54px "NotoSerifSC"') || document.fonts.check('700 54px "NotoSansSC"')
+      setPosterFonts(true)
+      setPosterFontWarn(!ok)
+    }).catch(() => { if (alive) { setPosterFonts(true); setPosterFontWarn(true) } })
     return () => { alive = false }
   }, [])
   const taRef = useRef<HTMLTextAreaElement>(null)
@@ -2020,6 +2026,7 @@ ${n.md}`
               <Chip active={!posterTall} onClick={() => setPosterTall(false)} style={{ fontSize: 10 }}>横版 3:2</Chip>
               <Chip active={posterTall} onClick={() => setPosterTall(true)} style={{ fontSize: 10 }}>竖版 3:4</Chip>
             </div>
+            {posterFontWarn && <div onMouseDown={(e) => e.stopPropagation()} style={{ fontSize: 9.5, color: sem.warn }}>⚠ 内置字体未加载，导出将使用系统字体</div>}
             <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 10 }}>
               <Button icon={Copy} onClick={() => { island.copyImage(url).then((r) => flash(r.ok ? '✓ 海报已复制' : `复制失败：${r.error || '未知错误'}`)).catch(() => flash('复制失败')) }}>复制</Button>
               <Button variant="primary" icon={Save} onClick={() => { void island.saveImage(url, `金句_${poster.note.title.slice(0, 10)}`).then((r) => flash(r.ok ? '✓ 已保存海报' : r.canceled ? '已取消保存' : `保存失败：${r.error || '未知错误'}`)).catch(() => flash('保存失败')) }}>保存 PNG</Button>

@@ -348,14 +348,38 @@ function splitBlock(b: DocBlock, limit = 560): DocBlock[] {
   }
   if (b.k === 'table') {
     const rows = b.rows || []
-    const per = 8
+    const cols = Math.max(b.head.length, ...rows.map((r) => r.length), 1)
+    // 粗估每列一行能放多少字（内容宽约 900px、表格字号 24px）
+    const charsPerCol = Math.max(8, Math.floor(900 / (cols * 24)))
+    const rowH = (r: string[]): number => Math.max(...Array.from({ length: cols }, (_, c) => visualLines(r[c] || '', charsPerCol))) * 36 + 18
     const out: DocBlock[] = []
-    for (let i = 0; i < rows.length; i += per) out.push({ ...b, rows: rows.slice(i, i + per) })
-    return out
+    let chunk: string[][] = []
+    const flush = (): void => { if (chunk.length) { out.push({ ...b, rows: chunk }); chunk = [] } }
+    for (const r of rows) {
+      if (rowH(r) <= 620) {
+        chunk.push(r)
+        if (chunk.length >= 8) flush()
+        continue
+      }
+      // 单行本身高过一页：没有任何「拆行」能不重复/不丢失其它列，
+      // 因此把这一行按列展开为「表头：内容」段落，再按句切分（数据完整、可跨页）
+      flush()
+      for (let c = 0; c < cols; c++) {
+        const cell = (r[c] || '').trim()
+        if (!cell) continue
+        const label = (b.head[c] || `第 ${c + 1} 列`).trim()
+        for (const piece of splitParagraph(cell, 180)) out.push({ k: 'p', text: `${label}：${piece}`, line: b.line, lineCount: 1 })
+      }
+    }
+    flush()
+    return out.length ? out : [b]
   }
   if (b.k === 'list') {
-    // 单条超长列表项按句切分（任务项保持原样：拆成多个勾选框会改变语义）
-    const items = b.items.flatMap((it) => ([...it.text].length <= 220 || it.task ? [it] : splitParagraph(it.text, 180).map((text) => ({ ...it, text }))))
+    // 单条超长列表项按句切分；任务项只有第一片保留勾选框，后续片按普通条目续写（不制造多个勾选框）
+    const items = b.items.flatMap((it) => {
+      if ([...it.text].length <= 220) return [it]
+      return splitParagraph(it.text, 180).map((text, idx) => ({ ...it, text, task: idx === 0 ? it.task : false, done: idx === 0 ? it.done : false }))
+    })
     const per = 6
     const out: DocBlock[] = []
     for (let i = 0; i < items.length; i += per) out.push({ ...b, items: items.slice(i, i + per), start: b.start + i })

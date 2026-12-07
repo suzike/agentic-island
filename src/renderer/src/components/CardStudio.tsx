@@ -368,6 +368,8 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   const [exportMsg, setExportMsg] = useState('')
   const [paths, setPaths] = useState<string[]>([])
   const pageRefs = useRef<(HTMLDivElement | null)[]>([])
+  /** 导出进度直接改 DOM 文本：每页 setState 会让整棵工坊（三份内容）重渲染 */
+  const exportMsgRef = useRef<HTMLSpanElement | null>(null)
   const [accentId, setAccentId] = useState('auto')
   /** 页脚署名（导出与预览同源） */
   const [brand, setBrand] = useState('AGENTIC ISLAND')
@@ -639,7 +641,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       const stamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/[\/\s:]/g, '')
       for (let i = 0; i < activeCount; i++) {
         const g = liveGate[i]
-        setExportMsg(`正在渲染 ${i + 1}/${activeCount}…`)
+        if (exportMsgRef.current) exportMsgRef.current.textContent = `正在渲染 ${i + 1}/${activeCount}…`
         if (g?.errors.length) { failed.push(`第 ${i + 1} 页：${g.errors[0]}`); continue }
         const node = nodes[i]
         if (!node) { failed.push(`第 ${i + 1} 页未渲染`); continue }
@@ -791,7 +793,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
               )}
             </div>
             <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: `0.5px solid ${hairline(0.1)}` }}>
-              <span className="ai-scroll" style={{ flex: 1, minWidth: 0, fontSize: 10, color: exportMsg.startsWith('✓') && !exportMsg.includes('跳过') ? sem.calm : exportMsg ? sem.warn : ink(3), lineHeight: 1.4, maxHeight: 30, overflowY: 'auto' }}>{exportMsg || (usingFull ? `${fullPages.pages.length} 张 · 全文完整分页 · 导出 2160×2880` : script ? `${script.pages.length} 张 · 导出 2160×2880 高清 PNG` : '尚未生成脚本')}</span>
+              <span ref={exportMsgRef} className="ai-scroll" style={{ flex: 1, minWidth: 0, fontSize: 10, color: exportMsg.startsWith('✓') && !exportMsg.includes('跳过') ? sem.calm : exportMsg ? sem.warn : ink(3), lineHeight: 1.4, maxHeight: 30, overflowY: 'auto' }}>{exportMsg || (usingFull ? `${fullPages.pages.length} 张 · 全文完整分页 · 导出 2160×2880` : script ? `${script.pages.length} 张 · 导出 2160×2880 高清 PNG` : '尚未生成脚本')}</span>
               {paths.length > 0 && <Button sm icon={FolderOpen} onClick={() => island.shortcutOpen(dirOf(paths[0]))}>打开文件夹</Button>}
               <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
             </div>

@@ -84,16 +84,27 @@ export function mdToHtml(md: string): string {
     if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1]) && /^\s*\|?\s*:?-{2,}[^\n]*\|/.test(lines[i + 1])) {
       const splitRow = (row: string): string[] => {
         const trimmed = row.trim().replace(/^\|/, '').replace(/\|$/, '')
-        return trimmed.split('|').map((cell) => cell.trim().replace(/\\\|/g, '|'))
+        // 转义竖线 \| 不是列分隔符（保留原文，显示时再还原）
+        return trimmed.split(/(?<!\\)\|/).map((cell) => cell.trim())
+      }
+      const alignOf = (cell: string): 'left' | 'center' | 'right' => {
+        const t = cell.replace(/\s/g, '')
+        if (/^:-+:$/.test(t)) return 'center'
+        if (/-+:$/.test(t)) return 'right'
+        return 'left'
       }
       const header = splitRow(line)
+      const aligns = splitRow(lines[i + 1]).map(alignOf)
       const rows: string[][] = []
       i += 2
       while (i < lines.length && lines[i].includes('|') && lines[i].trim() && !/^\s*```/.test(lines[i])) {
         rows.push(splitRow(lines[i])); i++
       }
-      const th = header.map((cell) => `<th style="border:1px solid #ddd;padding:5px 8px;background:#f7f7f7;text-align:left">${inline(cell)}</th>`).join('')
-      const trs = rows.map((row) => `<tr>${header.map((_h, index) => `<td style="border:1px solid #ddd;padding:5px 8px">${inline(row[index] || '')}</td>`).join('')}</tr>`).join('')
+      // 列数按全表最大列数取：数据行多出的单元格不再被丢掉
+      const cols = Math.max(header.length, ...rows.map((r) => r.length), aligns.length)
+      const cellStyle = (c: number): string => `border:1px solid #ddd;padding:5px 8px;text-align:${aligns[c] || 'left'}`
+      const th = Array.from({ length: cols }, (_, c) => `<th style="${cellStyle(c)};background:#f7f7f7">${inline((header[c] || '').replace(/\\\|/g, '|'))}</th>`).join('')
+      const trs = rows.map((row) => `<tr>${Array.from({ length: cols }, (_, c) => `<td style="${cellStyle(c)}">${inline((row[c] || '').replace(/\\\|/g, '|'))}</td>`).join('')}</tr>`).join('')
       out.push(`<table style="border-collapse:collapse;margin:6px 0;font-size:13px"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`)
       continue
     }
