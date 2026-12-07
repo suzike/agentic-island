@@ -439,7 +439,7 @@ export function parseDoc(md: string): DocBlock[] {
       if (lines[j].trim() === '---' || lines[j].trim() === '...') { close = j; break }
     }
     const fm = lines.slice(fmStart + 1, close).filter((l) => l.trim())
-    const fmOk = fm.length > 0 && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
+    const fmOk = fm.some((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim())) && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
     if (close > fmStart + 1 && fmOk) i = close + 1
   }
   let guard = 0

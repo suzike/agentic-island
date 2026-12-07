@@ -113,7 +113,7 @@ function atomicWrite(path: string, data: string, mode?: number): void {
   }
 }
 
-export function saveState(state: Record<string, unknown>): void {
+export function saveState(state: Record<string, unknown>): { ok: boolean; error?: string } {
   try {
     // 图片附件外置（base64 → 文件 + 引用），避免 config.json 被数 MB 图片撑大；
     // 注意：只影响落盘副本，渲染层内存中的状态仍持有完整 dataUrl
@@ -130,7 +130,10 @@ export function saveState(state: Record<string, unknown>): void {
     if (Array.isArray(state.customThemes)) {
       atomicWrite(themesPath(), JSON.stringify(state.customThemes))
     }
+    return { ok: true }
   } catch (e) {
-    log(`saveState FAILED: ${String(e instanceof Error ? e.message : e)}`)
+    const error = String(e instanceof Error ? e.message : e)
+    log(`saveState FAILED: ${error}`)
+    return { ok: false, error }
   }
 }

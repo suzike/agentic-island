@@ -302,7 +302,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
       if (lines[j].trim() === '---' || lines[j].trim() === '...') { close = j; break }
     }
     const fm = lines.slice(fmStart + 1, close).filter((l) => l.trim())
-    const fmOk = fm.length > 0 && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
+    const fmOk = fm.some((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim())) && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
     if (close > fmStart + 1 && fmOk) i = close + 1
   }
   let key = 0
@@ -444,7 +444,8 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
     if (htmlImg) {
       const alt = /(?:^|\s)alt=["']([^"']*)["']/i.exec(line)?.[1] || ''
       const src = safeUrl(htmlImg[1], true)
-      if (src) out.push(<MdImage key={key++} src={src} alt={alt} reader={reader} />)
+      if (src && /^https?:/i.test(src) && (answer || noRemoteImages)) out.push(<p key={key++}><ExternalLink url={src} label={alt || '查看图片'} /></p>)
+      else if (src) out.push(<MdImage key={key++} src={src} alt={alt} reader={reader} />)
       else out.push(<p key={key++} style={{ color: cQuote, fontSize: bodyFz }}>[图片：{alt || '无法显示的图片'}]</p>)
       i++
       continue

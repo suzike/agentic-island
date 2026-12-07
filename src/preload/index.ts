@@ -16,6 +16,12 @@ const api: IslandBridgeApi = {
     ipcRenderer.on('update-state', handler)
     return () => ipcRenderer.removeListener('update-state', handler)
   },
+  approvalAuditHistory: (): Promise<{ ok: boolean; entries?: ApprovalAuditEntry[]; error?: string }> => ipcRenderer.invoke('approval-audit-history'),
+  onStoreError: (cb: (message: string) => void): (() => void) => {
+    const h = (_e: Electron.IpcRendererEvent, message: string): void => cb(message)
+    ipcRenderer.on('store-error', h)
+    return () => ipcRenderer.removeListener('store-error', h)
+  },
   onSnapshot: (cb: (snap: IslandSnapshot) => void): (() => void) => {
     const handler = (_e: unknown, snap: IslandSnapshot): void => cb(snap)
     ipcRenderer.on('snapshot', handler)

@@ -1,9 +1,9 @@
 import { app, BrowserWindow, clipboard, ClipboardItem as ElectronClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
-import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rename, rm, stat, writeFile } from 'fs/promises'
+import { appendFile, copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rename, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'path'
 import { pathToFileURL } from 'url'
 import ffmpegStatic from 'ffmpeg-static'
 import { AgentsStore } from './agents-store'
@@ -1654,12 +1654,16 @@ let pendingState: Record<string, unknown> | null = null
 let saveTimer: NodeJS.Timeout | null = null
 const flushState = (): void => {
   if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
-  if (pendingState) { const s = pendingState; pendingState = null; saveState(s) }
+  if (pendingState) {
+    const s = pendingState; pendingState = null
+    const r = saveState(s)
+    if (!r.ok) safeSend('store-error', r.error || '本地保存失败')
+  }
 }
 const scheduleSave = (state: Record<string, unknown>): void => {
   pendingState = state
   if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(flushState, 700)
+  saveTimer = setTimeout(flushState, 1500)
   saveTimer.unref?.()
 }
 // 智能勿扰：渲染层据"会议检测 + 用户开关"算出的最终勿扰态；置真时主进程不自动弹窗、不响铃
@@ -2600,9 +2604,14 @@ function wireIpc(): void {
   // 只归档图片本身，不写数据库；列表按 mtime 倒序，缩略图由主进程缩放，渲染层不读全图。
   const screenshotHistoryDir = join(app.getPath('userData'), 'screenshot-history')
   const safeHistoryPath = (path: string): string => {
-    const normalized = path.replace(/\//g, '\\')
-    const base = screenshotHistoryDir.replace(/\//g, '\\')
-    return normalized.startsWith(base + sep) ? normalized : ''
+    // 只允许 screenshot-history 目录内的图片：resolve + relative 才能真正挡住 `..` 穿越，
+    // 字符串前缀检查会把 `...\screenshot-history\..\config.json` 放过去。
+    const base = resolve(screenshotHistoryDir)
+    const target = resolve(String(path || ''))
+    const rel = relative(base, target)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return ''
+    if (!/\.(?:png|jpe?g|webp)$/i.test(target)) return ''
+    return target
   }
   const pruneScreenshotHistory = async (keep = 120): Promise<void> => {
     try {
@@ -4297,7 +4306,20 @@ app.whenReady().then(async () => {
   demoSuper?.start() // profile 与发现文件已经隔离，此时才允许演示快照访问 demo 目录。
   void feishuReady().catch((err) => console.error('[feishu] approval gateway init failed:', err))
   initUpdater((s) => safeSend('update-state', s)) // 自动更新：设置页可检查/安装
-  setApprovalAuditSink((entry) => safeSend('approval-audit', entry)) // 审批策略审计流水推送
+  // 审批策略审计：内存推送 + JSONL 落盘（重启后仍可回查昨天哪些命令被自动/人工放行）
+  const approvalAuditFile = (): string => join(app.getPath('userData'), 'approval-audit.jsonl')
+  setApprovalAuditSink((entry) => {
+    safeSend('approval-audit', entry)
+    try { void appendFile(approvalAuditFile(), JSON.stringify(entry) + String.fromCharCode(10), 'utf8').catch(() => {}) } catch { /* 审计落盘失败不阻断审批 */ }
+  })
+  ipcMain.handle('approval-audit-history', async () => {
+    try {
+      const raw = await readFile(approvalAuditFile(), 'utf8').catch(() => '')
+      const lines = raw.split(String.fromCharCode(10)).filter(Boolean)
+      const rows = lines.slice(-200).map((line) => { try { return JSON.parse(line) as unknown } catch { return null } }).filter(Boolean)
+      return { ok: true, entries: rows.slice(-100).reverse() }
+    } catch (e) { return { ok: false, error: String(e) } }
+  })
   kb.initKb(app.getPath('userData')) // 知识库索引存放于 userData/kb-index.json
   // 录屏两存储：磁盘扫描后台化。写操作由 store 内就绪门排队（未就绪新建会话可能被扫描误判
   // interrupted）；IPC 读路径先 await whenReady()，避免渲染层把"扫描中"的空表缓存成"没有素材"。

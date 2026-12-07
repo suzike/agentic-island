@@ -191,7 +191,7 @@ function AgentCard({
   const highlight = showApproval || isWaiting
   // 状态胶囊配色
   const chipBg = highlight ? semBg(sem.warn, 0.2) : isDone ? fill(1) : semBg(accent(), 0.16)
-  const chipFg = highlight ? 'oklch(0.88 0.11 75)' : isDone ? ink(3) : accentText(0.85)
+  const chipFg = highlight ? sem.warn : isDone ? ink(3) : accentText(0.85)
   const elapsed = fmtElapsed(a.startedAt)
 
   return (
@@ -250,7 +250,7 @@ function AgentCard({
         <div style={{ marginTop: 3, padding: '9px 11px', borderRadius: R.lg, background: semBg(sem.warn, 0.14), border: '0.5px solid oklch(0.8 0.13 75 / 0.35)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <Hourglass size={14} strokeWidth={1.75} style={{ color: sem.warn, flex: 'none' }} />
-            <span style={{ color: 'oklch(0.86 0.1 75)', fontSize: FS.small, fontWeight: 600 }}>正在等待你回复</span>
+            <span style={{ color: sem.warn, fontSize: FS.small, fontWeight: 600 }}>正在等待你回复</span>
             <Button sm icon={ArrowUpRight} onClick={() => onJump(a)} variant="primary" style={{ marginLeft: 'auto' }}>去终端回复</Button>
           </div>
         </div>
@@ -290,14 +290,14 @@ function AgentCard({
       {showApproval && !a.isPlan && (
         <div className="ui-attention" style={{ marginTop: 3, padding: '9px 11px', borderRadius: R.lg, background: semBg(sem.warn, 0.16), border: '0.5px solid oklch(0.8 0.13 75 / 0.35)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 7 }}>
-            <span style={{ color: 'oklch(0.86 0.1 75)', fontSize: 11, fontWeight: 600 }}>需要你的确认</span>
+            <span style={{ color: sem.warn, fontSize: 11, fontWeight: 600 }}>需要你的确认</span>
             <span
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 4,
                 padding: '2px 7px',
                 borderRadius: R.sm,
                 background: risk.level === 'danger' ? semBg(sem.danger, 0.2) : risk.level === 'safe' ? semBg(accent(), 0.18) : fill(3),
-                color: risk.level === 'danger' ? 'oklch(0.82 0.16 25)' : risk.level === 'safe' ? accentText(0.85) : ink(2),
+                color: risk.level === 'danger' ? sem.danger : risk.level === 'safe' ? accentText(0.85) : ink(2),
                 fontSize: 10,
                 fontWeight: 700
               }}
@@ -313,7 +313,7 @@ function AgentCard({
           {a.command && (
             <div
               style={{
-                color: risk.level === 'danger' ? 'oklch(0.88 0.1 25)' : ink(1),
+                color: risk.level === 'danger' ? ink(1) : ink(1),
                 fontSize: FS.small,
                 fontFamily: "ui-monospace,'Cascadia Code',monospace",
                 background: risk.level === 'danger' ? semBg(sem.danger, 0.2) : surface.inset().background,
@@ -326,7 +326,7 @@ function AgentCard({
               {a.command}
             </div>
           )}
-          {risk.level === 'danger' && <div style={{ color: 'oklch(0.82 0.14 25)', fontSize: 10.5, marginBottom: 8 }}>⚠ {risk.reason}，请确认后再放行</div>}
+          {risk.level === 'danger' && <div style={{ color: sem.danger, fontSize: 10.5, marginBottom: 8 }}>⚠ {risk.reason}，请确认后再放行</div>}
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
@@ -380,7 +380,7 @@ function AgentCard({
       )}
 
       {decided && a.detail.includes('已允许') && <div style={{ fontSize: 11, color: accentText(), fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}><Check size={12} strokeWidth={2.5} />已允许，继续执行中…</div>}
-      {decided && a.detail.includes('已拒绝') && <div style={{ fontSize: 11, color: 'oklch(0.7 0.1 30)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}><X size={12} strokeWidth={2.5} />已拒绝，已通知 Agent</div>}
+      {decided && a.detail.includes('已拒绝') && <div style={{ fontSize: 11, color: sem.calm, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}><X size={12} strokeWidth={2.5} />已拒绝，已通知 Agent</div>}
 
       {a.summary && !isDone && (
         <div style={{ marginTop: 3, padding: '10px 11px', borderRadius: R.lg, background: fill(3), border: `0.5px solid ${accent(0.6, 0.25)}` }}>

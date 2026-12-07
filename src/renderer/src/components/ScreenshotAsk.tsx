@@ -33,7 +33,7 @@ export function ScreenshotAsk({ dataUrl, onAsk, onClose }: ScreenshotAskProps): 
     <div
       data-solid
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}
-      style={{ position: 'fixed', inset: 0, zIndex: 200, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '10vh', background: 'rgba(0,0,0,.5)', backdropFilter: 'blur(3px)', animation: 'ai-fadein .15s ease' }}
+      style={{ position: 'fixed', inset: 0, zIndex: 284, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '10vh', background: 'rgba(0,0,0,.5)', backdropFilter: 'blur(3px)', animation: 'ai-fadein .15s ease' }}
     >
       <motion.div
         variants={overlayPop}

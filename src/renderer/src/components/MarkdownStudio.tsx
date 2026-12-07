@@ -1647,14 +1647,15 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
       {/* 公众号面板：三档（素排 / 美化 / 精排）+ 主题 + 预览 + 复制 */}
       {wxOpen && (
         <div data-solid style={{ position: 'fixed', inset: 0, zIndex: 265, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
-          <motion.div variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(980px, 94vw)', height: 'min(760px, 90vh)', display: 'flex', flexDirection: 'column', ...overlaySurface(), overflow: 'hidden' }}>
+          <motion.div variants={overlayPop} initial="initial" animate="animate" style={{ position: 'relative', width: 'min(980px, 94vw)', height: 'min(760px, 90vh)', display: 'flex', flexDirection: 'column', ...overlaySurface(), overflow: 'hidden' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
               <Newspaper size={14} strokeWidth={2} style={{ color: accentText() }} />
               <span style={{ ...text.subtitle(), fontSize: 13 }}>复制到微信公众号</span>
               <span style={{ flex: 1 }} />
               <button type="button" className="hv" onClick={() => setWxOpen(false)} style={{ width: 24, height: 24, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><X size={13} strokeWidth={2} /></button>
             </div>
-            <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            {msg && <div style={{ position: 'absolute', left: '50%', bottom: 14, transform: 'translateX(-50%)', zIndex: 3, padding: '7px 12px', borderRadius: R.md, background: fill(3), color: ink(1), fontSize: 11.5, boxShadow: '0 8px 24px rgba(0,0,0,.35)', pointerEvents: 'none', maxWidth: '82%', textAlign: 'center' }}>{msg}</div>}
+            <div className="wx-body" style={{ flex: 1, minHeight: 0, display: 'flex' }}>
               {/* 预览：渲染的就是要复制的同一段 HTML */}
               <div style={{ flex: 1, minWidth: 0, background: wxPrevBg(), display: 'flex', justifyContent: 'center' }}>
                 <div style={{ position: 'relative', width: 420, height: '100%' }}>
@@ -1663,7 +1664,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
                   <iframe title="公众号预览" srcDoc={wxPreviewDoc()} sandbox="" style={{ position: 'relative', width: 420, height: '100%', border: 'none', background: 'transparent' }} />
                 </div>
               </div>
-              <div className="ai-scroll" style={{ width: 264, flex: 'none', overflowY: 'auto', borderLeft: `0.5px solid ${hairline(0.1)}`, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="ai-scroll wx-side" style={{ width: 264, flex: 'none', overflowY: 'auto', borderLeft: `0.5px solid ${hairline(0.1)}`, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
                   <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>排版档位</div>
                   <Segmented value={wxMagazine ? 'mag' : 'plain'} onChange={(v) => setWxMagazine(v === 'mag')} options={[{ key: 'plain', label: '美化' }, { key: 'mag', label: '精排' }]} style={{ width: '100%' }} />
@@ -1713,6 +1714,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
                 </div>
                 <span style={{ flex: 1 }} />
                 <Button variant="primary" icon={Copy} onClick={() => void copyWx()}>一键复制</Button>
+                {wxOut && <div style={{ fontSize: 10, lineHeight: 1.5, color: wxOut.lint.ok ? sem.calm : sem.warn }}>{wxOut.lint.ok ? '✓ 已复制并读回校验通过' : `⚠ 已复制，但自检发现 ${wxOut.lint.errors.length} 个兼容性问题`}</div>}
                 <Button icon={ExternalLink} onClick={() => island.shortcutOpen('https://mp.weixin.qq.com/')}>打开公众号后台</Button>
                 <div style={{ ...text.faint(), fontSize: 9, lineHeight: 1.5 }}>粘贴后请检查图片：外链图片公众号不认，需在编辑器里重新插入。</div>
               </div>

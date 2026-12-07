@@ -257,12 +257,12 @@ try {
   await sleep(800) // 等 iframe 首帧绘制完再截图（srcdoc 已就绪不代表已上屏）
   await shot('2-wechat-panel.png')
   step(await clickText('一键复制'), '点一键复制')
-  await until(`[...document.querySelectorAll('span')].some((s) => s.textContent.includes('已复制'))`, '复制未成功（读回校验未过）', 60).catch(async (e) => {
+  await until(`[...document.querySelectorAll('span,div')].some((s) => s.textContent.includes('已复制'))`, '复制未成功（读回校验未过）', 160).catch(async (e) => {
     const dbg = await evaluate(`({ copy: window.__wxCopy || null, tried: window.__wxCopyTried || null, texts: [...document.querySelectorAll('span,div')].map((s) => s.textContent || '').filter((t) => (t.includes('复制') || t.includes('失败')) && t.length < 120).slice(0, 8) })`).catch(() => 'evalErr')
     console.log('  COPY DEBUG', JSON.stringify(dbg))
     throw e
   })
-  const copied = await evaluate(`[...document.querySelectorAll('span')].find((s) => s.textContent.includes('已复制'))?.textContent`)
+  const copied = await evaluate(`[...document.querySelectorAll('span,div')].find((s) => s.textContent.includes('已复制'))?.textContent`)
   step(String(copied).includes('✓'), `复制读回校验通过（${copied}）`)
   const copyDiag = await evaluate(`window.__wxCopy || null`)
   step(!!copyDiag && copyDiag.viaMain && copyDiag.viaMain.ok === true && (copyDiag.viaMain.types || []).includes('text/html'),

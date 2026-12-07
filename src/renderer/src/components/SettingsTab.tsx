@@ -387,9 +387,9 @@ export function SettingsTab(p: SettingsTabProps): React.JSX.Element {
   const llmSummary = `${providerLabel} · ${p.llm.model || '未设置'}`
   const statusItems = [
     {
-      label: 'Agent 桥接',
+      label: 'Agent 事件',
       ok: p.bridgeConnected,
-      detail: p.bridgeConnected ? `${p.activeAgents} 个活动 · ${p.totalAgents} 个会话` : '连接异常'
+      detail: p.bridgeConnected ? `已收到事件 · ${p.activeAgents} 个活动 · ${p.totalAgents} 个会话` : '尚未收到 Agent 事件（检查 hooks 是否安装）'
     },
     {
       label: '安全隔离',

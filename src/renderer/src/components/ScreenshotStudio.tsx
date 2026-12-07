@@ -1173,8 +1173,8 @@ export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmR
   }
 
   return (
-    <div onMouseDown={onClose} style={{ position: 'fixed', inset: 0, zIndex: 210, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.55)', backdropFilter: 'blur(8px)', animation: 'ai-fadein .15s ease' }}>
-      <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(1000px, 72vw)', height: 'min(680px, 68vh)', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...surface.overlay(), borderRadius: R.panel }}>
+    <div onMouseDown={onClose} style={{ position: 'fixed', inset: 0, zIndex: 286, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.55)', backdropFilter: 'blur(8px)', animation: 'ai-fadein .15s ease' }}>
+      <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(1000px, 96vw)', height: 'min(680px, 92vh)', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...surface.overlay(), borderRadius: R.panel }}>
         {/* 头 */}
         {/* 头：动作按钮变多后允许换行——此前是 nowrap，新增「文字卡片/批量美化/标尺/长截图」后
             右侧按钮会被挤出面板（截图里「重截」被切掉、标题与左栏叠字）。 */}
@@ -1256,7 +1256,7 @@ export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmR
         </div>
       )}
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+      <div className="screenshot-body" style={{ display: 'flex', flex: 1, minHeight: 0 }}>
           {/* 预览区 */}
           <div className="ai-scroll" style={{ flex: 1, minWidth: 0, minHeight: 300, overflow: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 34, background: 'repeating-conic-gradient(rgba(255,255,255,.035) 0% 25%, rgba(0,0,0,.045) 0% 50%) 0 0 / 20px 20px', position: 'relative' }}>
             <div style={{ position: 'relative', maxWidth: zoom === 'fit' ? '100%' : 'none', maxHeight: zoom === 'fit' ? 'calc(68vh - 140px)' : 'none', lineHeight: 0, flex: 'none' }}>
@@ -1361,7 +1361,7 @@ export function ScreenshotStudio({ dataUrl, initialMode = 'image', onClose, llmR
           </div>
 
           {/* 右侧控制面板 */}
-          <div className="ai-scroll" style={{ width: 300, flex: 'none', overflow: 'auto', borderLeft: `0.5px solid ${hairline(0.1)}`, padding: `${SP.md + 2}px ${SP.md + 3}px`, display: 'flex', flexDirection: 'column', gap: SP.md + 2 }}>
+          <div className="ai-scroll screenshot-side" style={{ width: 300, flex: 'none', overflow: 'auto', borderLeft: `0.5px solid ${hairline(0.1)}`, padding: `${SP.md + 2}px ${SP.md + 3}px`, display: 'flex', flexDirection: 'column', gap: SP.md + 2 }}>
             {tab === 'design' && (
               <>
                 {/* 边框 */}

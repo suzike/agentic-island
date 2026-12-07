@@ -1,7 +1,7 @@
 // 灵感便签：AI 把文章/网页/段落整理成排版优美的知识卡片（自动配色+标签），
 // 支持手动新建/编辑（Markdown）、按标签/日期筛选、AI 语义搜索。瀑布流双栏布局。
 
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { motion } from 'framer-motion'
 import {
@@ -119,20 +119,32 @@ const outsideFence = (md: string, visit: (line: string, index: number, inFence: 
 const noteDraftKey = (id: number): string => `aiisland.noteDraft.${id}`
 const clearNoteDraft = (id: number): void => { try { localStorage.removeItem(noteDraftKey(id)) } catch { /* 隐私模式忽略 */ } }
 /** 搜索文本：剥掉图片/链接 payload（dataURL 的 base64 字符集会让任意单字母/数字都命中） */
-const noteSearchText = (n: StickyNote): string =>
-  `${n.title} ${n.tags.join(' ')} ${n.md.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[[^\]]*\]\([^)]*\)/g, ' ')}`.toLowerCase()
+const searchTextCache = new Map<string, string>()
+const noteSearchText = (n: StickyNote): string => {
+  const key = `${n.title}\u0000${n.tags.join('\u0000')}\u0000${n.md}`
+  const hit = searchTextCache.get(key)
+  if (hit !== undefined) return hit
+  return cacheSet(searchTextCache, key, `${n.title} ${n.tags.join(' ')} ${n.md.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[[^\]]*\]\([^)]*\)/g, ' ')}`.toLowerCase())
+}
 /** 从 Markdown 提取任务行（卡上直接勾选用） */
+const taskCache = new Map<string, { line: number; done: boolean; text: string }[]>()
 const extractTasks = (md: string): { line: number; done: boolean; text: string }[] => {
+  const hit = taskCache.get(md)
+  if (hit) return hit
   const out: { line: number; done: boolean; text: string }[] = []
   outsideFence(md, (line, index, inFence) => {
     if (inFence) return
     const m = line.match(/^\s*- \[( |x|X)\]\s*(.+)/)
     if (m) out.push({ line: index, done: m[1].toLowerCase() === 'x', text: m[2].slice(0, 40) })
   })
-  return out
+  return cacheSet(taskCache, md, out)
 }
 /** 卡片正文里去掉任务行（仅围栏外）：任务由下方可勾选清单单独承载 */
+const bodyCache = new Map<string, string>()
 const withoutTaskLines = (md: string, max = 4): string => {
+  const key = `${max}|${md}`
+  const hit = bodyCache.get(key)
+  if (hit !== undefined) return hit
   const keep: string[] = []
   let removed = 0
   outsideFence(md, (line, index, inFence) => {
@@ -140,7 +152,7 @@ const withoutTaskLines = (md: string, max = 4): string => {
     if (!inFence && removed < max && /^\s*- \[[ xX]\]\s*/.test(line)) { removed++; return }
     keep.push(line)
   })
-  return keep.join('\n')
+  return cacheSet(bodyCache, key, keep.join('\n'))
 }
 /** 提取正文里第一张图（画廊形态用）：跳过代码围栏，支持链接包裹/title/括号 URL */
 const firstImage = (md: string): string | null => {
@@ -173,10 +185,96 @@ const noteExcerpt = (md: string, max = 120): string => {
   const text = parseDoc(md).map((b) => (b.k === 'img' ? `[图片：${b.alt || '未命名'}]` : blockText(b))).join(' ')
   return cacheSet(excerptCache, key, [...text.replace(/\s+/g, ' ').trim()].slice(0, max).join(''))
 }
+/** 懒渲染占位：廉价剥标记，不做 parseDoc；只用于“还没进入视口”的卡片 */
+const cheapNoteExcerpt = (md: string, max = 180): string => {
+  const text = md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/[*_~`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return [...text].slice(0, max).join('')
+}
+/** 双链图/统计按 notes 数组身份缓存：切走再切回便签不需要重新扫全库 */
+const graphCache = new WeakMap<StickyNote[], ReturnType<typeof buildGraph>>()
+const buildGraphCached = (all: StickyNote[]): ReturnType<typeof buildGraph> => {
+  const hit = graphCache.get(all)
+  if (hit) return hit
+  const g = buildGraph(all.filter((n) => !n.trashed))
+  graphCache.set(all, g)
+  return g
+}
+const statsCache = new WeakMap<StickyNote[], { total: number; star: number; words: number }>()
+const notesStats = (all: StickyNote[]): { total: number; star: number; words: number } => {
+  const hit = statsCache.get(all)
+  if (hit) return hit
+  const live = all.filter((n) => !n.trashed)
+  const s = { total: live.length, star: live.filter((n) => n.starred).length, words: live.reduce((sum, n) => sum + noteTextLength(n.md), 0) }
+  statsCache.set(all, s)
+  return s
+}
+
 /** 画廊封面与阅读视图共用 URL 白名单：只挡 file:/svg 等不安全协议，正文图片正常显示 */
 const noteCoverSrc = (md: string): string | null => {
   const src = firstImageCached(md)
   return src ? safeUrl(src, true) : null
+}
+/** 卡片里的富文本正文：memo 后父层筛选/勾选重渲染不再重复解析 Markdown */
+const NoteRichBody = memo(function NoteRichBody({ md, onWikiLink }: { md: string; onWikiLink: (title: string) => void }): React.JSX.Element {
+  return <Collapsible collapsedHeight={110}><Markdown text={md} onWikiLink={onWikiLink} /></Collapsible>
+})
+/**
+ * 懒渲染卡片正文：首屏几十张卡只对“接近视口”的卡片解析 Markdown，
+ * 其余先显示轻量纯文本摘要。此前 100 张卡一次性建 100 棵 Markdown 树，
+ * 切到便签页会有 300ms+ 的长任务（实测量级）。
+ */
+function LazyNoteBody({ md, onWikiLink, eager }: { md: string; onWikiLink: (title: string) => void; eager?: boolean }): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const [near, setNear] = useState(!!eager)
+  useEffect(() => {
+    if (near) return
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') { setNear(true); return }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { setNear(true); io.disconnect() }
+    }, { rootMargin: '420px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [near])
+  return (
+    <div ref={ref} style={{ minHeight: 24 }}>
+      {near
+        ? <NoteRichBody md={md} onWikiLink={onWikiLink} />
+        : <div style={{ fontSize: 12.5, lineHeight: 1.65, color: ink(2), overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{cheapNoteExcerpt(md, 180)}</div>}
+    </div>
+  )
+}
+/** 滚动到接近底部时自动续页；「显示更多」按钮仍保留（键盘/无 IntersectionObserver 场景） */
+function MoreNotesSentinel({ remaining, onMore, onJump }: { remaining: number; onMore: () => void; onJump?: () => void }): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+  const cb = useRef(onMore)
+  cb.current = onMore
+  useEffect(() => {
+    const el = ref.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let io: IntersectionObserver | null = null
+    // 首帧不要自动扩页：先让 8 张卡完成绘制，用户仍在底部时再续
+    const timer = setTimeout(() => {
+      io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) cb.current()
+      }, { rootMargin: '320px 0px' })
+      io.observe(el)
+    }, 1200)
+    return () => { clearTimeout(timer); io?.disconnect() }
+  }, [remaining])
+  return (
+    <div ref={ref} style={{ alignSelf: 'center' }}>
+      <Button sm onClick={onJump || onMore}>显示更多（还有 {remaining} 条）</Button>
+    </div>
+  )
 }
 /** AI 输入正文：内嵌图片（base64 dataURL）换成占位，几十万字符的 dataURL 会撑爆请求与输出预算 */
 const aiText = (md: string): string => md.replace(/!\[([^\]]*)\]\(data:[^)]*\)/gi, '![$1]（内嵌图片已省略）')
@@ -316,7 +414,7 @@ const parsePosterPlan = (raw: string): PosterPlan | null => {
     }).filter(Boolean).slice(0, 30)
     if (!pages.length) return null
     return {
-      title: typeof o.title === 'string' ? o.title.trim().slice(0, 24) : undefined,
+      title: typeof o.title === 'string' ? [...o.title.trim()].slice(0, 32).join('') : undefined,
       style: typeof o.style === 'string' ? o.style.trim() : undefined,
       accent: typeof o.accent === 'string' ? o.accent.trim() : undefined,
       pages,
@@ -385,6 +483,7 @@ function posterWrapLines(ctx: CanvasRenderingContext2D, value: string, fontSpec:
 function posterStripMd(line: string): string {
   return line
     .replace(/^\s*>\s?/, '')
+    .replace(/(^|\s)>\s+/g, '$1')
     .replace(/^\s*#{1,6}\s+/, '')
     .replace(/^\s*(?:`{3,}|~{3,}).*$/, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -397,6 +496,8 @@ function posterStripMd(line: string): string {
 
 export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [query, setQuery] = useState('')
+  // 输入即时回显；过滤/排序按低优先级跟上，几百条便签时不再卡输入法
+  const deferredQuery = useDeferredValue(query)
   const [aiIds, setAiIds] = useState<number[] | null>(null) // AI 搜索结果（null=未启用）
   const [aiBusy, setAiBusy] = useState(false)
   const [tagFilter, setTagFilter] = useState('')
@@ -416,9 +517,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     if (editId == null || !draft) return
     const t = setTimeout(() => {
       try {
-        // 不把内嵌 base64 图片明文缓存进 localStorage：只留文字草稿，并限制体积
-        const stash = { ...draft, md: draft.md.replace(/!\[([^\]]*)\]\(data:[^)]*\)/gi, '![$1]（草稿未缓存内嵌图片）').slice(0, 200000) }
-        localStorage.setItem(noteDraftKey(editId), JSON.stringify({ draft: stash, tagText, savedAt: Date.now() }))
+        // 不把内嵌 base64 图片明文缓存进 localStorage：只留文字草稿，并限制体积。
+        // partialMd 表示正文已不是完整原文——恢复时只能恢复标题/标签等字段，绝不能把占位符写回便签。
+        let mdText = draft.md.replace(/!\[([^\]]*)\]\(data:[^)]*\)/gi, '![$1]（草稿未缓存内嵌图片）')
+        let partialMd = mdText !== draft.md
+        const mdChars = [...mdText]
+        if (mdChars.length > 200000) { mdText = mdChars.slice(0, 200000).join(''); partialMd = true }
+        const stash = { ...draft, md: mdText }
+        localStorage.setItem(noteDraftKey(editId), JSON.stringify({ draft: stash, tagText, savedAt: Date.now(), partialMd }))
       } catch { /* 配额满/隐私模式 */ }
     }, 800)
     return () => clearTimeout(t)
@@ -473,9 +579,15 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [showTrash, setShowTrash] = useState(false)
-  // 分页渲染：几百条便签一次性挂载时每次筛选/输入都重渲染整页，先显示 120 条，按需展开
-  const [visibleCount, setVisibleCount] = useState(120)
+  // 分页渲染：先挂一屏（8 条），滚动到底自动续页；几百条一次性挂载会拖慢切页
+  const NOTE_PAGE = 8
+  const [visibleCount, setVisibleCount] = useState(NOTE_PAGE)
   const keepExpandedRef = useRef(false)
+  const jumpAimRef = useRef<number | null>(null)
+  const sortedLiveNotes = (): StickyNote[] => {
+    const list = p.notes.filter((n) => !n.trashed)
+    return [...list].sort((a, b) => Number(b.pinned || 0) - Number(a.pinned || 0) || (sortBy === 'title' ? a.title.localeCompare(b.title) : sortBy === 'updated' ? b.updatedAt - a.updatedAt : b.createdAt - a.createdAt))
+  }
   // 选择集一变就解除“永久删除”武装：否则 2.5s 内改选另一批会被直接删掉、没有独立确认
   useEffect(() => { setPurgeArmId(null); setBatchPurgeArm(false) }, [selected])
   // AI 增强：单便签 AI 菜单 / 忙碌标记；周回顾 / 问便签 / 合并
@@ -601,7 +713,10 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     setPosterAiBusy(false)
     setPoster(null)
   }
+  const posterOpen = !!poster
   useEffect(() => {
+    // 字体只为海报成品加载：4.4MB 中文字体不应在每次进入便签页时都预取
+    if (!posterOpen) return
     let alive = true
     void Promise.all([
       document.fonts.load('600 54px "NotoSerifSC"'),
@@ -616,7 +731,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       setPosterFontWarn(!serifOk || !sansOk)
     }).catch(() => { if (alive) { setPosterFonts(true); setPosterFontWarn(true) } })
     return () => { alive = false }
-  }, [])
+  }, [posterOpen])
   const taRef = useRef<HTMLTextAreaElement>(null)
 
   // 放映：自动翻页
@@ -847,7 +962,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       if (token !== posterSessionRef.current) return
       if (!r.ok || !r.text) flash(`模型调用失败：${r.error || '未知错误'}；已用本地候选 ${items.length} 句`)
       else if (uniq.length < 2) flash(`已本地提炼 ${items.length} 句金句（模型未返回足够内容）`)
-      setPoster({ title: [...n.title].slice(0, 24).join(''), emoji: n.emoji, items })
+      setPoster({ title: [...n.title].slice(0, 32).join(''), emoji: n.emoji, items })
       setPosterSource('ai')
       setPosterTitleAuto(false)
       setPosterEditMode('page')
@@ -855,7 +970,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       setPosterDraft(items[0] || '')
     } catch {
       if (local.length && token === posterSessionRef.current) {
-        setPoster({ title: [...n.title].slice(0, 24).join(''), emoji: n.emoji, items: local })
+        setPoster({ title: [...n.title].slice(0, 32).join(''), emoji: n.emoji, items: local })
         setPosterSource('ai')
         setPosterTitleAuto(false)
         setPosterEditMode('page')
@@ -899,18 +1014,21 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     setPosterDraft('')
   }
 
-  /** 切到全文编辑：手动模式回到最初粘贴的原文；AI 模式把金句拼成可重排的全文 */
+  /** 切到全文编辑：未被手改时回到最初粘贴的原文；逐页改过则把当前页内容合并成全文 */
   const editPosterSource = (): void => {
     if (!poster) return
     // 先把当前页草稿写回，再切全文；否则页内刚改的文字会被 sourceText 覆盖
     const items = commitPosterDraft() ?? poster.items
-    const src = posterSourceText.trim() || items.filter(Boolean).join(String.fromCharCode(10, 10))
+    const prev = splitPosterText(posterSourceText, posterTall)
+    const pristine = items.length === prev.length && items.every((x, i) => x === prev[i])
+    const joined = items.filter(Boolean).join(String.fromCharCode(10, 10))
+    const src = (pristine ? posterSourceText.trim() : '') || joined
     if (!src.trim()) { flash('还没有可编辑的全文'); return }
     setPosterSourceText(src)
     setPosterDraft(src)
     setPosterEditMode('source')
     if (posterSource === 'ai') setPosterSource('manual')
-    flash('已切到全文编辑；改完点「AI 美化排版」或「仅分页」')
+    flash(pristine ? '已切到全文编辑；改完点「AI 美化排版」或「仅分页」' : '已切到全文编辑（已合并逐页修改）；重新分页会按合并后的全文重排')
   }
 
   const applyPosterDraft = (): void => {
@@ -998,7 +1116,7 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     setPosterEditMode('page')
     setPosterIdx(0)
     setPosterDraft(items[0] || '')
-    flash(`✓ 已按${tall ? '竖版' : '横版'}重排 ${items.length} 张`)
+    flash(items.length >= 30 ? `已按${tall ? '竖版' : '横版'}重排 30 张（达上限，后续内容未生成，请分段处理）` : `✓ 已按${tall ? '竖版' : '横版'}重排 ${items.length} 张`)
   }
 
   /** 统一提交草稿：页模式写回当前页（空串=清页）；全文模式把草稿存回 posterSourceText */
@@ -1401,8 +1519,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           qSize -= 2
           lines = wrapAt(qSize)
         }
-        // 末行只剩 1-2 个字是典型的“孤字行”：缩两档让句子重新平衡
-        while (lines.length > 1 && [...lines[lines.length - 1]].length <= 2 && qSize > 22) {
+        // 末行明显短于最长行（<35%）时也降档重排：不只处理 1-2 个字的孤字
+        const tooShortTail = (ls: string[]): boolean => {
+          if (ls.length < 2) return false
+          const lens = ls.map((l) => [...l].length)
+          return lens[lens.length - 1] < Math.max(...lens) * 0.35
+        }
+        while (tooShortTail(lines) && qSize > 22) {
           qSize -= 4
           lines = wrapAt(qSize)
         }
@@ -1587,7 +1710,10 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     const paperStyle = sid === 'paper'
     ctx.textAlign = paperStyle ? 'center' : 'left'
     const ax = paperStyle ? W / 2 : pad
-    const attrRaw = !posterTitleAuto && title && title !== '文字海报' ? `—— ${emoji} ${title}` : ''
+    const bodyNorm = rawLines.join('').replace(/[^\p{L}\p{N}]/gu, '')
+    const titleNorm = title.replace(/[^\p{L}\p{N}]/gu, '')
+    const titleDup = titleNorm.length >= 4 && bodyNorm.includes(titleNorm)
+    const attrRaw = !posterTitleAuto && !titleDup && title && title !== '文字海报' ? `—— ${emoji} ${title}` : ''
     if (attrRaw) {
       ctx.fillStyle = sub
       let aSize = 25
@@ -1864,9 +1990,14 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
         const r = await p.onAI('把下面的便签正文改写得更通顺、清晰、有条理，保持原意与 Markdown 结构；必须完整输出全部内容，不得摘要或省略段落。只输出结果。', source.slice(0, 12000))
         if (r.ok && r.text) {
           const out = strip(r.text)
+          const latest = pRef.current.notes.find((x) => x.id === n.id)
           if (!out) flash('AI 没有返回润色结果，已保留原文')
           else if (tooShort(source, out)) flash('AI 输出明显短于原文，已保留原文（可重试或分段润色）')
-          else { p.onPatch(n.id, { md: out }); flash('✓ 已润色') }
+          else if (!latest || latest.md !== n.md) flash('正文在润色期间已修改，本次结果未应用；请重试')
+          else {
+            p.onPatch(n.id, (cur) => cur.md === n.md ? { md: out } : {})
+            flash('✓ 已润色')
+          }
         } else flash(r.error || '润色失败')
       } else if (key === 'continue') {
         const r = await p.onAI('顺着下面的便签内容自然地继续写一小段（3-6 句），风格一致，只输出续写部分。', aiText(n.md).slice(-6000))
@@ -1907,8 +2038,13 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
           const isEmoji = (s: string): boolean => /^\p{Extended_Pictographic}/u.test(s.trim())
           const emoji = isEmoji(head) ? Array.from(head.trim()).slice(0, 2).join('') : isEmoji(tail) ? Array.from(tail).slice(0, 2).join('') : n.emoji
           const title = isEmoji(head) ? tail : isEmoji(tail) ? head.trim() : (tail || head.trim())
+          const latest = pRef.current.notes.find((x) => x.id === n.id)
           if (!title) flash('AI 未返回有效标题')
-          else { p.onPatch(n.id, { emoji, title: title.slice(0, 40) }); flash('✓ 已更新标题') }
+          else if (!latest || latest.md !== n.md) flash('正文在生成标题期间已修改，本次结果未应用；请重试')
+          else {
+            p.onPatch(n.id, (cur) => cur.md === n.md ? { emoji, title: [...title].slice(0, 40).join('') } : {})
+            flash('✓ 已更新标题')
+          }
         } else flash(r.error || '生成失败')
       } else if (key === 'quotes') {
         const r = await p.onAI('从下面的内容里提炼 1-3 句最有价值的金句（原句或轻度改写），每句一行，只输出金句。', aiText(n.md).slice(0, 8000))
@@ -2079,7 +2215,9 @@ ${n.md}`
     // 画廊只显示有图片的便签：随机到的便签没图就切回瀑布流，否则滚动目标不存在
     if (layout === 'gallery' && !noteCoverSrc(n.md)) setLayout('grid')
     keepExpandedRef.current = true
-    setVisibleCount(99999) // 目标可能在第 120 条之后，先展开全部再滚动
+    const aim = sortedLiveNotes().findIndex((x) => x.id === n.id) + NOTE_PAGE
+    jumpAimRef.current = Math.max(NOTE_PAGE, aim)
+    setVisibleCount(jumpAimRef.current)
     setTimeout(() => { keepExpandedRef.current = false }, 900)
     setFocusId(n.id); setTimeout(() => setFocusId(null), 2600)
     setTimeout(() => document.getElementById('note-' + n.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80)
@@ -2096,7 +2234,9 @@ ${n.md}`
     if (layout === 'gallery' && !noteCoverSrc(target.md)) setLayout('grid')
     setGraphOpen(false)
     keepExpandedRef.current = true
-    setVisibleCount(99999) // 目标可能在第 120 条之后，先展开全部再滚动
+    const aim = sortedLiveNotes().findIndex((x) => x.id === target.id) + NOTE_PAGE
+    jumpAimRef.current = Math.max(NOTE_PAGE, aim)
+    setVisibleCount(jumpAimRef.current)
     setTimeout(() => { keepExpandedRef.current = false }, 900)
     setFocusId(target.id); setTimeout(() => setFocusId(null), 2200)
     setTimeout(() => document.getElementById('note-' + target.id)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 70)
@@ -2113,14 +2253,12 @@ ${n.md}`
     setRecentOnly(false); setNoTagOnly(false); setLaterOnly(false); setShowTrash(false)
     setSortBy('created')
     // 不要为了“看得见新便签”把全库挂载：新便签排在最前，120 条足够；否则一次生成后整库重解析全文
-    setVisibleCount(120)
+    setVisibleCount(NOTE_PAGE)
     setTimeout(() => { keepExpandedRef.current = false }, 900)
   }
   // 模板/日记/收集箱等新建后立即定位：否则被当前筛选/排序藏住时看起来像点击没反应
   const revealNote = (n: StickyNote): void => {
     showNewest()
-    // 目标可能在第 120 条之后：仅这一次展开，保证日记/模板/收集箱一定可见
-    setVisibleCount(99999)
     if (layout === 'gallery' && !noteCoverSrc(n.md)) setLayout('grid')
     keepExpandedRef.current = true
     setFocusId(n.id)
@@ -2215,7 +2353,7 @@ ${n.md}`
     flash('✓ 已存为新便签')
   }
 
-  const graph = useMemo(() => buildGraph(p.notes.filter((n) => !n.trashed)), [p.notes])
+  const graph = useMemo(() => buildGraphCached(p.notes), [p.notes])
 
   // 富文本工具栏：对选区包裹/插入 Markdown（用户无需手写语法）
   const wrapSel = (before: string, after = '', placeholder = '文字'): void => {
@@ -2264,22 +2402,19 @@ ${n.md}`
   }, [p.notes])
   const usedColors = useMemo(() => [...new Set(p.notes.filter((n) => !n.trashed).map((n) => n.color))], [p.notes])
   const trashCount = useMemo(() => p.notes.filter((n) => n.trashed).length, [p.notes])
-  const stats = useMemo(() => {
-    const live = p.notes.filter((n) => !n.trashed)
-    return { total: live.length, star: live.filter((n) => n.starred).length, words: live.reduce((s, n) => s + noteTextLength(n.md), 0) }
-  }, [p.notes])
+  const stats = useMemo(() => notesStats(p.notes), [p.notes])
 
   // 过滤：回收站 / AI 结果 / 关键词 / 标签 / 颜色 / 收藏，再排序
   const filtered = useMemo(() => {
     let list = p.notes.filter((n) => (showTrash ? n.trashed : !n.trashed))
     if (showTrash) {
       // 回收站也要能搜索（此前 query 被整个跳过）
-      const q = query.trim().toLowerCase()
+      const q = deferredQuery.trim().toLowerCase()
       if (q) list = list.filter((n) => noteSearchText(n).includes(q))
     } else {
       if (aiIds) list = aiIds.map((id) => list.find((n) => n.id === id)).filter(Boolean) as StickyNote[]
       else if (query.trim()) {
-        const q = query.trim().toLowerCase()
+        const q = deferredQuery.trim().toLowerCase()
         list = list.filter((n) => noteSearchText(n).includes(q))
       }
       if (tagFilter) list = list.filter((n) => n.tags.includes(tagFilter))
@@ -2297,7 +2432,7 @@ ${n.md}`
       list = [...list].sort((a, b) => Number(b.pinned || 0) - Number(a.pinned || 0) || cmp(a, b))
     }
     return list
-  }, [p.notes, query, aiIds, tagFilter, colorFilter, starOnly, showTrash, sortBy, recentOnly, noTagOnly, laterOnly, layout])
+  }, [p.notes, deferredQuery, aiIds, tagFilter, colorFilter, starOnly, showTrash, sortBy, recentOnly, noTagOnly, laterOnly, layout])
 
   // 回收站只按 query 过滤：进入时清掉普通视图的筛选，避免"回收站里点了筛选没反应、
   // 返回便签后却突然生效"的隐形状态。
@@ -2307,7 +2442,8 @@ ${n.md}`
   }, [showTrash])
   // 筛选/视图变化时回到第一页；随机漫步/双链跳转要展开全部，不能被这里打回 120
   useEffect(() => {
-    setVisibleCount(keepExpandedRef.current ? 99999 : 120)
+    setVisibleCount(keepExpandedRef.current ? Math.min(99999, jumpAimRef.current ?? 99999) : NOTE_PAGE)
+    if (keepExpandedRef.current) jumpAimRef.current = null
     keepExpandedRef.current = false
   }, [query, aiIds, tagFilter, colorFilter, starOnly, showTrash, recentOnly, noTagOnly, laterOnly, layout, sortBy])
 
@@ -2404,14 +2540,21 @@ ${n.md}`
     try {
       const raw = localStorage.getItem(noteDraftKey(n.id))
       if (raw) {
-        const saved = JSON.parse(raw) as { draft?: StickyNote; tagText?: string; savedAt?: number }
+        const saved = JSON.parse(raw) as { draft?: StickyNote; tagText?: string; savedAt?: number; partialMd?: boolean }
         if (saved.draft && typeof saved.savedAt === 'number' && saved.savedAt > n.updatedAt) {
-          const changed = saved.draft.md !== n.md || saved.draft.title !== n.title || saved.draft.emoji !== n.emoji || saved.draft.color !== n.color || (saved.tagText ?? '') !== n.tags.join(' ')
+          const partial = !!saved.partialMd
+          // 正文缓存不完整（含内嵌图/超长）时只恢复元数据，正文保持原稿——否则占位符会被写回
+          const restoredDraft: StickyNote = partial
+            ? { ...n, title: saved.draft.title, emoji: saved.draft.emoji, color: saved.draft.color, tags: saved.draft.tags }
+            : saved.draft
+          const changed = partial
+            ? restoredDraft.title !== n.title || restoredDraft.emoji !== n.emoji || restoredDraft.color !== n.color || (saved.tagText ?? '') !== n.tags.join(' ')
+            : restoredDraft.md !== n.md || restoredDraft.title !== n.title || restoredDraft.emoji !== n.emoji || restoredDraft.color !== n.color || (saved.tagText ?? '') !== n.tags.join(' ')
           if (changed) {
-            setDraft(saved.draft)
-            setTagText(saved.tagText ?? saved.draft.tags.join(' '))
+            setDraft(restoredDraft)
+            setTagText(saved.tagText ?? restoredDraft.tags.join(' '))
             restored = true
-            flash('已恢复上次未保存的草稿；点「取消」可放弃')
+            flash(partial ? '已恢复标题/标签草稿；正文含图片或超长未缓存，仍保留原稿' : '已恢复上次未保存的草稿；点「取消」可放弃')
           }
         }
       }
@@ -2756,18 +2899,8 @@ ${n.md}`
         <Chip icon={ListChecks} active={selectMode} onClick={() => { setSelectMode((v) => !v); setSelected(new Set()) }} title="批量选择">多选</Chip>
         <Chip icon={Download} onClick={() => void exportMd(filtered.map((n) => n.id))} title={showTrash ? '导出回收站当前视图为 .md' : '导出当前视图为 .md'}>导出</Chip>
         {trashCount > 0 && <Chip icon={Trash2} active={showTrash} color={sem.danger} onClick={toggleTrash} title="回收站">{trashCount}</Chip>}
-        <span style={{ marginLeft: 'auto', ...text.faint(), fontSize: FS.tiny, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{stats.total} 条 · {stats.words > 1000 ? (stats.words / 1000).toFixed(1) + 'k' : stats.words} 字</span>
+        <span style={{ marginLeft: 'auto', ...text.faint(), fontSize: FS.tiny, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{filtered.length !== stats.total ? `${filtered.length} / ${stats.total}` : stats.total} 条 · {stats.words > 1000 ? (stats.words / 1000).toFixed(1) + 'k' : stats.words} 字</span>
       </div>
-
-      {/* 颜色筛选：收在「筛选」面板里，默认不占一行 */}
-      {!showTrash && filtersOpen && (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          {usedColors.map((c) => (
-            <span key={c} className="hv" onClick={() => setColorFilter(colorFilter === c ? '' : c)} title={NOTE_COLORS.find((x) => x.key === c)?.label} style={{ width: 16, height: 16, borderRadius: R.pill, cursor: 'pointer', background: `oklch(0.6 0.13 ${colorOf(c)})`, border: colorFilter === c ? '2px solid #fff' : '2px solid transparent', boxShadow: colorFilter === c ? `0 0 0 1px ${ink(3)}` : 'none', boxSizing: 'border-box' }} />
-          ))}
-          {colorFilter && <span className="hv" onClick={() => setColorFilter('')} style={{ color: ink(3), fontSize: FS.tiny - 0.5, cursor: 'pointer' }}>清除</span>}
-        </div>
-      )}
 
       {/* 批量操作条 */}
       {selectMode && selected.size > 0 && (
@@ -2910,13 +3043,11 @@ ${n.md}`
                 {selectMode && <span style={{ flex: 'none', width: 15, height: 15, borderRadius: 5, border: `1.5px solid oklch(0.7 0.1 ${h} / .6)`, background: sel ? `oklch(0.7 0.13 ${h})` : 'transparent', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', marginTop: 2 }}>{sel && <Check size={9} strokeWidth={3.5} />}</span>}
                 <span style={{ fontSize: 15, lineHeight: 1.2 }}>{n.emoji}</span>
                 <span style={{ flex: 1, minWidth: 0, color: ink(1), fontSize: FS.body - 0.5, fontWeight: 700, lineHeight: 1.35, overflowWrap: 'anywhere' }}>{n.pinned && <Pin size={10} strokeWidth={2.25} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: hueAccent(String(h)) }} />}{n.title}</span>
-                {!showTrash && <button type="button" className="hv" title={n.starred ? '取消收藏' : '收藏'} aria-label={n.starred ? '取消收藏' : '收藏'} onClick={(e) => { e.stopPropagation(); p.onStar(n.id) }} style={{ flex: 'none', cursor: 'pointer', color: n.starred ? sem.warn : ink(4), display: 'inline-flex', marginTop: 1, padding: 2, border: 'none', background: 'transparent' }}><Star size={12.5} strokeWidth={2} fill={n.starred ? sem.warn : 'none'} /></button>}
+                {!showTrash && <button type="button" className="hv" title={n.starred ? '取消收藏' : '收藏'} aria-label={n.starred ? '取消收藏' : '收藏'} onClick={(e) => { e.stopPropagation(); p.onStar(n.id) }} style={{ flex: 'none', cursor: 'pointer', color: n.starred ? sem.warn : ink(3), display: 'inline-flex', marginTop: 1, padding: 2, border: 'none', background: 'transparent' }}><Star size={12.5} strokeWidth={2} fill={n.starred ? sem.warn : 'none'} /></button>}
               </div>
               {(layout === 'grid' || layout === 'timeline') && (
                 <div style={{ fontSize: FS.small }}>
-                  <Collapsible collapsedHeight={110}>
-                    <Markdown text={!showTrash && tasks.length > 0 ? withoutTaskLines(n.md, 4) : n.md} onWikiLink={jumpToTitleStable} />
-                  </Collapsible>
+                  <LazyNoteBody md={!showTrash && tasks.length > 0 ? withoutTaskLines(n.md, 4) : n.md} onWikiLink={jumpToTitleStable} eager={idx < 8} />
                 </div>
               )}
               {layout === 'list' && <div style={{ color: ink(2), fontSize: FS.tiny, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' } as React.CSSProperties}>{noteExcerpt(n.md)}</div>}
@@ -2934,14 +3065,14 @@ ${n.md}`
                   ))}
                   {tasks.length > 4
                     ? <button type="button" className="hv" onClick={(e) => { e.stopPropagation(); openRead(n) }} style={{ alignSelf: 'flex-start', padding: 0, border: 'none', background: 'transparent', color: accentText(0.8), fontSize: 9.5, fontFamily: 'inherit', cursor: 'pointer', textDecoration: 'underline' }}>展开看全部 {tasks.length} 项</button>
-                    : <span style={{ color: ink(4), fontSize: 9 }}><Check size={8} strokeWidth={2.5} style={{ display: 'inline', verticalAlign: '-0.5px', marginRight: 2 }} />{tasks.filter((t) => t.done).length}/{tasks.length}</span>}
+                    : <span style={{ color: ink(3), fontSize: 9 }}><Check size={8} strokeWidth={2.5} style={{ display: 'inline', verticalAlign: '-0.5px', marginRight: 2 }} />{tasks.filter((t) => t.done).length}/{tasks.length}</span>}
                 </div>
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                 {n.tags.map((t) => (
                   <span key={t} onClick={(e) => { e.stopPropagation(); setTagFilter(tagFilter === t ? '' : t) }} style={chip(h)}># {t}</span>
                 ))}
-                <span style={{ marginLeft: 'auto', color: ink(4), fontSize: 10 }}>{noteTextLength(n.md)} 字 · {dayLabel(sortBy === 'updated' ? n.updatedAt : n.createdAt)}</span>
+                <span style={{ marginLeft: 'auto', color: ink(3), fontSize: 10 }}>{noteTextLength(n.md)} 字 · {dayLabel(sortBy === 'updated' ? n.updatedAt : n.createdAt)}</span>
               </div>
               {/* 操作条固定在卡片底部：默认透明但保留高度，悬停只改透明度，不撑高卡片、不触发瀑布流重排 */}
               <div className="row-acts" style={{ gap: 8, justifyContent: 'safe flex-end', alignItems: 'center', flexWrap: 'wrap', rowGap: 2, overflow: 'visible' }} onClick={(e) => e.stopPropagation()}>
@@ -3016,9 +3147,7 @@ ${n.md}`
       </div>
 
       {filtered.length > visibleCount && (
-        <Button sm onClick={() => setVisibleCount((v) => v + 120)} style={{ alignSelf: 'center' }}>
-          显示更多（还有 {filtered.length - visibleCount} 条）
-        </Button>
+        <MoreNotesSentinel remaining={filtered.length - visibleCount} onMore={() => setVisibleCount((v) => Math.min(v + 24, filtered.length))} onJump={() => setVisibleCount((v) => Math.min(v + 120, filtered.length))} />
       )}
 
       {/* 阅读模式浮层：大屏舒适排版（data-solid 保证命中检测放行点击） */}
@@ -3177,7 +3306,7 @@ ${n.md}`
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Image size={14} strokeWidth={2} style={{ color: accentText() }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <input value={poster.title} onChange={(e) => { setPosterTitleAuto(false); setPoster({ ...poster, title: [...e.target.value].slice(0, 24).join('') }) }} placeholder="海报标题（默认取文案首行）" style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', color: ink(1), fontSize: 12.5, fontWeight: 700, fontFamily: 'inherit' }} />
+                  <input value={poster.title} onChange={(e) => { setPosterTitleAuto(false); setPoster({ ...poster, title: [...e.target.value].slice(0, 32).join('') }) }} placeholder="海报标题（默认取文案首行）" style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', color: ink(1), fontSize: 12.5, fontWeight: 700, fontFamily: 'inherit' }} />
                   <div style={{ ...text.faint(), fontSize: 9.5 }}>{poster.items.length} 张 · 可逐页编辑</div>
                 </div>
                 <Act icon={X} title={posterCloseArm ? '再点一次关闭（未保存）' : '关闭'} onClick={closePoster} color={ink(3)} />

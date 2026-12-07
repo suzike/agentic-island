@@ -267,7 +267,7 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
         </div>
         {aiSummary[repo.fullName] && (
           <div style={{ ...surface.inset(), padding: '7px 10px', fontSize: FS.tiny, lineHeight: 1.55 }}>
-            <Markdown text={aiSummary[repo.fullName]} />
+            <Markdown text={aiSummary[repo.fullName]} noRemoteImages />
           </div>
         )}
       </motion.div>
@@ -343,7 +343,7 @@ export function ReposTab({ repos, onAdd, onRemove, githubToken, onSetToken, onAI
           )}
           {recommend && !searchResults && (
             <div style={{ padding: SP.md - 1, ...surface.card(), fontSize: FS.small, lineHeight: 1.6 }}>
-              <Markdown text={recommend} />
+              <Markdown text={recommend} noRemoteImages />
             </div>
           )}
           {loading

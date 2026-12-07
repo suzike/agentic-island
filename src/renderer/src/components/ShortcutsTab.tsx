@@ -556,7 +556,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
                   </div>
                   {l.output && (
                     <div className="ai-scroll" style={{ marginLeft: 19, padding: '7px 10px', ...surface.inset(), borderRadius: R.sm, fontSize: FS.small, lineHeight: 1.55, maxHeight: 260, overflowY: 'auto' }}>
-                      {l.kind === 'ai' || l.kind === 'agent' ? <Markdown text={l.output} /> : <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', ...text.mono(FS.tiny), color: ink(1) }}>{l.output}</pre>}
+                      {l.kind === 'ai' || l.kind === 'agent' ? <Markdown text={l.output} noRemoteImages /> : <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', ...text.mono(FS.tiny), color: ink(1) }}>{l.output}</pre>}
                     </div>
                   )}
                 </div>
@@ -574,7 +574,7 @@ export function ShortcutsTab(p: Props): React.JSX.Element {
                       {t.detail && <span style={{ flex: 1, minWidth: 0, ...text.mono(9.5), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.detail}</span>}
                     </div>
                   ))}
-                  {run.agentLive.text && <div style={{ marginTop: 2, maxHeight: 160, overflow: 'hidden', fontSize: FS.tiny, lineHeight: 1.5, color: ink(2), display: 'flex', flexDirection: 'column-reverse' }}><div><Markdown text={run.agentLive.text} /></div></div>}
+                  {run.agentLive.text && <div style={{ marginTop: 2, maxHeight: 160, overflow: 'hidden', fontSize: FS.tiny, lineHeight: 1.5, color: ink(2), display: 'flex', flexDirection: 'column-reverse' }}><div><Markdown text={run.agentLive.text} noRemoteImages /></div></div>}
                 </div>
               )}
               {run.active && !run.confirm && !run.input && !run.repoPick && run.logs.length === 0 && !run.agentLive && (

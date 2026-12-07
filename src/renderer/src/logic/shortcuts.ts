@@ -33,7 +33,7 @@ export interface ShortcutDef {
 
 /** 危险命令模式：即使指令被标记"信任"也强制二次确认。
  *  第一支=系统破坏性命令词表；第二支=git 后续出现的危险子命令（push/clean/reset --hard/checkout -- 会丢改动或改远端）。 */
-export const DANGEROUS_RE = /\b(rm|del|erase|rd|rmdir|format|diskpart|reg|shutdown|taskkill|remove-item|stop-process|set-executionpolicy|bcdedit|cipher|takeown|icacls)\b|\bgit\b[\s\S]*?\b(?:push|clean|reset\s+--hard|checkout\s+--)\b/i
+export const DANGEROUS_RE = /\b(rm|del|erase|rd|rmdir|format|diskpart|reg|shutdown|taskkill|remove-item|stop-process|set-executionpolicy|bcdedit|cipher|takeown|icacls|iex|invoke-expression|mkfs|dd\s+if=|drop\s+table|truncate\s+table)\b|\bgit\b[\s\S]*?\b(?:push|clean|reset\s+--hard|checkout\s+--)\b|\|\s*(?:bash|sh|zsh|ksh|powershell|pwsh|cmd)\b|\bfind\b[^\n]*\s-delete\b/i
 
 /** 变量插值：%clip% 剪贴板 · %prev% 上一步输出 · %input% 运行时输入 · %repo% 选定仓库 · %date%/%time%
  *  （%home% 不在此展开——由主进程 shortcut-open 处理，渲染层拿不到用户目录） */
@@ -168,9 +168,13 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
       if (!r.ok || !r.text) { log(false, undefined, r.error || 'AI 调用失败'); return false }
       v.prev = r.text.trim(); log(true, v.prev)
     } else if (s.kind === 'agent') {
+      const agentPrompt = interpolate(s.prompt, v)
+      // 剪贴板/AI 输出/输入插值进 Agent 提示词属于外部内容：即使信任指令也要让用户看到实际发送内容
+      if (/%(?:prev|clip|input)%/.test(s.prompt) && !(await ctx.askConfirm(`即将发送给 Agent：
+${agentPrompt.slice(0, 2000)}`))) { log(false, undefined, '已取消'); return false }
       const live = { text: '', tools: [] as { label: string; detail?: string }[] }
       ctx.onAgentLive?.(live)
-      const r = await ctx.agent(s.engine, interpolate(s.prompt, v), s.useRepo ? v.repo : undefined, (ev) => {
+      const r = await ctx.agent(s.engine, agentPrompt, s.useRepo ? v.repo : undefined, (ev) => {
         if (ev.kind === 'text') live.text += ev.text || ''
         else if (ev.kind === 'tool') live.tools.push({ label: ev.name || '工具', detail: ev.detail })
         ctx.onAgentLive?.({ text: live.text, tools: [...live.tools] })
@@ -182,7 +186,10 @@ export async function runShortcut(def: ShortcutDef, ctx: RunCtx): Promise<boolea
       v.prev = out
       log(true, out || '（Agent 已完成，无文字输出）')
     } else if (s.kind === 'island') {
-      const msg = ctx.islandAction(s.action, interpolate(s.args, v))
+      const actionArgs = interpolate(s.args, v)
+      if (/%(?:prev|clip|input)%/.test(s.args) && !(await ctx.askConfirm(`即将执行岛内动作 ${s.action}：
+${actionArgs.slice(0, 2000)}`))) { log(false, undefined, '已取消'); return false }
+      const msg = ctx.islandAction(s.action, actionArgs)
       v.prev = msg; log(true, msg)
     }
   }

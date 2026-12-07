@@ -171,7 +171,7 @@ export function KnowledgePanel({ open, onClose, embedCfg, onSetEmbedConfig, onCh
               </div>
               {!wiki && <div style={{ color: ink(3), fontSize: 10.5, lineHeight: 1.55 }}>把整库综合成一页结构化 Wiki（主题/术语/可问的问题），编译一次长期复用；资料更新后可重新生成。</div>}
               {wiki && wikiOpen && (
-                <div style={{ ...surface.inset(), padding: '9px 11px', fontSize: FS.small, lineHeight: 1.6, maxHeight: 260, overflowY: 'auto' }} className="ai-scroll"><Markdown text={wiki} /></div>
+                <div style={{ ...surface.inset(), padding: '9px 11px', fontSize: FS.small, lineHeight: 1.6, maxHeight: 260, overflowY: 'auto' }} className="ai-scroll"><Markdown text={wiki} noRemoteImages /></div>
               )}
               {wiki && wikiAt > 0 && <div style={{ color: ink(4), fontSize: 10 }}>更新于 {new Date(wikiAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>}
             </motion.div>

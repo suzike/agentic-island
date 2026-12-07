@@ -163,14 +163,14 @@ try {
   await evaluate(`document.querySelector('[data-main-tab="notes"]').click(); true`)
   await until(`!!document.querySelector('.notes-shell .ai-card')`, '便签卡片未渲染')
 
-  // 1) 脏数据水合 + 分页：130 条只挂载 120 张卡
+  // 1) 脏数据水合 + 分页：130 条先挂一屏，点「显示更多」再展开
   const initial = await evaluate(`(() => {
     const cards = [...document.querySelectorAll('.notes-shell .ai-card')]
     return { count: cards.length }
   })()`)
   assert.ok(initial.count <= 120, `首屏应分页渲染（最多 120），实际 ${initial.count}`)
-  assert.ok(await clickText('显示更多'), '超过 120 条时应提供"显示更多"')
-  await until(`document.querySelectorAll('.notes-shell .ai-card').length > 120`, '显示更多后卡片数未增加')
+  assert.ok(await clickText('显示更多'), '超过首屏条数时应提供"显示更多"')
+  await until(`document.querySelectorAll('.notes-shell .ai-card').length > ${initial.count}`, '显示更多后卡片数未增加')
   assert.ok((await evaluate(`document.querySelector('.notes-shell').innerText`)).includes('脏数据便签'), '缺字段的旧便签应被归一化后正常显示')
   console.log(`首屏 ${initial.count} 张卡，展开后 ${await evaluate(`document.querySelectorAll('.notes-shell .ai-card').length`)} 张；脏数据便签正常渲染`)
 
@@ -189,7 +189,8 @@ try {
   assert.ok(acts.actsBottom <= acts.cardBottom + 1, '操作条必须位于卡片内部，不能盖住正文')
   assert.equal(Math.round(acts.opacity), 0, '未悬停时操作条应透明')
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: acts.x, y: acts.y })
-  await sleep(220)
+  await until(`Number(getComputedStyle(document.querySelector('.notes-shell .ai-card .row-acts')).opacity) > 0.9`, '悬停后操作条应浮现')
+  await sleep(80)
   const hovered = await evaluate(`(() => {
     const card = document.querySelector('.notes-shell .ai-card')
     const acts = card.querySelector('.row-acts')

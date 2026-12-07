@@ -36,7 +36,8 @@ export function BrainSearch({ open, sources, onClose, onGenerate, onJump, llmRea
   const inputRef = useRef<HTMLInputElement>(null)
   const vecCache = useRef<Record<string, number[]>>({}) // 内存缓存，避免重复向量化
 
-  const corpus = useMemo(() => buildCorpus(sources), [sources])
+  // 关闭时不要构建全量语料（否则 App 每次心跳/流式刷新都在后台拼整库字符串）
+  const corpus = useMemo(() => (open ? buildCorpus(sources) : []), [sources, open])
 
   useEffect(() => {
     if (open) { setQ(''); setAnswer(''); setHits([]); setErr(''); setMode(''); setTimeout(() => inputRef.current?.focus(), 30) }
@@ -131,7 +132,7 @@ export function BrainSearch({ open, sources, onClose, onGenerate, onJump, llmRea
                 <span style={{ ...text.overline(), color: accentText(0.82, 0.7) }}>AI 答疑 · 带出处</span>
               </div>
               <div style={{ fontSize: FS.body, lineHeight: 1.65 }}>
-                <Markdown text={answer} />
+                <Markdown text={answer} noRemoteImages />
               </div>
             </motion.div>
           )}

@@ -1836,6 +1836,10 @@ export interface IslandBridgeApi {
   approvalSessionAllow: (agentId: string, command: string) => void
   /** 自动放行审计流水推送（主进程每次按策略放行时推一条） */
   onApprovalAudit: (cb: (entry: ApprovalAuditEntry) => void) => () => void
+  /** 读取主进程 JSONL 审计历史（重启后仍可回查） */
+  approvalAuditHistory: () => Promise<{ ok: boolean; entries?: ApprovalAuditEntry[]; error?: string }>
+  /** 主进程持久化失败（磁盘满/权限/DPAPI）：渲染层必须显性提示，不能静默丢状态 */
+  onStoreError: (cb: (message: string) => void) => () => void
   onSnapshot: (cb: (snap: IslandSnapshot) => void) => () => void
   getSnapshot: () => Promise<IslandSnapshot>
   decide: (msg: DecisionMessage) => void

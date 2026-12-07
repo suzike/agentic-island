@@ -470,7 +470,11 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
 
   /** 全文模式下实际要渲染的页（引一次，避免下面多处重复计算） */
   const usingFull = mode === 'full'
-  const activeCount = usingFull ? fullPages.pages.length : (script?.pages.length || 0)
+  // 超长文档（20MB 输入可达数万页）不能一次性挂载：超过 60 页只渲染前 60 页并禁止导出，提示分段
+  const MAX_FULL_PAGES = 60
+  const pageLimitHit = usingFull && fullPages.pages.length > MAX_FULL_PAGES
+  const shownFullPages = usingFull ? fullPages.pages.slice(0, MAX_FULL_PAGES) : []
+  const activeCount = usingFull ? shownFullPages.length : (script?.pages.length || 0)
 
   /** 示例脚本：无模型也能预览/导出（要点与金句全部逐字取自原文） */
   const loadDemo = (): void => {
@@ -625,7 +629,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
         }
         return bottom === null ? -1 : bottom
       }
-      const kind = usingFull ? fullPages.pages[i]?.k : script?.pages[i]?.k
+      const kind = usingFull ? shownFullPages[i]?.k : script?.pages[i]?.k
       const isFrame = kind === 'cover' || kind === 'end'
       const lastBottom = leafBottom()
       const centered = content?.hasAttribute('data-card-centered') === true
@@ -842,13 +846,13 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           </div>
           <button type="button" className="hv" onClick={() => { if (!busy && !exporting) onClose() }} disabled={busy || exporting} title={exporting ? '导出中，完成后再关闭' : busy ? '生成中，完成后再关闭' : '关闭'} style={{ width: 24, height: 24, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: busy || exporting ? 'default' : 'pointer', opacity: busy || exporting ? 0.4 : 1, display: 'grid', placeItems: 'center' }}><X size={14} strokeWidth={2} /></button>
         </div>
-        <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-          <div className="ai-scroll" style={{ width: 268, flex: 'none', borderRight: `0.5px solid ${hairline(0.1)}`, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="card-studio-body" style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+          <div className="ai-scroll card-studio-side" style={{ width: 268, flex: 'none', borderRight: `0.5px solid ${hairline(0.1)}`, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div>
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>卡片模式</div>
               <Segmented value={mode} onChange={(v) => { if (!exporting && !busy) setMode(v as 'full' | 'brief') }} options={[{ key: 'full', label: '全文分页' }, { key: 'brief', label: '要点卡' }]} style={{ width: '100%', opacity: busy || exporting ? 0.5 : 1, pointerEvents: busy || exporting ? 'none' : undefined }} />
-              <div style={{ ...text.faint(), fontSize: 9, lineHeight: 1.5, marginTop: 4 }}>
-                {mode === 'full' ? `完整原文按章节/篇幅自动分页，一字不删（${fullPages.pages.length} 页）` : 'AI 提炼封面 + 要点 + 结尾（需要模型）'}
+              <div style={{ ...text.faint(), fontSize: 9, lineHeight: 1.5, marginTop: 4, color: pageLimitHit ? sem.warn : undefined }}>
+                {mode === 'full' ? `完整原文按章节/篇幅自动分页，一字不删（${fullPages.pages.length} 页）${pageLimitHit ? ` · 超过 60 页上限，仅显示前 ${MAX_FULL_PAGES} 页，请分段生成` : ''}` : 'AI 提炼封面 + 要点 + 结尾（需要模型）'}
               </div>
             </div>
             <div>
@@ -886,7 +890,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             </div>
             {mode === 'brief' ? (
               <div style={{ display: 'flex', gap: 6 }}>
-                <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting}>{busy ? (genStep || '编排中…') : 'AI 编排卡片'}</Button>
+                <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting || !llmReady} title={!llmReady ? '先在设置里配置模型，或点「示例」预览版式' : '用模型从原文提炼卡片'}>{busy ? (genStep || '编排中…') : 'AI 编排卡片'}</Button>
                 <Button sm icon={Wand2} onClick={loadDemo} disabled={busy || exporting} title="不调模型，用原文自动拼一套示例">示例</Button>
               </div>
             ) : (
@@ -921,13 +925,13 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           </div>
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
             <div className="ai-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: fill(1), display: 'flex', flexWrap: 'wrap', gap: 14, padding: 16, alignContent: 'flex-start' }}>
-              {usingFull ? fullPages.pages.map((p, i) => {
+              {usingFull ? shownFullPages.map((p, i) => {
                 const g = gate[i]
                 const badge = g && g.errors.length ? `${g.errors.length} 问题` : g && g.warnings.length ? '注意' : ''
                 return (
                   <div key={'f' + i} style={{ width: W * previewScale, height: H * previewScale, flex: 'none', position: 'relative' }}>
                     <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
-                      <ContentArt page={p} theme={theme} series={fullPages.series} n={i + 1} total={fullPages.pages.length} />
+                      <ContentArt page={p} theme={theme} series={fullPages.series} n={i + 1} total={shownFullPages.length} />
                     </div>
                     {badge ? <div style={{ position: 'absolute', right: 4, top: 4, fontSize: 9, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: g!.errors.length ? sem.danger : sem.warn, color: gradient.onPrimary() }}>{badge}</div> : null}
                   </div>
@@ -953,7 +957,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: `0.5px solid ${hairline(0.1)}` }}>
               <span ref={exportMsgRef} className="ai-scroll" style={{ flex: 1, minWidth: 0, fontSize: 10, color: exportMsg.startsWith('✓') && !exportMsg.includes('跳过') ? sem.calm : exportMsg ? sem.warn : ink(3), lineHeight: 1.4, maxHeight: 30, overflowY: 'auto' }}>{exportMsg || (usingFull ? `${fullPages.pages.length} 张 · 全文完整分页 · 导出 2160×2880` : script ? `${script.pages.length} 张 · 导出 2160×2880 高清 PNG` : '尚未生成脚本')}</span>
               {paths.length > 0 && <Button sm icon={FolderOpen} onClick={() => island.shortcutOpen(dirOf(paths[0]))}>打开文件夹</Button>}
-              <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting || busy}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
+              <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting || busy || pageLimitHit}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
             </div>
           </div>
         </div>
@@ -983,8 +987,8 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           </div>
         )}
         {usingFull
-          ? fullPages.pages.map((p, i) => (
-            <ContentArt key={'f' + i} page={p} theme={theme} series={fullPages.series} n={i + 1} total={fullPages.pages.length} nodeRef={(node) => { pageRefs.current[i] = node }} />
+          ? shownFullPages.map((p, i) => (
+            <ContentArt key={'f' + i} page={p} theme={theme} series={fullPages.series} n={i + 1} total={shownFullPages.length} nodeRef={(node) => { pageRefs.current[i] = node }} />
           ))
           : (script?.pages || []).map((p, i) => (
             <PageArt key={i} page={p} theme={theme} script={script!} n={i + 1} total={script!.pages.length} nodeRef={(node) => { pageRefs.current[i] = node }} />

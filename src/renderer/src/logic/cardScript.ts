@@ -694,7 +694,19 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     }
   }
   flush()
+  // 末页内容太少时尝试并回上一页（只有确定装得下才合并，避免为消除空白页造成溢出）
+  const lastP = pages[pages.length - 1]
+  const prevP = pages[pages.length - 2]
+  if (lastP?.k === 'content' && prevP?.k === 'content') {
+    const lastChars = lastP.blocks.reduce((n, b) => n + [...blockText(b)].length, 0)
+    if (lastChars < 140 && (prevP.est || 0) + (lastP.est || 0) <= capWith * 0.98) {
+      prevP.blocks = [...prevP.blocks, ...lastP.blocks]
+      prevP.est = (prevP.est || 0) + (lastP.est || 0)
+      pages.pop()
+    }
+  }
   // 结尾页不是「空白页」：放文末金句 + 字数/页数/阅读时长，构图才完整
+  const lastPageText = (pages[pages.length - 1]?.blocks || []).map((b) => blockText(b)).join('').replace(/\s+/g, '')
   const tailQuote = (() => {
     for (let i = prose.length - 1; i >= 0; i--) {
       const b = prose[i]
@@ -707,6 +719,8 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
       const a = [...q]
       // 超长句从开头截（不从中间切），并补省略号，保证读起来是完整的半句
       if (a.length > 52) q = a.slice(0, 51).join('') + '…'
+      // 最后一句已经出现在末页正文里时，结尾页不再重复同一句
+      if (lastPageText.includes(q.replace(/\s+/g, ''))) continue
       return q
     }
     return ''

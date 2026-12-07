@@ -10,9 +10,10 @@ import { Check, ChevronDown, SkipForward, Undo2 } from 'lucide-react'
 import type { TodoItem, WorkbenchProject } from '../types'
 import type { CalendarEvent } from '../../../shared/protocol'
 import { Markdown } from './Markdown'
-import { WEEK, PRIO, prioOf, pad, fmtHM, dayStart, dueLabel, dailyDoneSeries, groupTodos, buildExecutionPlan, projectRollups } from '../logic/todo'
+import { WEEK, PRIO, prioOf, pad, fmtHM, dayStart, dueLabel, dailyDoneSeries, groupTodos, buildExecutionPlan, projectRollups, todosToMarkdown, markdownToTodos } from '../logic/todo'
 import { stripFence, parseJsonArray, normPrio, parseDue } from '../logic/todoAi'
 import { ProjectContextBar } from './ProjectContextBar'
+import { island } from '../bridge'
 import { Button, Chip, EmptyState, Group, IconButton, Segmented } from '../ui/components'
 import { Ico } from '../ui/icons'
 import { accentText, accent, accent2, fill, FS, gradient, hairline, ink, R, sem, semBg, SP, surface, text as txt, transition } from '../ui/tokens'
@@ -444,6 +445,23 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
     // 无需输入的工具直接执行
     if (tool && tool !== 'plan' && tool !== 'clarify') void runAi(tool, '')
   }
+  const importMarkdown = async (): Promise<void> => {
+    try {
+      const r = await island.openMdFile()
+      if (!r.ok || typeof r.content !== 'string') { if (r.error) flash(`导入失败：${r.error}`); return }
+      const parsed = markdownToTodos(r.content)
+      if (!parsed.length) { flash('没有找到 Markdown 复选框任务（- [ ] …）'); return }
+      p.onBulkAdd(parsed.map((x, i) => ({ text: x.text, due: x.due, priority: x.priority, tags: x.tags, subs: x.subs?.map((s, j) => ({ ...s, id: Date.now() * 10 + i * 10 + j })) })))
+      flash(`✓ 已导入 ${parsed.length} 条任务`)
+    } catch (err) { flash(`导入失败：${err instanceof Error ? err.message : String(err)}`) }
+  }
+  const exportMarkdown = async (): Promise<void> => {
+    try {
+      const r = await island.saveMdFile(todosToMarkdown(p.todos), '待办清单')
+      if (r.ok) flash(`✓ 已导出 ${p.todos.length} 条任务`)
+      else if (r.error) flash(`导出失败：${r.error}`)
+    } catch (err) { flash(`导出失败：${err instanceof Error ? err.message : String(err)}`) }
+  }
   const briefTasks = (list: TodoItem[]): string =>
     list.slice(0, 30).map((t) => `- ${t.text}${t.due ? `（截止 ${dueLabel(t.due, now).text}）` : ''}${t.priority === 1 || t.priority === 2 ? `【${prioOf(t.priority).label}】` : ''}`).join('\n') || '（无）'
 
@@ -590,10 +608,11 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
       </div>
 
       {/* AI 执行指挥条：规划、排期、风险、汇报形成闭环 */}
-      <div className="todo-ai-strip" style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 0, borderTop: `0.5px solid ${hairline(0.07)}`, borderBottom: `0.5px solid ${hairline(0.07)}` }}>
+      <div className="todo-ai-strip" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 0, borderTop: `0.5px solid ${hairline(0.07)}`, borderBottom: `0.5px solid ${hairline(0.07)}` }}>
         {([
           ['plan', '目标拆解', Ico.plan], ['schedule', '智能排期', Ico.calendar], ['focus', '今日聚焦', Ico.focus],
-          ['risk', '风险诊断', Ico.approval], ['standup', '生成站会', Ico.review], ['week', '本周计划', Ico.grid]
+          ['risk', '风险诊断', Ico.approval], ['standup', '生成站会', Ico.review], ['week', '本周计划', Ico.grid],
+          ['review', '每日复盘', Ico.review], ['diagnose', '逾期诊断', Ico.clock], ['merge', '合并建议', Ico.link], ['clarify', '目标澄清', Ico.ask]
         ] as const).map(([key, label, Icon], index) => (
           <button
             key={key}
@@ -748,6 +767,8 @@ export function TodoTab(p: TodoTabProps): React.JSX.Element {
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索…" style={{ ...inputBase, flex: 1, fontSize: FS.small, padding: '5.5px 0' }} />
           {query && <span className="hv" onClick={() => setQuery('')} style={{ cursor: 'pointer', color: ink(3), display: 'flex' }}><Ico.close size={11} strokeWidth={2} /></span>}
         </div>
+        <Chip icon={Ico.todos} onClick={() => void importMarkdown()} title="从 Markdown 复选框清单导入">导入</Chip>
+        <Chip icon={Ico.copy} onClick={() => void exportMarkdown()} title="导出为 Markdown 复选框清单">导出</Chip>
         {view === 'done' && filtered.length > 0 && (
           <Chip
             color={clearDoneArm ? sem.danger : undefined}
