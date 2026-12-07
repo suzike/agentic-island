@@ -610,7 +610,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
   }
 
   /** 选区所在正文块（优先用预览偏移消歧；跨块选区返回 null） */
-  const selBlock = (sel: string, off?: number): { idx: number; text: string } | null => {
+  const selBlock = (sel: string, off?: number): { idx: number; text: string; sub?: string } | null => {
     const doc = parseDoc(md)
     type TextBlock = Extract<import('../logic/docModel.ts').DocBlock, { k: 'p' }>
     const ok = (b: { k: string }): b is TextBlock => b.k === 'p' || b.k === 'h'
@@ -649,6 +649,16 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
         acc += len
       }
     }
+    // ①b 列表项 / 引用行：选区完整落在某一项/某一行里时，划线写回该项文本
+    for (let i = 0; i < doc.length; i++) {
+      const b = doc[i]
+      if (b.k === 'list') {
+        for (const it of b.items) if (locateInline(it.text, sel)) return { idx: i, text: it.text, sub: it.text }
+      }
+      if (b.k === 'quote') {
+        for (const line of b.lines) if (locateInline(line, sel)) return { idx: i, text: line, sub: line }
+      }
+    }
     // ② 回退：全文首个命中
     const i = findAnchorBlock(doc, sel)
     if (i < 0) return null
@@ -668,7 +678,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
   }
 
   /** 把新行内内容写回块：保留标题的 # 前缀与引用的 > 前缀，避免划线把标题降级成正文 */
-  const writeInline = (idx: number, next: string): boolean => {
+  const writeInline = (idx: number, next: string, sub?: string): boolean => {
     const doc = parseDoc(md)
     const b = doc[idx]
     if (!b) return false
@@ -680,14 +690,16 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
       change(md.slice(0, range.start) + m[1] + next + md.slice(range.end))
       return true
     }
-    if (b.k === 'p') {
-      change(md.slice(0, range.start) + next + md.slice(range.end))
+    if (b.k === 'list' || b.k === 'quote') {
+      // 只替换命中的那一项/那一行文本（块的其余内容原样保留）
+      if (!sub) return false
+      const at = raw.indexOf(sub)
+      if (at < 0) return false
+      change(md.slice(0, range.start + at) + next + md.slice(range.start + at + sub.length))
       return true
     }
-    if (b.k === 'quote') {
-      // 引用：按行加回 "> " 前缀
-      const lines = next.split('\n').map((l) => '> ' + l)
-      change(md.slice(0, range.start) + lines.join('\n') + md.slice(range.end))
+    if (b.k === 'p') {
+      change(md.slice(0, range.start) + next + md.slice(range.end))
       return true
     }
     return false
@@ -702,11 +714,11 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
     if (existing) {
       const cleared = unwrapMark(hit.text, sel)
       const next2 = cleared ? wrapMark(cleared, sel, color) : null
-      if (next2 && writeInline(hit.idx, next2)) { flash(`✓ 已改为${MARK_LABEL[color]}`); setCtxMenu(null); return }
+      if (next2 && writeInline(hit.idx, next2, hit.sub)) { flash(`✓ 已改为${MARK_LABEL[color]}`); setCtxMenu(null); return }
     }
     const next = wrapMark(hit.text, sel, color)
     if (!next) { flash('这里加不了划线（碰到 **粗体** / `代码` 的边界），可以试试少选一点'); return }
-    if (!writeInline(hit.idx, next)) { flash('这段暂不支持划线（列表/表格/代码里请用笔记）'); return }
+    if (!writeInline(hit.idx, next, hit.sub)) { flash('这段暂不支持划线（列表/表格/代码里请用笔记）'); return }
     flash(`✓ 已划${MARK_LABEL[color]}`)
     setCtxMenu(null)
   }
@@ -717,7 +729,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
     if (!hit) { flash('跨段选区暂不支持'); return }
     const next = unwrapMark(hit.text, sel)
     if (!next) { flash('选区上没有划线'); return }
-    if (!writeInline(hit.idx, next)) { flash('这段暂不支持划线'); return }
+    if (!writeInline(hit.idx, next, hit.sub)) { flash('这段暂不支持划线'); return }
     flash('✓ 已取消划线')
     setCtxMenu(null)
   }

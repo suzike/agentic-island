@@ -2,10 +2,10 @@
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const root = 'E:/Agentic_Engineering/Claude_Desktop/Vibe-Island'
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const outDir = join(root, 'out', 'audit-studio-regression')
@@ -37,7 +37,13 @@ const article = [
   '',
   '快餐内容给你一分钟一层刺激，随笔要求你在一个想法上停留二十分钟。注意力的停留时长，决定了思考的深度。',
   '',
-  '写作不是表达欲的宣泄，而是一次把模糊直觉逼成清晰判断的过程。你会在第三稿才发现自己真正想说的是什么。'
+  '写作不是表达欲的宣泄，而是一次把模糊直觉逼成清晰判断的过程。你会在第三稿才发现自己真正想说的是什么。',
+  '',
+  '## 三、三条可执行的练习',
+  '',
+  '- 短内容：每天写 20 分钟不间断',
+  '- 长随笔：每篇只讲清一个观点',
+  '- 发布前：朗读一遍再改'
 ].join('\n')
 
 const seed = {
@@ -148,6 +154,28 @@ try {
   await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').includes('在 Markdown 工作台里打开')); const pk=b&&Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); return !!pk })()`)
   await until(`[...document.querySelectorAll('textarea')].some((t) => t.value.includes('深度随笔'))`, 'studio')
   await sleep(800)
+  // ①b 列表项内划线：选区落在某一项里也要能写回（不只段落）
+  const listSel = await ev(`(() => {
+    const li=[...document.querySelectorAll('li')].find((x)=>(x.textContent||'').includes('短内容'))
+    if(!li) return false
+    const r=document.createRange(); r.selectNodeContents(li)
+    const s=getSelection(); s.removeAllRanges(); s.addRange(r)
+    // 直接在挂了 onContextMenu 的预览节点上调用处理函数（透明置顶窗里合成 contextmenu 传递不稳定）
+    const holders=[...document.querySelectorAll('div')].filter((d)=>{const pk=Object.keys(d).find((k)=>k.startsWith('__reactProps$')); return pk&&d[pk]&&typeof d[pk].onContextMenu==='function'})
+    const el=holders.find((d)=>d.textContent.includes('真正的价值创造者'))||holders[0]
+    if(!el) return { err:'no handler' }
+    const pk=Object.keys(el).find((k)=>k.startsWith('__reactProps$'))
+    el[pk].onContextMenu({ preventDefault(){}, clientX:400, clientY:300 })
+    return { hasCtx:true, holders:holders.length, tag: li.tagName }
+  })()`)
+  await sleep(500)
+  const listDbg = await ev(`(() => ({ sel: (window.getSelection()?.toString()||'').slice(0,20), menu: [...document.querySelectorAll('div')].some((d)=>d.style.position==='fixed'&&d.style.width==='288px'), colorBtns: document.querySelectorAll('button[title="重点"]').length }))()`)
+  console.log('LIST_DBG', JSON.stringify(listDbg))
+  const listClicked = await ev(`(() => { const b=[...document.querySelectorAll('button[title="重点"]')].at(-1); if(!b) return false; b.click(); return true })()`)
+  await sleep(500)
+  const listMarked = await ev(`[...document.querySelectorAll('textarea')].some((t)=>t.value.includes('- ==短内容') || t.value.includes('==短内容：一分钟一层刺激=='))`)
+  console.log('LIST_MARK', JSON.stringify({ listSel, listClicked, listMarked }))
+
   await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='阅读'); const pk=b&&Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); return !!pk })()`)
   await sleep(700)
   const swatch = await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>x.title==='雾蓝'); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk&&typeof b[pk].onClick==='function'){b[pk].onClick(new MouseEvent('click',{bubbles:true}))} else b.click(); return true })()`)

@@ -170,7 +170,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
     stats.push([String(total), '页'])
     if (page.minutes) stats.push([String(page.minutes), '分钟读完'])
     return (
-      <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+      <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{eyebrow}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
         <h1 style={{ fontSize: t.serif ? 92 : 82, lineHeight: 1.2, fontWeight: 900, letterSpacing: '-0.02em', margin: '100px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h1>
@@ -187,7 +187,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
             ))}
           </div>
         ) : null}
-        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 40, bottom: 128, fontSize: 400, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.08 : 0.04, letterSpacing: '-0.05em', pointerEvents: 'none', zIndex: 0 }}>{ghost}</div>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 40, bottom: 128, fontSize: 400, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.08 : 0.04, letterSpacing: '-0.05em', pointerEvents: 'none', zIndex: -1 }}>{ghost}</div>
         <div style={{ marginTop: 'auto', flex: 'none', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 24, position: 'relative', zIndex: 1 }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', gap: 38 }}>
@@ -217,11 +217,11 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
     stats.push([String(total), '卡片页数'])
     if (page.minutes) stats.push([String(page.minutes), '分钟读完全文'])
     return (
-      <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+      <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{series}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
         {/* 巨型「完」字水印：填满版面的编辑设计，不是空白 */}
-        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX - 26, bottom: 150, fontSize: 460, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.1 : 0.055, letterSpacing: '-0.04em', pointerEvents: 'none', zIndex: 0 }}>完</div>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX - 26, bottom: 150, fontSize: 460, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.1 : 0.055, letterSpacing: '-0.04em', pointerEvents: 'none', zIndex: -1 }}>完</div>
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 56, position: 'relative', zIndex: 1 }}>
           {page.quote ? (
             <div style={{ position: 'relative', paddingLeft: 30, borderLeft: `4px solid ${t.accent}`, maxWidth: '92%' }}>
@@ -256,7 +256,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
 
   // 内容页
   return (
-    <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+    <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flex: 'none', gap: 16 }}>
         <span style={{ fontSize: 26, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '76%' }}>{series}</span>
         <span style={{ fontSize: 22, letterSpacing: 3, color: t.sub, fontWeight: 600, flex: 'none', whiteSpace: 'nowrap' }}>{t.id === 'paper' ? 'READING' : t.id === 'signal' ? 'BRIEF' : t.id === 'ink' ? 'NOTE' : 'ESSAY'}</span>
@@ -632,7 +632,8 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       }
       let fontCss = ''
       try { fontCss = await Promise.race([inlineFonts(), new Promise<string>((_, rej) => setTimeout(() => rej(new Error('字体内嵌超时')), 20000))]) } catch { fontCss = '' }
-      if (!fontCss) setExportMsg('⚠ 字体未能内嵌，将用回退字体导出…')
+      // 警告要留到最终文案里：进度消息会覆盖中途的 setExportMsg
+      const fontWarn = !fontCss
       const seriesName = usingFull ? fullPages.series : (script?.series || '卡片')
       // 文件名带时间戳：换主题重导、同名文章不会再静默覆盖旧文件
       const stamp = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/[\/\s:]/g, '')
@@ -654,7 +655,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             if (r.width >= W * 2 * 0.98 && r.height >= H * 2 * 0.98) saved.push(r.path)
             else failed.push(`第 ${i + 1} 页尺寸异常：${r.width}×${r.height}`)
           } else if (r.ok && r.path) {
-            failed.push(`第 ${i + 1} 页无法读回尺寸，已按失败处理（${r.path.split(/[\/]/).pop()}）`)
+            failed.push(`第 ${i + 1} 页无法读回尺寸，已按失败处理（${r.path.slice(dirOf(r.path).length + 1)}）`)
           } else failed.push(`第 ${i + 1} 页保存失败：${r.error || '未知错误'}`)
         } catch (err) {
           failed.push(`第 ${i + 1} 页渲染失败：${err instanceof Error ? err.message : String(err)}`)
@@ -662,7 +663,8 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       }
       setPaths(saved)
       const head = saved.length ? `✓ 已导出 ${saved.length} 张到「图片/Agentic-Island」` : '没有导出任何卡片'
-      setExportMsg(failed.length ? `${head}；${failed.length} 页跳过（${failed[0]}${failed.length > 1 ? ' 等' : ''}）` : head)
+      const warn = fontWarn ? '（⚠ 字体未能内嵌，已用回退字体）' : ''
+      setExportMsg(failed.length ? `${head}${warn}；${failed.length} 页跳过（${failed[0]}${failed.length > 1 ? ' 等' : ''}）` : `${head}${warn}`)
     } catch (err) {
       setExportMsg(`导出失败：${err instanceof Error ? err.message : String(err)}`)
     } finally { setExporting(false) }

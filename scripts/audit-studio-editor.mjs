@@ -2,10 +2,10 @@
 import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const root = 'E:/Agentic_Engineering/Claude_Desktop/Vibe-Island'
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const electron = join(root, 'node_modules', 'electron', 'dist', 'electron.exe')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const outDir = join(root, 'out', 'audit-studio-editor')
