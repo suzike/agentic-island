@@ -225,14 +225,16 @@ const READ_OVERLAY_PAPERS: Array<{ id: string; label: string; bg: string | null;
 ]
 
 /** 金句海报的视觉语言：6 套风格（不只跟随便签色），横版/竖版两种画幅 */
-type PosterStyleId = 'dusk' | 'paper' | 'ink' | 'cream' | 'sea' | 'signal'
+type PosterStyleId = 'dusk' | 'paper' | 'ink' | 'cream' | 'sea' | 'signal' | 'editorial' | 'letter'
 const POSTER_STYLES: Array<{ id: PosterStyleId; label: string; hint: string }> = [
   { id: 'dusk', label: '暮色', hint: '便签色渐变 + 白色大字' },
   { id: 'paper', label: '宣纸', hint: '暖纸 + 衬线 + 朱砂印章' },
   { id: 'ink', label: '墨黑', hint: '黑底 + 金线细框' },
   { id: 'cream', label: '奶油', hint: '奶油纸 + 赭石竖线' },
   { id: 'sea', label: '海盐', hint: '雾青底 + 青绿圆光' },
-  { id: 'signal', label: '信号', hint: '档案白 + 电蓝刻度' }
+  { id: 'signal', label: '信号', hint: '档案白 + 电蓝刻度' },
+  { id: 'editorial', label: '杂志', hint: '编辑排版 + 大标题 + 松绿点睛' },
+  { id: 'letter', label: '信笺', hint: '米色信纸 + 横线 + 棕墨' }
 ]
 
 export function NotesTab(p: NotesTabProps): React.JSX.Element {
@@ -352,7 +354,9 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
   const [toolBusy, setToolBusy] = useState('')
   const [toolOut, setToolOut] = useState('')
   const [topicQ, setTopicQ] = useState('')
-  const [poster, setPoster] = useState<{ note: StickyNote; quote: string } | null>(null)
+  const [poster, setPoster] = useState<{ title: string; emoji: string; items: string[] } | null>(null)
+  const [posterIdx, setPosterIdx] = useState(0)
+  const [posterDraft, setPosterDraft] = useState('')
   const [posterStyle, setPosterStyle] = useState<PosterStyleId>('dusk')
   const [posterTall, setPosterTall] = useState(false)
   /** 海报用内置子集字体：canvas 不会等 @font-face，必须显式 load 后重绘一次 */
@@ -454,47 +458,126 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
     // id=null：这是新文档，工作台保存时走新增分支（曾用 Date.now() 伪造 id，结果永远落不进便签库）
     p.onOpenStudio({ id: null as unknown as number, emoji: '📚', title: `合集 · ${tagFilter}`, md, color: 'violet', tags: [tagFilter], createdAt: now, updatedAt: now })
   }
-  // 金句海报：AI 提金句 → canvas 渲染；没有模型时本地挑一句（海报不该是「配了模型才能用」）
-  const makePoster = async (n: StickyNote): Promise<void> => {
-    const local = ((): string => {
-      const body = aiText(n.md)
-      const sents = body.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter((x) => {
-        const len = [...x].length
-        return len >= 8 && len <= 46
-      })
-      if (!sents.length) return [...body.trim()].slice(0, 40).join('')
-      const score = (x: string): number => {
-        let v = 0
-        if (/[0-9]/.test(x)) v += 2
-        if (/[，、：]/.test(x)) v += 1
-        if (/(真正|本质|关键|必须|永远|其实|不要|才是|唯一|代价|自由|选择|野心|瓶颈)/.test(x)) v += 3
-        if ([...x].length > 32) v -= 1
-        return v
+  /** 本地金句候选：按长度/标点/信号词打分，取前 N 句（无模型也能出 10 张） */
+  const localQuotes = (md: string, max = 10): string[] => {
+    const body = aiText(md)
+    const sents = body.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter((x) => {
+      const len = [...x].length
+      return len >= 8 && len <= 46
+    })
+    const score = (x: string): number => {
+      let v = 0
+      if (/[0-9]/.test(x)) v += 2
+      if (/[，、：]/.test(x)) v += 1
+      if (/(真正|本质|关键|必须|永远|其实|不要|才是|唯一|代价|自由|选择|野心|瓶颈)/.test(x)) v += 3
+      if ([...x].length > 32) v -= 1
+      return v
+    }
+    const uniq = Array.from(new Set(sents))
+    uniq.sort((a, b) => score(b) - score(a))
+    const out = uniq.slice(0, max)
+    if (!out.length) {
+      const whole = [...body.trim()].slice(0, 46).join('')
+      if (whole) out.push(whole)
+    }
+    return out
+  }
+
+  /** 自由海报：把一段文字按段落/句子拆成多张（每张 ≤160 字；列表行 5 行一组） */
+  const splitPosterText = (text: string): string[] => {
+    const normalized = text.split(String.fromCharCode(13)).join('')
+    const blocks = normalized.split(new RegExp(String.fromCharCode(10) + '{2,}')).map((b) => b.trim()).filter(Boolean)
+    const out: string[] = []
+    for (const block of blocks) {
+      const lines = block.split(String.fromCharCode(10)).map((l) => l.trim()).filter(Boolean)
+      const isList = lines.length >= 2 && lines.every((l) => /^[-•*]\s+|^\d+[.)、]\s+/.test(l))
+      if (isList) {
+        for (let i = 0; i < lines.length; i += 5) out.push(lines.slice(i, i + 5).join(String.fromCharCode(10)))
+        continue
       }
-      return sents.sort((a, b) => score(b) - score(a))[0]
-    })()
+      const sents = block.split(/(?<=[。！？!?；;])/).map((x) => x.trim()).filter(Boolean)
+      let cur = ''
+      for (const sen of sents.length ? sents : [block]) {
+        if (cur && [...(cur + sen)].length > 150) { out.push(cur.trim()); cur = '' }
+        if ([...sen].length > 150) {
+          let rest = sen
+          while ([...rest].length > 150) { out.push([...rest].slice(0, 150).join('')); rest = [...rest].slice(150).join('') }
+          cur = rest
+        } else cur += sen
+      }
+      if (cur.trim()) out.push(cur.trim())
+    }
+    return out.slice(0, 20)
+  }
+
+  // 金句海报：AI 提 10 句 → 每句一张，可挑
+  const makePoster = async (n: StickyNote): Promise<void> => {
+    const local = localQuotes(n.md, 10)
     try {
-      const r = await p.onAI('从下面的内容里选出最有力量的一句金句（≤40 字），只输出这一句，不带引号。', aiText(n.md).slice(0, 3000))
-      const q = r.ok && r.text ? r.text.trim().split(String.fromCharCode(10))[0].slice(0, 60) : local
-      if (!q) { flash('这条便签还没有可以作海报的正文'); return }
-      if (!(r.ok && r.text)) flash('未配置模型：已本地选取一句金句')
-      setPoster({ note: n, quote: q })
+      const r = await p.onAI('从下面的内容里提炼最多 10 句最有力量的金句，每句一行，只输出金句，不带序号、不带引号，每句不超过 40 字。', aiText(n.md).slice(0, 12000))
+      const rawLines = r.ok && r.text
+        ? r.text.split(String.fromCharCode(10)).map((l) => l.replace(/^[\s>\-•*\d.、)]+/, '').replace(/^["“]|["”]$/g, '').trim()).filter((l) => [...l].length >= 6 && [...l].length <= 60)
+        : []
+      const uniq = Array.from(new Set(rawLines)).slice(0, 10)
+      const items = uniq.length >= 2 ? uniq : local
+      if (!items.length) { flash('这条便签还没有可以作海报的正文'); return }
+      if (uniq.length < 2) flash(`已本地提炼 ${items.length} 句金句（模型未返回足够内容）`)
+      setPoster({ title: n.title, emoji: n.emoji, items })
+      setPosterIdx(0)
+      setPosterDraft(items.join(String.fromCharCode(10)))
     } catch {
-      if (local) { setPoster({ note: n, quote: local }); flash('AI 不可用：已本地选取一句金句') }
-      else flash('提取金句失败')
+      if (local.length) {
+        setPoster({ title: n.title, emoji: n.emoji, items: local })
+        setPosterIdx(0)
+        setPosterDraft(local.join(String.fromCharCode(10)))
+        flash(`AI 不可用：已本地提炼 ${local.length} 句金句`)
+      } else flash('提取金句失败')
     }
   }
+
+  /** 独立海报：粘贴/手写文字 → 自动分页 */
+  const openPosterStudio = (): void => {
+    setPoster({ title: '自由海报', emoji: '✍️', items: [] })
+    setPosterIdx(0)
+    setPosterDraft('')
+  }
+
+  const applyPosterDraft = (): void => {
+    if (!poster) return
+    const items = splitPosterText(posterDraft)
+    if (!items.length) { flash('先粘贴或写一点文字'); return }
+    setPoster({ ...poster, items })
+    setPosterIdx(0)
+    flash(`✓ 已分页 ${items.length} 张`)
+  }
+
+  /** 保存全部海报：逐张渲染并落到图片目录（不走原生保存框，避免每张弹一次） */
+  const saveAllPosters = async (): Promise<void> => {
+    if (!poster?.items.length) { flash('还没有生成海报'); return }
+    const stamp = Date.now().toString(36)
+    let ok = 0
+    for (let i = 0; i < poster.items.length; i++) {
+      try {
+        const url = renderPoster(poster.items[i], poster.title, poster.emoji, i + 1, poster.items.length)
+        const r = await island.saveImageQuick(url, `金句_${(poster.title || '自由海报').slice(0, 10)}_${stamp}_${String(i + 1).padStart(2, '0')}`, 'png')
+        if (r.ok) ok++
+      } catch { /* 单张失败不中断 */ }
+    }
+    flash(ok ? `✓ 已保存 ${ok}/${poster.items.length} 张海报` : '保存失败')
+  }
+
   /** 金句海报渲染：6 套视觉语言 × 横/竖两画幅（不是只跟随便签色） */
-  const renderPoster = (): string => {
-    if (!poster) return ''
+  /** 金句海报渲染：6 套视觉语言 × 横/竖画幅；支持单句、段落与列表三种布局 */
+  const renderPoster = (text: string, title: string, emoji: string, pageNo = 1, total = 1): string => {
+    if (!text.trim()) return ''
     const W = 1080
     const H = posterTall ? 1440 : 720
     const c = document.createElement('canvas'); c.width = W; c.height = H
     const ctx = c.getContext('2d')!
-    const h = colorOf(poster.note.color)
+    const h = 210
     const okl = (l: number, ch: number): string => `oklch(${l} ${ch} ${h})`
     const sid = posterStyle
-    const serif = sid === 'paper' || sid === 'cream' || sid === 'ink'
+    const serif = sid === 'paper' || sid === 'cream' || sid === 'ink' || sid === 'editorial' || sid === 'letter'
     const font = (weight: number, size: number): string => `${weight} ${size}px ${serif ? '"NotoSerifSC","SimSun",serif' : '"NotoSansSC","Microsoft YaHei",sans-serif'}`
     let ink = '#f4f1e8'
     let sub = 'rgba(244,241,232,.55)'
@@ -520,14 +603,12 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       ctx.fillStyle = 'rgba(47,42,36,.18)'
       ctx.fillRect(pad - 26, 62, W - (pad - 26) * 2, 1)
       ctx.fillRect(pad - 26, H - 62, W - (pad - 26) * 2, 1)
-      // 纸纹噪点：固定伪随机，导出可复现
       let seed = 20261206
       const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
       for (let i = 0; i < 900; i++) {
         ctx.fillStyle = `rgba(120,100,70,${0.02 + rnd() * 0.03})`
         ctx.fillRect(rnd() * W, rnd() * H, 2, 2)
       }
-      // 朱砂印章
       ctx.fillStyle = '#b5322a'; ctx.fillRect(W - pad - 60, H - pad - 72, 64, 64)
       ctx.fillStyle = '#fff'; ctx.font = font(700, 34); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.fillText('摘', W - pad - 28, H - pad - 40)
@@ -542,58 +623,181 @@ export function NotesTab(p: NotesTabProps): React.JSX.Element {
       const glow = ctx.createRadialGradient(W * 0.82, H * 0.2, 20, W * 0.82, H * 0.2, posterTall ? 460 : 360)
       glow.addColorStop(0, 'rgba(46,125,122,.18)'); glow.addColorStop(1, 'rgba(46,125,122,0)')
       ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H)
-    } else {
+    } else if (sid === 'signal') {
       ctx.fillStyle = '#f5f6f2'; ctx.fillRect(0, 0, W, H)
       ink = '#1e2731'; sub = '#6b7784'; accent = '#2f5ea7'
       ctx.fillStyle = accent
       for (let i = 0; i < 3; i++) ctx.fillRect(W - pad - i * 14, 64 + (i % 2) * 6, 2, 22)
       ctx.fillStyle = 'rgba(30,39,49,.12)'
       for (let i = 0; i < 7; i++) ctx.fillRect(pad, H - 96 - i * 9, 26, 1)
+    } else if (sid === 'editorial') {
+      ctx.fillStyle = '#faf9f6'; ctx.fillRect(0, 0, W, H)
+      ink = '#1a1a1a'; sub = '#737373'; accent = '#0e7d5e'
+      ctx.fillStyle = 'rgba(26,26,26,.16)'
+      ctx.fillRect(pad, pad + 34, W - pad * 2, 1)
+      ctx.fillRect(pad, H - pad - 34, W - pad * 2, 1)
+      ctx.fillStyle = 'rgba(14,125,94,.5)'
+      ctx.fillRect(pad, H - pad - 70, 46, 3)
+    } else {
+      ctx.fillStyle = '#f4efe4'; ctx.fillRect(0, 0, W, H)
+      ink = '#2b2620'; sub = '#7a6a52'; accent = '#8a5a2b'
+      ctx.fillStyle = 'rgba(43,38,32,.07)'
+      for (let y = pad + 90; y < H - pad - 40; y += 44) ctx.fillRect(pad, y, W - pad * 2, 1)
+      ctx.fillStyle = 'rgba(43,38,32,.2)'
+      ctx.fillRect(W - pad - 90, pad, 1, 54)
     }
 
-    ctx.textAlign = align
-    const x = align === 'center' ? W / 2 : pad
-    // 引号
+    // 视觉层：巨型首字水印 + 竖排刊名（杂志脊标）
+    const ghostChar = [...text.trim()][0] || '摘'
+    ctx.save()
+    ctx.globalAlpha = sid === 'ink' ? 0.1 : 0.055
     ctx.fillStyle = accent
-    ctx.font = font(700, posterTall ? 150 : 120)
-    ctx.globalAlpha = 0.9
-    ctx.fillText('“', align === 'center' ? W / 2 : pad - 8, posterTall ? 250 : 196)
-    ctx.globalAlpha = 1
-    // 正文：按画幅留白手动换行
-    const qSize = posterTall ? (serif ? 62 : 58) : (serif ? 54 : 50)
-    ctx.font = font(serif ? 600 : 700, qSize)
+    ctx.font = font(900, 380)
+    ctx.textAlign = 'right'
+    ctx.fillText(ghostChar, W - pad + 20, H - 30)
+    ctx.restore()
+    ctx.save()
+    ctx.translate(30, H / 2)
+    ctx.rotate(Math.PI / 2)
+    ctx.fillStyle = sub
+    ctx.globalAlpha = 0.65
+    ctx.font = font(500, 16)
+    const spineCtx = ctx as unknown as { letterSpacing: string }
+    try { spineCtx.letterSpacing = '4px' } catch { /* 老内核忽略 */ }
+    ctx.textAlign = 'center'
+    ctx.fillText('AGENTIC ISLAND · NOTES', 0, 0)
+    ctx.restore()
+
+    const rawLines = text.split(String.fromCharCode(10)).map((l) => l.trim()).filter(Boolean)
+    const isList = rawLines.length >= 2 && rawLines.every((l) => /^[-•*] |^[0-9]+[.)、] /.test(l))
+    const items = rawLines.map((l) => l.replace(/^[-•*] /, '').replace(/^[0-9]+[.)、] /, '').trim()).filter(Boolean)
     const maxW = W - pad * 2
-    const lines: string[] = []
-    let cur = ''
-    for (const ch of [...poster.quote]) {
-      const next = cur + ch
-      if (ctx.measureText(next).width > maxW && cur) { lines.push(cur); cur = ch } else cur = next
+    const wrap = (value: string, f: string, width: number): string[] => {
+      ctx.font = f
+      const out: string[] = []
+      let cur = ''
+      for (const ch of [...value]) {
+        const next = cur + ch
+        if (ctx.measureText(next).width > width && cur) { out.push(cur); cur = ch } else cur = next
+      }
+      if (cur) out.push(cur)
+      return out
     }
-    if (cur) lines.push(cur)
-    const lineH = qSize * 1.42
-    let y = posterTall ? Math.max(360, (H - lines.length * lineH) / 2 + qSize * 0.2) : 300
-    ctx.fillStyle = ink
-    for (const line of lines.slice(0, posterTall ? 12 : 6)) { ctx.fillText(line, x, y); y += lineH }
+    const spaced = (value: string, size: number, color: string, x: number, y: number): void => {
+      ctx.save()
+      ctx.fillStyle = color
+      ctx.font = font(700, size)
+      const anyCtx = ctx as unknown as { letterSpacing: string }
+      try { anyCtx.letterSpacing = '5px' } catch { /* 老内核忽略 */ }
+      ctx.textAlign = 'left'
+      ctx.fillText(value, x, y)
+      try { anyCtx.letterSpacing = '0px' } catch { /* 老内核忽略 */ }
+      ctx.restore()
+    }
+    const topY = (): number => {
+      ctx.fillStyle = accent
+      ctx.fillRect(pad - 18, pad + 4, 9, 9)
+      spaced('摘录 · NOTES', 20, accent, pad, pad + 14)
+      ctx.fillStyle = sid === 'dusk' || sid === 'ink' ? 'rgba(255,255,255,.22)' : 'rgba(0,0,0,.14)'
+      ctx.fillRect(pad, pad + 30, maxW, 1)
+      return pad + 74
+    }
+    const pageTag = (): void => {
+      ctx.save()
+      ctx.textAlign = 'right'
+      ctx.fillStyle = sub
+      ctx.font = font(500, 20)
+      ctx.fillText(String(pageNo).padStart(2, '0') + ' / ' + String(total).padStart(2, '0'), W - pad, H - pad + 2)
+      ctx.restore()
+    }
+
+    if (isList && items.length) {
+      const top = topY()
+      const fsz = items.length <= 3 ? 48 : items.length <= 5 ? 42 : 36
+      ctx.textAlign = 'left'
+      let y = top + 26
+      for (let i = 0; i < items.length; i++) {
+        ctx.fillStyle = accent
+        ctx.font = font(800, fsz * 0.7)
+        ctx.fillText(String(i + 1).padStart(2, '0'), pad, y)
+        ctx.fillStyle = ink
+        const lines = wrap(items[i], font(serif ? 600 : 700, fsz), maxW - 74)
+        ctx.font = font(serif ? 600 : 700, fsz)
+        for (const line of lines) { ctx.fillText(line, pad + 74, y); y += fsz * 1.58 }
+        y += fsz * 0.5
+      }
+    } else {
+      const para = rawLines.join(' ')
+      const len = [...para].length
+      const sentenceMatch = para.match(/^[^。！？!?]+[。！？!?]?/)
+      const head = (sentenceMatch ? sentenceMatch[0] : para).trim()
+      if (len <= 54) {
+        const top = topY()
+        const qSize = len <= 24 ? (posterTall ? 92 : 84) : (posterTall ? 74 : 66)
+        const qFont = font(serif ? 600 : 700, qSize)
+        const lines = wrap(para, qFont, maxW)
+        ctx.font = qFont
+        ctx.textAlign = align
+        const x = align === 'center' ? W / 2 : pad
+        let y = Math.max(top + 50, (H - lines.length * qSize * 1.42) / 2 + qSize * 0.35)
+        ctx.fillStyle = ink
+        for (const line of lines) { ctx.fillText(line, x, y); y += qSize * 1.42 }
+        ctx.fillStyle = accent
+        ctx.font = font(700, posterTall ? 120 : 96)
+        ctx.globalAlpha = 0.9
+        ctx.fillText('“', align === 'center' ? W / 2 : pad - 6, top + 46)
+        ctx.globalAlpha = 1
+      } else {
+        const top = topY()
+        const headLen = [...head].length
+        const hSize = headLen <= 16 ? (posterTall ? 68 : 60) : headLen <= 28 ? (posterTall ? 58 : 52) : (posterTall ? 48 : 44)
+        const hLines = wrap(head, font(700, hSize), maxW)
+        let y = top + 26
+        ctx.textAlign = 'left'
+        ctx.fillStyle = ink
+        ctx.font = font(700, hSize)
+        for (const line of hLines.slice(0, 3)) { ctx.fillText(line, pad, y); y += hSize * 1.36 }
+        y += 22
+        ctx.fillStyle = accent
+        ctx.fillRect(pad, y, 64, 5)
+        y += 34
+        const rest = para.slice(head.length).trim()
+        if (rest) {
+          const bSize = posterTall ? 33 : 29
+          const bFont = font(400, bSize)
+          ctx.fillStyle = sub
+          ctx.font = bFont
+          const bLines = wrap(rest, bFont, maxW)
+          for (const line of bLines.slice(0, posterTall ? 12 : 7)) { ctx.fillText(line, pad, y); y += bSize * 1.72 }
+        }
+      }
+    }
+    pageTag()
+
     // 出处与品牌
+    ctx.textAlign = align
+    const ax = align === 'center' ? W / 2 : pad
     ctx.fillStyle = sub
     ctx.font = font(400, 25)
-    const attrRaw = `—— ${poster.note.title}`
-    const attrMax = sid === 'paper' ? 24 : 34
+    const attrRaw = `—— ${emoji} ${title}`
+    const attrMax = sid === 'paper' ? 22 : 30
     const attrChars = [...attrRaw]
-    ctx.fillText(attrChars.length > attrMax ? attrChars.slice(0, attrMax).join('') + '…' : attrRaw, x, H - (posterTall ? 190 : 110))
+    ctx.fillText(attrChars.length > attrMax ? attrChars.slice(0, attrMax).join('') + '…' : attrRaw, ax, H - (posterTall ? 190 : 108))
     ctx.fillStyle = accent
     ctx.font = font(600, 21)
-    ctx.fillText('AGENTIC ISLAND · 灵感便签', x, H - (posterTall ? 140 : 62))
+    ctx.fillText('AGENTIC ISLAND · 金句海报', ax, H - (posterTall ? 140 : 62))
     if (posterTall) {
       ctx.fillStyle = sub
       ctx.font = font(400, 19)
-      ctx.fillText([poster.note.emoji, poster.note.tags.slice(0, 2).join(' · ') || '随手记'].filter(Boolean).join(' '), x, H - 100)
+      ctx.fillText('自由排版 · 复制文字即可生成', ax, H - 100)
     }
     return c.toDataURL('image/png')
   }
 
+
   /** 海报 dataURL 只在海报/风格/画幅/字体就绪变化时重算：渲染体里直接 toDataURL 会让每次重渲染都跑 PNG 编码 */
-  const posterUrl = useMemo(() => (poster ? renderPoster() : ''), [poster, posterStyle, posterTall, posterFonts])
+  const posterText = poster?.items[posterIdx] || ''
+  const posterUrl = useMemo(() => (poster && posterText ? renderPoster(posterText, poster.title, poster.emoji, posterIdx + 1, poster.items.length) : ''), [poster, posterIdx, posterStyle, posterTall, posterFonts])
 
   // ===== AI 工具箱（全库级）=====
   const runTool = async (key: string): Promise<void> => {
@@ -1372,6 +1576,7 @@ ${n.md}`
             setShowIdx(0); setShowOpen(true)
           }, false],
           [BarChart3, '统计', '创作热力图 / 标签分布', () => setStatsOpen((v) => !v), statsOpen],
+          [Image, '自由海报', '粘贴或手写文字，自动分页成杂志级金句海报', openPosterStudio, !!poster],
           [Wand2, 'AI 工具箱', '全库级 AI：洞察/碰撞/体检/批量整理…', () => setToolsOpen((v) => !v), toolsOpen],
           [Settings2, `管理工具 ${NOTE_POWER_ACTIONS.length}`, '批量规范、质量审计、索引、洞察和结构化导出', () => setPowerOpen((v) => !v), powerOpen]
         ] as [LucideIcon, string, string, () => void, boolean][]).map(([Icon, label, title, fn, active]) => (
@@ -2011,30 +2216,51 @@ ${n.md}`
         )
       })())}
 
-      {/* 金句海报预览 + 样式/画幅切换 + 保存 */}
-      {poster && toBody((() => {
-        const url = posterUrl
-        return (
-          <motion.div data-solid onMouseDown={() => setPoster(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 232, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
-            <motion.img onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" src={url} alt="金句海报" style={{ maxWidth: 'min(620px, 84vw)', maxHeight: '58vh', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
-            <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 'min(700px, 90vw)' }}>
-              <span style={{ ...text.overline(), fontSize: 9, marginRight: 3 }}>风格</span>
-              {POSTER_STYLES.map((ps) => (
-                <Chip key={ps.id} active={posterStyle === ps.id} title={ps.hint} onClick={() => setPosterStyle(ps.id)} style={{ fontSize: 10 }}>{ps.label}</Chip>
-              ))}
-              <span style={{ width: 1, height: 16, background: hairline(0.18), margin: '0 5px' }} />
-              <Chip active={!posterTall} onClick={() => setPosterTall(false)} style={{ fontSize: 10 }}>横版 3:2</Chip>
-              <Chip active={posterTall} onClick={() => setPosterTall(true)} style={{ fontSize: 10 }}>竖版 3:4</Chip>
+      {/* 金句海报工坊：左侧粘贴/编辑 + 分页列表，右侧预览 + 风格 + 保存全部 */}
+      {poster && toBody(
+        <motion.div data-solid onMouseDown={() => setPoster(null)} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.15 }} style={{ position: 'fixed', inset: 0, zIndex: 232, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .7)', backdropFilter: 'blur(6px)' }}>
+          <motion.div onMouseDown={(e) => e.stopPropagation()} variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(1080px, 95vw)', maxHeight: '88vh', display: 'flex', gap: 14, padding: 14, borderRadius: R.overlay, ...surface.overlay() }}>
+            <div style={{ width: 300, flex: 'none', display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Image size={14} strokeWidth={2} style={{ color: accentText() }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ ...text.subtitle(), fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{poster.title}</div>
+                  <div style={{ ...text.faint(), fontSize: 9.5 }}>{poster.items.length} 张 · 每张一句话</div>
+                </div>
+                <Act icon={X} title="关闭" onClick={() => setPoster(null)} color={ink(3)} />
+              </div>
+              <textarea value={posterDraft} onChange={(e) => setPosterDraft(e.target.value)} placeholder="粘贴或手写文字… 空行分段，自动拆成多张" className="ai-scroll" style={{ flex: 1, minHeight: 150, resize: 'none', ...surface.inset(), padding: '9px 10px', color: ink(1), fontSize: 12, lineHeight: 1.7, border: 'none', outline: 'none', fontFamily: 'inherit' }} />
+              <Button sm variant="primary" icon={Wand2} onClick={applyPosterDraft}>生成 / 更新分页</Button>
+              <div className="ai-scroll" style={{ maxHeight: 210, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {poster.items.map((it, i) => (
+                  <button key={i} type="button" onClick={() => setPosterIdx(i)} style={{ textAlign: 'left', padding: '6px 8px', borderRadius: R.sm, border: posterIdx === i ? `0.5px solid ${accent(0.7, 0.4)}` : 'none', background: posterIdx === i ? semBg(accent(), 0.18) : fill(2), color: ink(1), fontSize: 10.5, cursor: 'pointer', fontFamily: 'inherit', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{String(i + 1).padStart(2, '0')} · {it.split(String.fromCharCode(10)).join(' / ').slice(0, 18)}</button>
+                ))}
+              </div>
             </div>
-            {posterFontWarn && <div onMouseDown={(e) => e.stopPropagation()} style={{ fontSize: 9.5, color: sem.warn }}>⚠ 内置字体未加载，导出将使用系统字体</div>}
-            <div onMouseDown={(e) => e.stopPropagation()} style={{ display: 'flex', gap: 10 }}>
-              <Button icon={Copy} onClick={() => { island.copyImage(url).then((r) => flash(r.ok ? '✓ 海报已复制' : `复制失败：${r.error || '未知错误'}`)).catch(() => flash('复制失败')) }}>复制</Button>
-              <Button variant="primary" icon={Save} onClick={() => { void island.saveImage(url, `金句_${poster.note.title.slice(0, 10)}`).then((r) => flash(r.ok ? '✓ 已保存海报' : r.canceled ? '已取消保存' : `保存失败：${r.error || '未知错误'}`)).catch(() => flash('保存失败')) }}>保存 PNG</Button>
-              <Button onClick={() => setPoster(null)}>关闭</Button>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+              {posterUrl
+                ? <img src={posterUrl} alt="金句海报" style={{ maxWidth: 'min(560px, 58vw)', maxHeight: '54vh', borderRadius: R.lg, boxShadow: '0 16px 50px rgba(0,0,0,.5)' }} />
+                : <div style={{ flex: 1, display: 'grid', placeItems: 'center', color: ink(3), fontSize: 11 }}>在左侧粘贴文字，点「生成 / 更新分页」</div>}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'center', maxWidth: 'min(720px, 90vw)' }}>
+                <span style={{ ...text.overline(), fontSize: 9, marginRight: 3 }}>风格</span>
+                {POSTER_STYLES.map((ps) => (
+                  <Chip key={ps.id} active={posterStyle === ps.id} title={ps.hint} onClick={() => setPosterStyle(ps.id)} style={{ fontSize: 10 }}>{ps.label}</Chip>
+                ))}
+                <span style={{ width: 1, height: 16, background: hairline(0.18), margin: '0 5px' }} />
+                <Chip active={!posterTall} onClick={() => setPosterTall(false)} style={{ fontSize: 10 }}>横版 3:2</Chip>
+                <Chip active={posterTall} onClick={() => setPosterTall(true)} style={{ fontSize: 10 }}>竖版 3:4</Chip>
+              </div>
+              {posterFontWarn && <div style={{ fontSize: 9.5, color: sem.warn }}>⚠ 内置字体未加载，导出将使用系统字体</div>}
+              <div style={{ display: 'flex', gap: 10 }}>
+                <Button icon={Copy} disabled={!posterUrl} onClick={() => { void island.copyImage(posterUrl).then((r) => flash(r.ok ? '✓ 当前海报已复制' : `复制失败：${r.error || '未知错误'}`)).catch(() => flash('复制失败')) }}>复制当前</Button>
+                <Button variant="primary" icon={Save} disabled={!posterUrl} onClick={() => { void island.saveImageQuick(posterUrl, `金句_${(poster.title || '自由海报').slice(0, 10)}_${posterIdx + 1}`, 'png').then((r) => flash(r.ok ? '✓ 当前海报已保存' : `保存失败：${r.error || '未知错误'}`)).catch(() => flash('保存失败')) }}>保存当前</Button>
+                <Button icon={Download} disabled={!poster.items.length} onClick={() => void saveAllPosters()}>保存全部</Button>
+                <Button onClick={() => setPoster(null)}>关闭</Button>
+              </div>
             </div>
           </motion.div>
-        )
-      })())}
+        </motion.div>
+      )}
     </div>
   )
 }

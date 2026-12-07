@@ -128,27 +128,41 @@ try {
   await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>x.title==='关闭'); if(b) b.click(); return true })()`)
   await sleep(600)
 
-  // ①b 金句海报：无模型本地提句 → 6 风格 + 横竖画幅
-  const posterClick = await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').includes('金句海报')); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk&&typeof b[pk].onClick==='function'){b[pk].onClick(new MouseEvent('click',{bubbles:true}));return true} b.click(); return true })()`)
-  await until(`!!document.querySelector('img[alt="金句海报"]')`, '海报未打开', 80)
+  // ②c 金句海报：本地提 10 句 → 多张可挑 → 保存全部
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').startsWith('金句海报（')); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); else b.click(); return true })()`)
+  await until(`!!document.querySelector('img[alt="金句海报"]')`, '海报工坊未打开', 100)
+  await sleep(700)
+  const multi1 = await ev(`(() => { const img=document.querySelector('img[alt="金句海报"]'); const chips=[...document.querySelectorAll('button')].filter((b)=>/^[0-9]{2} · /.test((b.textContent||'').trim())); return { chips: chips.length, w: img.naturalWidth, h: img.naturalHeight, first: chips[0]?(chips[0].textContent||'').slice(0,20):'' } })()`)
+  console.log('POSTERS', JSON.stringify(multi1))
+  const switched = await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>/^02 · /.test((x.textContent||'').trim())); if(!b) return false; b.click(); return true })()`)
   await sleep(500)
-  const poster1 = await ev(`(() => { const img=document.querySelector('img[alt="金句海报"]'); const chips=[...document.querySelectorAll('button')].map((b)=>b.textContent||'').filter((t)=>['暮色','宣纸','墨黑','奶油','海盐','信号','横版 3:2','竖版 3:4'].includes(t)); return { w: img.naturalWidth, h: img.naturalHeight, chips, click: ${posterClick} } })()`)
-  console.log('POSTER', JSON.stringify(poster1))
-  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='宣纸'); if(b) b.click(); return !!b })()`)
-  await sleep(400)
-  await shot('poster-paper.png')
-  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='竖版 3:4'); if(b) b.click(); return !!b })()`)
+  const multi2 = await ev(`(() => { const img=document.querySelector('img[alt="金句海报"]'); return { srcTail: (img.src||'').slice(-40), w: img.naturalWidth } })()`)
+  console.log('POSTER_SWITCH', JSON.stringify(multi2))
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='杂志'); if(b) b.click(); return !!b })()`)
   await sleep(500)
-  const poster2 = await ev(`(() => { const img=document.querySelector('img[alt="金句海报"]'); return { w: img.naturalWidth, h: img.naturalHeight } })()`)
-  console.log('POSTER_TALL', JSON.stringify(poster2))
-  await shot('poster-tall.png')
-  // 复制海报 → 剪贴板图像可读回（验证 PNG 编码与复制链路）
-  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='复制'); if(b) b.click(); return !!b })()`)
-  await sleep(900)
-  const clipImg = await ev(`(async () => { const r = await window.island.readClipboardImage(); return { ok: r.ok, len: (r.dataUrl||'').length } })()`)
-  console.log('POSTER_CLIPBOARD', JSON.stringify(clipImg))
-  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='关闭'); if(b) b.click(); return !!b })()`)
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='保存全部'); if(b) b.click(); return !!b })()`)
+  await until(`[...document.querySelectorAll('span,div')].some((x)=>(x.textContent||'').includes('已保存')&&(x.textContent||'').includes('张海报'))`, '保存全部未完成', 300)
+  const savedMsg = await ev(`[...document.querySelectorAll('span,div')].map((x)=>x.textContent||'').find((t)=>t.includes('张海报')&&t.length<40)||''`)
+  console.log('POSTER_SAVE_ALL', JSON.stringify(savedMsg))
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').trim()==='关闭'); if(b) b.click(); return true })()`)
   await sleep(500)
+
+  // ②d 自由海报：粘贴两段文字 → 自动分页
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').includes('粘贴或手写文字')); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); else b.click(); return true })()`)
+  await until(`!!document.querySelector('textarea[placeholder*="粘贴或手写文字"]')`, '自由海报未打开', 60)
+  await ev(`(() => {
+    const ta=document.querySelector('textarea[placeholder*="粘贴或手写文字"]')
+    const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set
+    setter.call(ta,'第一段：真正的自由，是有能力选择自己要走的路，并且为这个选择承担全部代价。' + String.fromCharCode(10,10) + '第二段：不要等待别人给你许可，先做出来，再让结果替你说话。')
+    ta.dispatchEvent(new Event('input',{bubbles:true}))
+    return true
+  })()`)
+  await sleep(300)
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').includes('生成 / 更新分页')); if(b) b.click(); return !!b })()`)
+  await sleep(700)
+  const free = await ev(`(() => { const chips=[...document.querySelectorAll('button')].filter((b)=>/^[0-9]{2} · /.test((b.textContent||'').trim())); const img=document.querySelector('img[alt="金句海报"]'); return { chips: chips.length, hasImg: !!img } })()`)
+  console.log('FREE_POSTER', JSON.stringify(free))
+  await shot('poster-studio.png')
 
   // ② 工作台：阅读模式 + 雾蓝纸张
   await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').includes('在 Markdown 工作台里打开')); const pk=b&&Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); return !!pk })()`)

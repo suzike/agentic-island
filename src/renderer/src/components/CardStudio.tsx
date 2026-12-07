@@ -10,7 +10,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { toPng } from 'html-to-image'
 import { motion } from 'framer-motion'
 import { Check, Copy, Download, FolderOpen, Loader2, Sparkles, Wand2, X } from 'lucide-react'
-import { ACCENT_PRESETS, CARD_THEMES, accentOf, demoCardScript, parseCardScript, buildCardPrompt, paginateFull, type CardMeasure, type CardPage, type CardScript, type CardTheme, type FullPage, type FullScript } from '../logic/cardScript.ts'
+import { ACCENT_PRESETS, CARD_THEMES, accentOf, demoCardScript, parseCardScript, buildCardPrompt, chunkProse, paginateFull, type CardMeasure, type CardPage, type CardScript, type CardTheme, type FullPage, type FullScript } from '../logic/cardScript.ts'
 import { parseInline, type DocBlock, type InlineToken } from '../logic/docModel.ts'
 import { parseDoc, proseOf, blockText, squash } from '../logic/docModel.ts'
 import { island } from '../bridge'
@@ -101,17 +101,22 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
       )}
       {/* 标题下的短色条：与全文卡片同一套视觉语言 */}
       <div style={{ width: 52, height: 4, background: t.accent, margin: cover ? '34px 0 0' : '22px 0 0', flex: 'none' }} />
-      {/* 正文要点 */}
-      {!!page.body?.length && (
-        <div style={{ marginTop: end ? 40 : 44, display: 'flex', flexDirection: 'column', gap: 28, flex: cover ? 'none' : 1, justifyContent: 'flex-start' }}>
-          {page.body.map((item, i) => (
-            <div key={i} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-              <span style={{ flex: 'none', width: 44, fontSize: 26, fontWeight: 800, color: t.accent, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 }}>{String(i + 1).padStart(2, '0')}</span>
-              <span style={{ fontSize: 30, lineHeight: 1.6, letterSpacing: '0.3px', color: t.ink }}>{item}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {/* 正文要点：按条数自适应字号与间距，少条目时整体居中，尽量不留大片底部空白 */}
+      {!!page.body?.length && (() => {
+        const count = page.body!.length
+        const itemFs = count >= 4 ? 29 : count === 3 ? 32 : 35
+        const gap = count >= 4 ? 24 : 32
+        return (
+          <div style={{ marginTop: end ? 40 : 44, display: 'flex', flexDirection: 'column', gap, flex: cover ? 'none' : 1, justifyContent: page.quote ? 'flex-start' : 'center' }}>
+            {page.body!.map((item, i) => (
+              <div key={i} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+                <span style={{ flex: 'none', width: 44, fontSize: 26, fontWeight: 800, color: t.accent, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 }}>{String(i + 1).padStart(2, '0')}</span>
+                <span style={{ fontSize: itemFs, lineHeight: 1.6, letterSpacing: '0.3px', color: t.ink }}>{item}</span>
+              </div>
+            ))}
+          </div>
+        )
+      })()}
       {/* 金句（贴在页脚上方） */}
       {page.quote && (
         <div style={{ marginTop: 'auto', flex: 'none', borderLeft: `4px solid ${t.accent}`, paddingLeft: 22, paddingTop: 4, paddingBottom: 4, marginBottom: 34 }}>
@@ -361,6 +366,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   const [full, setFull] = useState<FullScript | null>(null)
   const [script, setScript] = useState<CardScript | null>(null)
   const [busy, setBusy] = useState(false)
+  const [genStep, setGenStep] = useState('')
   const [rejected, setRejected] = useState<string[]>([])
   const [error, setError] = useState('')
   const [gate, setGate] = useState<Gate>({})
@@ -417,17 +423,62 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     if (!llmReady) { setError('请先在设置里配置问答模型，或先点「示例脚本」预览效果'); return }
     setBusy(true)
     setError('')
+    setGenStep('')
     try {
-      const { system, user } = buildCardPrompt(doc, title)
-      const r = await onAI(system, user)
-      if (!r.ok || !r.text) { setError(r.error || '生成失败'); return }
-      const out = parseCardScript(r.text, doc)
-      setScript(out.script)
-      setRejected(out.rejected)
-      if (out.error) setError(out.error)
+      const chunks = chunkProse(doc, 8000)
+      if (chunks.length <= 1) {
+        const { system, user } = buildCardPrompt(doc, title)
+        const r = await onAI(system, user)
+        if (!r.ok || !r.text) { setError(r.error || '生成失败'); return }
+        const out = parseCardScript(r.text, doc)
+        setScript(out.script)
+        setRejected(out.rejected)
+        if (out.error) setError(out.error)
+        return
+      }
+      // 长文分部分编排：每部分只出 2-4 张要点页，最后合并封面 + 全部要点 + 结尾。
+      // 这样 1 万字的文章不会只看到开头 9000 字、只剩 4-6 条稀疏要点。
+      const points: CardPage[] = []
+      const rejectedAll: string[] = []
+      const errors: string[] = []
+      let series = ''
+      let cover: CardPage | null = null
+      let end: CardPage | null = null
+      for (let i = 0; i < chunks.length; i++) {
+        setGenStep(`编排第 ${i + 1}/${chunks.length} 部分…`)
+        const { system, user } = buildCardPrompt(chunks[i], title, i === 0
+          ? { part: { index: i + 1, total: chunks.length } }
+          : { pointsOnly: true, part: { index: i + 1, total: chunks.length } })
+        const r = await onAI(system, user)
+        if (!r.ok || !r.text) { errors.push(`第 ${i + 1} 部分：${r.error || '失败'}`); continue }
+        const out = parseCardScript(r.text, chunks[i], { requireCover: i === 0, maxPoints: 4 })
+        rejectedAll.push(...out.rejected)
+        if (!out.script) { errors.push(`第 ${i + 1} 部分：${out.error || '没有可用卡片'}`); continue }
+        series = series || out.script.series
+        if (i === 0) cover = out.script.pages.find((p) => p.k === 'cover') || null
+        const e = out.script.pages.find((p) => p.k === 'end')
+        if (e) end = e
+        points.push(...out.script.pages.filter((p) => p.k === 'point'))
+      }
+      const seen = new Set<string>()
+      const uniq = points.filter((p) => {
+        const k = (p.title + '|' + (p.body || []).join('|')).slice(0, 100)
+        if (seen.has(k)) return false
+        seen.add(k)
+        return true
+      })
+      if (!cover && !uniq.length) { setError(errors[0] || '模型没有产出可用卡片'); return }
+      const pages: CardPage[] = [
+        cover || { k: 'cover', title: (title || '知识卡片').slice(0, 18), sub: `${chunks.length} 个部分 · 全文精读` },
+        ...uniq.slice(0, 16),
+        end || { k: 'end', title: '读完了', sub: '收藏这篇，随时重读' }
+      ]
+      setScript({ series: series || '知识卡片', pages })
+      setRejected(rejectedAll)
+      if (errors.length) setError(errors.join('；'))
     } catch (err) {
       setError(`生成失败：${err instanceof Error ? err.message : String(err)}`)
-    } finally { setBusy(false) }
+    } finally { setBusy(false); setGenStep('') }
   }
 
   /** 编辑卡片文字 */
@@ -728,7 +779,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             </div>
             {mode === 'brief' ? (
               <div style={{ display: 'flex', gap: 6 }}>
-                <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting}>{busy ? '编排中…' : 'AI 编排卡片'}</Button>
+                <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting}>{busy ? (genStep || '编排中…') : 'AI 编排卡片'}</Button>
                 <Button sm icon={Wand2} onClick={loadDemo} disabled={exporting} title="不调模型，用原文自动拼一套示例">示例</Button>
               </div>
             ) : (

@@ -1120,6 +1120,10 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
   const ui = light
     ? { card: '#faf9f6', fg: '#1a1a1a', sub: 'rgba(0,0,0,.55)', bd: 'rgba(0,0,0,.1)', btn: 'rgba(0,0,0,.05)', btnA: 'rgba(0,0,0,.13)', prev: '#ffffff', panel: 'rgba(0,0,0,.03)' }
     : { card: 'oklch(var(--panel-l) calc(0.02 * var(--css, 1)) var(--ths) / var(--glass-a))', fg: ink(1), sub: ink(3), bd: hairline(0.07), btn: fill(2), btnA: semBg(accent(), 0.16), prev: fill(1), panel: fill(1) }
+  /** 浮层表面：亮色编辑模式下必须换成不透明浅底（沿用深色玻璃会出现深底深字/浅底浅字） */
+  const overlaySurface = (): React.CSSProperties => (light
+    ? { background: '#ffffff', border: '0.5px solid rgba(0,0,0,.12)', borderRadius: R.overlay, boxShadow: '0 18px 44px rgba(0,0,0,.16), 0 2px 8px rgba(0,0,0,.08)' }
+    : surface.overlay())
   // 工具栏图标按钮（lucide 图标，明暗自适应；填充制无描边，激活态 0.5px 语义描边）
   const tbtn = (Icon: LucideIcon, tip: string, on: () => void, active?: boolean): React.JSX.Element => (
     <button key={tip} type="button" className="hv" onClick={on} title={tip} style={{ width: 28, height: 28, padding: 0, borderRadius: R.sm, display: 'grid', placeItems: 'center', cursor: 'pointer', border: active ? `0.5px solid ${accent(0.7, 0.35)}` : 'none', background: active ? ui.btnA : ui.btn, color: active ? (light ? '#111' : accent()) : ui.fg, opacity: active ? 1 : 0.85, transition: transition('background, border-color, color'), fontFamily: 'inherit', flex: 'none' }}>
@@ -1127,7 +1131,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
     </button>
   )
   // 工具栏弹层统一表面（fixed 浮层，允许 overlayPop 小位移弹出；圆角走 surface.overlay 的 R.overlay）
-  const pop = (extra?: React.CSSProperties): React.CSSProperties => ({ position: 'absolute', top: 32, zIndex: 8, ...surface.overlay(), ...extra })
+  const pop = (extra?: React.CSSProperties): React.CSSProperties => ({ position: 'absolute', top: 32, zIndex: 8, ...overlaySurface(), ...extra })
   /** 菜单定位：优先向下展开；下方空间不够就贴底向上展开；高度上限跟随可用空间（内部滚动），永不越界 */
   const menuPos = ((): { top?: number; bottom?: number; maxHeight: number } => {
     if (!ctxMenu) return { top: 8, maxHeight: 480 }
@@ -1435,7 +1439,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
         )}
       {/* 精读右键菜单：选中→段落级动作；未选中→整篇动作 */}
       {ctxMenu && (
-        <div data-solid style={{ position: 'fixed', zIndex: 260, left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 304)), top: menuPos.top, bottom: menuPos.bottom, width: 288, maxHeight: menuPos.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain', ...surface.overlay(), padding: 8 }} className="ai-scroll" onMouseDown={(e) => e.stopPropagation()}>
+        <div data-solid style={{ position: 'fixed', zIndex: 260, left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 304)), top: menuPos.top, bottom: menuPos.bottom, width: 288, maxHeight: menuPos.maxHeight, overflowY: 'auto', overscrollBehavior: 'contain', ...overlaySurface(), padding: 8 }} className="ai-scroll" onMouseDown={(e) => e.stopPropagation()}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '2px 6px 7px', borderBottom: `0.5px solid ${hairline(0.08)}` }}>
             <span style={{ ...text.overline(), flex: 1 }}>{ctxMenu.sel ? `选区 · ${ctxMenu.sel.length} 字` : '整篇精读'}</span>
             <button type="button" className="hv" onClick={() => setCtxMenu(null)} style={{ width: 20, height: 20, padding: 0, border: 'none', background: 'transparent', color: ink(3), cursor: 'pointer', display: 'grid', placeItems: 'center' }}><X size={12} strokeWidth={2} /></button>
@@ -1478,7 +1482,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
 
       {/* 手写批注编辑器 */}
       {annoDraft && (
-        <div data-solid style={{ position: 'fixed', zIndex: 262, left: '50%', top: '18%', transform: 'translateX(-50%)', width: 420, ...surface.overlay(), padding: 12 }}>
+        <div data-solid style={{ position: 'fixed', zIndex: 262, left: '50%', top: '18%', transform: 'translateX(-50%)', width: 420, ...overlaySurface(), padding: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 7 }}>
             {annoDraft.k === 'note' ? <NotebookPen size={13} strokeWidth={2} style={{ color: accentText() }} /> : <StickyNote size={13} strokeWidth={2} style={{ color: accentText() }} />}
             <span style={{ ...text.subtitle(), fontSize: 12.5, flex: 1 }}>{annoDraft.editId ? `编辑 · ${ANNO_KIND_LABEL[annoDraft.k]}` : annoDraft.k === 'note' ? '写笔记' : '添加备注'}</span>
@@ -1495,7 +1499,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
 
       {/* AI 精读结果：插回锚点后 / 文末 / 复制 */}
       {readOut && (
-        <div data-solid style={{ position: 'fixed', zIndex: 261, right: 18, bottom: 52, width: 400, maxHeight: '56vh', display: 'flex', flexDirection: 'column', ...surface.overlay(), background: 'oklch(var(--overlay-l, 0.2) calc(0.018 * var(--css, 1)) var(--ths) / 0.99)', padding: 12 }}>
+        <div data-solid style={{ position: 'fixed', zIndex: 261, right: 18, bottom: 52, width: 400, maxHeight: '56vh', display: 'flex', flexDirection: 'column', ...overlaySurface(), padding: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
             <Sparkles size={13} strokeWidth={2} style={{ color: accentText() }} />
             <span style={{ ...text.subtitle(), fontSize: 12.5, flex: 1 }}>{readOut.title}</span>
@@ -1516,7 +1520,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
       {/* 公众号面板：三档（素排 / 美化 / 精排）+ 主题 + 预览 + 复制 */}
       {wxOpen && (
         <div data-solid style={{ position: 'fixed', inset: 0, zIndex: 265, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
-          <motion.div variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(980px, 94vw)', height: 'min(760px, 90vh)', display: 'flex', flexDirection: 'column', ...surface.overlay(), overflow: 'hidden' }}>
+          <motion.div variants={overlayPop} initial="initial" animate="animate" style={{ width: 'min(980px, 94vw)', height: 'min(760px, 90vh)', display: 'flex', flexDirection: 'column', ...overlaySurface(), overflow: 'hidden' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
               <Newspaper size={14} strokeWidth={2} style={{ color: accentText() }} />
               <span style={{ ...text.subtitle(), fontSize: 13 }}>复制到微信公众号</span>
@@ -1594,7 +1598,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
 
       {notesOpen && (
         <div onMouseDown={() => setNotesOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 245, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,.38)' }}>
-          <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(700px, 92vw)', maxHeight: '82vh', display: 'flex', flexDirection: 'column', borderRadius: R.xl, overflow: 'hidden', ...surface.overlay(), border: `0.5px solid ${hairline(0.12)}` }}>
+          <motion.div variants={overlayPop} initial="initial" animate="animate" onMouseDown={(e) => e.stopPropagation()} style={{ width: 'min(700px, 92vw)', maxHeight: '82vh', display: 'flex', flexDirection: 'column', borderRadius: R.xl, overflow: 'hidden', ...overlaySurface(), border: `0.5px solid ${hairline(0.12)}` }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '11px 14px', borderBottom: `0.5px solid ${hairline(0.09)}`, flex: 'none' }}>
               <BookMarked size={14} style={{ color: accentText() }} />
               <div style={{ flex: 1 }}>

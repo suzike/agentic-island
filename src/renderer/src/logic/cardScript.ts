@@ -103,7 +103,9 @@ export function anchorHit(blocks: DocBlock[], text: string): boolean {
 }
 
 /** 模型输出 JSON → CardScript + 拒绝清单。任何偏差走「丢弃该条 + 记录原因」，不抛错 */
-export function parseCardScript(raw: string, blocks: DocBlock[]): CardScriptResult {
+export function parseCardScript(raw: string, blocks: DocBlock[], opts: { requireCover?: boolean; maxPoints?: number } = {}): CardScriptResult {
+  const requireCover = opts.requireCover !== false
+  const maxPoints = Math.max(1, Math.min(16, opts.maxPoints ?? 7))
   let obj: Record<string, unknown>
   try { obj = JSON.parse(raw) as Record<string, unknown> } catch { return { script: null, rejected: [], error: '模型输出不是合法 JSON（可能被截断）' } }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { script: null, rejected: [], error: '模型输出不是对象' }
@@ -131,7 +133,7 @@ export function parseCardScript(raw: string, blocks: DocBlock[]): CardScriptResu
     if (kind === 'point' || kind === 'end') {
       const bodyIn = Array.isArray(o.body) ? o.body : []
       // 每页「2 条观点 + 1 句金句」（有金句时）——3 条 64 字 + 90 字金句会挤成 10 行
-      const bodyCap = s(o.quote, 90) ? 2 : 3
+      const bodyCap = s(o.quote, 90) ? 3 : 4
       const body: string[] = []
       for (const it of bodyIn.slice(0, bodyCap)) {
         const v = s(it, 64)
@@ -154,11 +156,11 @@ export function parseCardScript(raw: string, blocks: DocBlock[]): CardScriptResu
   if (!pages.length) return { script: null, rejected, error: rejected.length ? '模型没有产出任何可用卡片' : '模型没有产出卡片' }
   // 封面可能出现在任意位置：提到最前（此前会先丢首页再报「缺少封面」，把有效要点也一起丢掉）
   const cover = pages.find((p) => p.k === 'cover')
-  if (!cover) return { script: null, rejected, error: '缺少封面卡片（模型输出里没有 cover）' }
   const mid = pages.filter((p) => p.k === 'point')
   const endIn = pages.filter((p) => p.k === 'end').pop()
-  const finalPages: CardPage[] = [cover]
-  if (mid.length) finalPages.push(...mid.slice(0, 7))
+  if (!cover && requireCover) return { script: null, rejected, error: '缺少封面卡片（模型输出里没有 cover）' }
+  const finalPages: CardPage[] = cover ? [cover] : []
+  if (mid.length) finalPages.push(...mid.slice(0, maxPoints))
   if (endIn) finalPages.push(endIn)
   if (!endIn) {
     // 没有结尾页就补一张以系列名/标题收尾的极简结尾，保证组图完整
@@ -170,26 +172,41 @@ export function parseCardScript(raw: string, blocks: DocBlock[]): CardScriptResu
 /* ---------------- 提示词 ---------------- */
 
 /** 卡片脚本提示词：封面钩子 / 每页一个知识点 / 逐字红线 */
-export function buildCardPrompt(blocks: DocBlock[], title: string): { system: string; user: string } {
-  const system = [
-    '你是小红书顶级知识博主的卡片编排师，把一篇文章编成一套竖版知识卡片（3:4）。',
-    '输出一个 JSON 对象（不要代码围栏、不要解释文字）：',
-    '{',
-    '  "series": "系列名，4-12字，如「深度随笔 · 第一课」",',
-    '  "pages": [',
-    '    { "k": "cover", "title": "封面钩子标题，8-18字，要有点击欲", "sub": "副题，≤24字" },',
-    '    { "k": "point", "title": "小标题≤16字", "body": ["要点，必须逐字摘自原文≤64字", "要点2", "要点3"], "quote": "金句，必须逐字摘自原文≤90字" },',
-    '    ...（4-6 张要点页）',
-    '    { "k": "end", "title": "≤12字收尾", "sub": "≤30字行动号召", "quote": "最后金句（逐字）" }',
-    '  ]',
-    '}',
-    '规则：',
-    '- body 与 quote 必须逐字摘自原文（可跨标点截取连续片段，一个字都不能改）。',
-    '- 每张要点页只讲一个知识点；相邻页不要用同样的句式开头。',
-    '- 封面标题要有钩子（数字/对比/悬念），不要平铺直叙。',
-    '- 全套 6-8 张；宁缺毋滥，没有合适内容就少给几页。',
-    `- 原文编号如下（正文共 ${proseOf(blocks).length} 块）：`
-  ].join('\n')
+export function buildCardPrompt(blocks: DocBlock[], title: string, opts: { pointsOnly?: boolean; part?: { index: number; total: number } } = {}): { system: string; user: string } {
+  const partNote = opts.part && opts.part.total > 1 ? `（全文第 ${opts.part.index}/${opts.part.total} 部分）` : ''
+  const system = opts.pointsOnly
+    ? [
+        `你是小红书顶级知识博主的卡片编排师。现在只处理文章的一个部分${partNote}，把这一部分编成 2-4 张要点卡。`,
+        '输出一个 JSON 对象（不要代码围栏、不要解释文字）：',
+        '{ "series": "系列名，沿用封面系列（4-12字）", "pages": [',
+        '  { "k": "point", "title": "小标题≤16字", "body": ["要点，必须逐字摘自本部分原文≤64字", "要点2", "要点3", "要点4"], "quote": "可选：本部分原文金句≤90字" }',
+        '] }',
+        '规则：',
+        '- 覆盖本部分的**所有小节**，不要只写开头；每页 3-4 条要点，一条一个信息点。',
+        '- body 与 quote 必须逐字摘自本部分原文（可跨标点截取连续片段，一个字都不能改）。',
+        '- 不要输出 cover / end；本部分内容少时给 2 张即可，但不要漏掉主要论点。',
+        `- 本部分正文共 ${proseOf(blocks).length} 块：`
+      ].join(String.fromCharCode(10))
+    : [
+        '你是小红书顶级知识博主的卡片编排师，把一篇文章编成一套竖版知识卡片（3:4）。',
+        '输出一个 JSON 对象（不要代码围栏、不要解释文字）：',
+        '{',
+        '  "series": "系列名，4-12字，如「深度随笔 · 第一课」",',
+        '  "pages": [',
+        '    { "k": "cover", "title": "封面钩子标题，8-18字，要有点击欲", "sub": "副题，≤24字" },',
+        '    { "k": "point", "title": "小标题≤16字", "body": ["要点，必须逐字摘自原文≤64字", "要点2", "要点3", "要点4"], "quote": "可选：金句必须逐字摘自原文≤90字" },',
+        '    ...（长文 6-10 张要点页；短文 3-5 张）',
+        '    { "k": "end", "title": "≤12字收尾", "sub": "≤30字行动号召", "quote": "最后金句（逐字）" }',
+        '  ]',
+        '}',
+        '规则：',
+        '- 每页 3-4 条要点，一条一个信息点；不要用一句话占一页。',
+        '- 要点必须覆盖全文的主要小节与论点，不能只总结开头；长文按章节分配页数。',
+        '- body 与 quote 必须逐字摘自原文（可跨标点截取连续片段，一个字都不能改）。',
+        '- 相邻页不要用同样的句式开头；封面标题要有钩子（数字/对比/悬念）。',
+        '- 全套 6-12 张（长文可到 12 张）；只有原文确实缺少可摘句时才少给。',
+        `- 原文编号如下（正文共 ${proseOf(blocks).length} 块）：`
+      ].join(String.fromCharCode(10))
   return { system, user: buildEditorialInputShared(blocks) }
 }
 
@@ -207,6 +224,31 @@ function buildEditorialInputShared(blocks: DocBlock[], maxChars = 9000): string 
     used += head.length + body.length + 1
   }
   return lines.join('\n')
+}
+
+/** 把正文按字符预算切块（优先按块边界；超长段落按句切），供长文分部分编排卡片 */
+export function chunkProse(blocks: DocBlock[], maxChars = 8000): DocBlock[][] {
+  const chunks: DocBlock[][] = []
+  let cur: DocBlock[] = []
+  let used = 0
+  const flush = (): void => { if (cur.length) { chunks.push(cur); cur = []; used = 0 } }
+  for (const b of proseOf(blocks)) {
+    const len = blockText(b).length
+    if (len > maxChars && b.k === 'p') {
+      for (const piece of splitParagraph(b.text, Math.max(200, Math.floor(maxChars / 8)))) {
+        const pb: DocBlock = { ...b, text: piece }
+        if (used + piece.length > maxChars && cur.length) flush()
+        cur.push(pb)
+        used += piece.length
+      }
+      continue
+    }
+    if (used + len > maxChars && cur.length) flush()
+    cur.push(b)
+    used += len
+  }
+  flush()
+  return chunks.length ? chunks : [proseOf(blocks)]
 }
 
 /* ---------------- 示例脚本（无模型也能预览/审计） ---------------- */

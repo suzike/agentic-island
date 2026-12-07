@@ -2,7 +2,7 @@
 // 运行：node --experimental-strip-types scripts/test-card-script.ts
 
 import { parseDoc } from '../src/renderer/src/logic/docModel.ts'
-import { parseCardScript, demoCardScript, buildCardPrompt, paginateFull, CARD_THEMES, ACCENT_PRESETS, accentOf } from '../src/renderer/src/logic/cardScript.ts'
+import { parseCardScript, demoCardScript, buildCardPrompt, chunkProse, paginateFull, CARD_THEMES, ACCENT_PRESETS, accentOf } from '../src/renderer/src/logic/cardScript.ts'
 import { blockText, type DocBlock } from '../src/renderer/src/logic/docModel.ts'
 
 let failed = 0
@@ -135,6 +135,18 @@ ok(twoText.includes('甲') && twoText.includes('乙'), '连续标题都保留')
 const tailH = paginateFull(parseDoc('正文段落够长一些。\n\n## 后记'), '后记测试')
 ok(tailH.pages.flatMap((p) => [p.title || '', ...p.blocks.map((b) => blockText(b))]).join('|').includes('后记'), '文末标题不丢')
 ok(paginateFull(parseDoc(''), '空').pages.length === 2, '空文档也是封面+结尾')
+
+// 长文分部分编排：切块完整、提示词要求覆盖所有小节、无封面也能解析要点
+const longText = Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段：真正的深度写作要求你在一个问题上停留足够久，注意力是可以被训练的肌肉。`).join(String.fromCharCode(10, 10))
+const chunkDoc = parseDoc(longText)
+const chunks = chunkProse(chunkDoc, 400)
+ok(chunks.length >= 3, `长文切成 ${chunks.length} 块`)
+const chunkChars = chunks.flat().map((b) => blockText(b)).join('').replace(/\s/g, '')
+ok(chunkChars === longText.replace(/\s/g, ''), '分块后字符不丢')
+const partPrompt = buildCardPrompt(chunks[1], '长文', { pointsOnly: true, part: { index: 2, total: chunks.length } })
+ok(partPrompt.system.includes('不要输出 cover') && partPrompt.system.includes('每页 3-4 条要点'), '分块提示词要求多点覆盖且不要封面')
+const pointOnly = parseCardScript(JSON.stringify({ series: '长文', pages: [{ k: 'point', title: '要点一', body: ['真正的深度写作要求你在一个问题上停留足够久'] }] }), chunks[1], { requireCover: false })
+ok(!!pointOnly.script && pointOnly.script.pages.some((p) => p.k === 'point'), '无封面时也能解析要点页')
 
 // [实测分页] 2026-12-06 用户实测：导出每页下半页整片空白。
 // 根因是估算器把标题估高、把容量算小；实测模式必须按真实高度装满每一页。
