@@ -704,6 +704,20 @@ export function findAnchorBlock(blocks: DocBlock[], anchor: string): number {
   return -1
 }
 
+/** 选区跨多个块时的兜底：用选区开头 16 字找所在块（不能因为整段不在单块里就丢到文末）。 */
+export function findAnchorBlockLoose(blocks: DocBlock[], anchor: string): number {
+  const exact = findAnchorBlock(blocks, anchor)
+  if (exact >= 0) return exact
+  const head = [...squash(anchor)].slice(0, 16).join('')
+  if (!head) return -1
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
+    if (b.k === 'anno' || b.k === 'viz' || b.k === 'plan' || b.k === 'hr') continue
+    if (squash(blockText(b)).includes(head)) return i
+  }
+  return -1
+}
+
 /** 源文第 line 行开始的块的下标（预览区 data-mdl → 文档块） */
 export const blockAtLine = (blocks: DocBlock[], line: number): number => blocks.findIndex((b) => b.line === line)
 

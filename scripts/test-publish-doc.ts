@@ -4,7 +4,7 @@
 import {
   parseDoc, parseInline, inlineText, locateInline, wrapMark, unwrapMark, markAt, annoFence, parseAnno,
   blockRange, insertAfter, removeAnno, replaceAnno, applyPatch, softJoin, vizOf,
-  findAnchorBlock, blockAtLine, docPlainText, proseOf,
+  findAnchorBlock, findAnchorBlockLoose, blockAtLine, docPlainText, proseOf,
   type Anno, type InlineToken
 } from '../src/renderer/src/logic/docModel.ts'
 import { buildWechat, wxTheme, docPlain, lintWechatHtml, WX_THEMES } from '../src/renderer/src/logic/wechatHtml.ts'
@@ -45,6 +45,7 @@ ok(md.slice(r1.start, r1.end) === '第一段 **粗** 文字。', '块源文区�
 const r2 = blockRange(md.replace(/\n/g, '\r\n'), doc[1])
 ok(r2.end > r2.start && r2.end <= md.length + 3, '块源文区间（CRLF 不越界）')
 ok(findAnchorBlock(doc, '项一') === 2, '逐字锚点找块')
+ok(findAnchorBlockLoose(doc, '项一' + String.fromCharCode(10, 10) + '项二') >= 0, '跨块选区也能落到起始块（不再退到文末）')
 ok(blockAtLine(doc, 0) === 0, '行号定位')
 ok(proseOf(doc).every((b) => b.k !== 'anno' && b.k !== 'viz' && b.k !== 'plan'), 'proseOf 滤掉图层')
 

@@ -17,7 +17,7 @@ import { AnnoCtx, Markdown } from './Markdown'
 import { escHtml } from '../logic/mdHtml'
 import { applyMarkdownPowerAction, MARKDOWN_POWER_ACTIONS, type MarkdownPowerGroup } from '../logic/markdownPower'
 import {
-  ANNO_KIND_LABEL, annoFence, appendDoc, applyPatch, blockRange, blockText, findAnchorBlock, insertAfter, locateInline, MARK_LABEL, newAnnoId, parseAnno,
+  ANNO_KIND_LABEL, annoFence, appendDoc, applyPatch, blockRange, blockText, findAnchorBlock, findAnchorBlockLoose, insertAfter, locateInline, MARK_LABEL, newAnnoId, parseAnno,
   parseDoc, removeAnno, replaceAnno, wrapMark, markAt, unwrapMark, squash, inlineSrcText,
   type Anno, type AnnoKind, type MarkColor,
 } from '../logic/docModel.ts'
@@ -905,7 +905,14 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
         insight: '作为读者为这篇文章起草读后感（第一人称，120-200 字，克制而有温度：这篇文字让你想到了什么、你会怎么做）。只输出读后感正文。'
       }
       // 必须在 await 之前算好块位置：右键菜单点击后选区常已折叠，previewOffset 会退化成 -1
-      const at = sel ? selBlock(sel, off) : null
+      // selBlock 只返回段落/标题；列表/引用/表格里的选区也要记录块号，否则“插入到该段后”会退化成文末
+      const at = sel
+        ? (selBlock(sel, off) ?? (() => {
+            const doc = parseDoc(md)
+            const i = findAnchorBlockLoose(doc, sel)
+            return i >= 0 ? { idx: i, text: sel } : null
+          })())
+        : null
       const version = docVersionRef.current
       const r = await onAI(sys[kind], target)
       if (!r.ok || !r.text) { flash(r.error || 'AI 处理失败'); return }
@@ -928,7 +935,7 @@ export function MarkdownStudio({ open, initial, onClose, onSave, onAI, llmReady,
     const na = squash(readOut.anchor || '')
     let byIdx = typeof readOut.blockIdx === 'number' && readOut.blockIdx >= 0 && readOut.blockIdx < doc.length ? readOut.blockIdx : -1
     if (byIdx >= 0 && (!na || !squash(blockText(doc[byIdx])).includes(na))) byIdx = -1
-    if (byIdx < 0 && na) byIdx = findAnchorBlock(doc, readOut.anchor)
+    if (byIdx < 0 && na) byIdx = findAnchorBlockLoose(doc, readOut.anchor)
     const anchorOk = byIdx >= 0
     if (!atEnd && readOut.anchor && !anchorOk) flash('原文已变化，找不到锚点：已改为插入文末')
     if (!atEnd && anchorOk) {
