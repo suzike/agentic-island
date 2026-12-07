@@ -45,5 +45,11 @@ export async function writeClipboardImageDataUrl(dataUrl: string): Promise<boole
   // 复制到独立 ArrayBuffer：Buffer 的共享内存视图不满足 BlobPart 类型
   const bytes = new Uint8Array(png).slice()
   await clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })])
-  return true
+  // write resolve ≠ 真的写进去：读回确认 image/png 存在（Electron 44 的 W3C 剪贴板）
+  try {
+    const back = await clipboard.read()
+    return back.some((item) => item.types.includes('image/png'))
+  } catch {
+    return false
+  }
 }

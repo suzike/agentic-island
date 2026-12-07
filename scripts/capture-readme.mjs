@@ -385,7 +385,7 @@ try {
       await evaluate(`[...document.querySelectorAll('[data-super-trust] button')].find(x => x.textContent.trim() === '关闭')?.click(); true`)
       await clickText('#main-tab-panel', '可视化编排')
       await clickText('[data-config-studio]', '从域模板新建')
-      await clickText('[data-config-studio]', '模型回归守夜每晚 22:00 · MATLAB 许可证串行 · R2023b 验证预设')
+      await clickText('[data-config-studio]', '模型回归')
       await clickText('[data-chain-composer] nav', '5 · 后续')
       // 从中间裁去宽屏留白，但保留整个可视高度：底栏上的审查按钮是这张图的一部分。
       const height = await evaluate('window.innerHeight')

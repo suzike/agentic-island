@@ -2940,9 +2940,11 @@ export function App(): React.JSX.Element {
   const deleteLlm = (id: number): void => setLlm((s) => ({ ...s, saved: s.saved.filter((x) => x.id !== id) }))
 
   // ===== 灵感便签：AI 生成 / AI 语义搜索 / 手动增删改 =====
-  const noteAdd = useCallback((): void => {
+  const noteAdd = useCallback((): StickyNote => {
     const now2 = Date.now()
-    setNotes((l) => [{ id: now2, emoji: '📝', title: '新便签', md: '在这里写下你的灵感…\n\n- 支持 **Markdown**\n- 代码块 / 链接 / 图片外链', color: 'emerald', tags: [], createdAt: now2, updatedAt: now2 }, ...l])
+    const n: StickyNote = { id: now2, emoji: '📝', title: '新便签', md: '在这里写下你的灵感…\n\n- 支持 **Markdown**\n- 代码块 / 链接 / 图片外链', color: 'emerald', tags: [], createdAt: now2, updatedAt: now2 }
+    setNotes((l) => [n, ...l])
+    return n
   }, [])
   const noteUpdate = useCallback((n: StickyNote): void => {
     setNotes((l) => l.map((x) => (x.id === n.id ? n : x)))
@@ -2952,7 +2954,15 @@ export function App(): React.JSX.Element {
     setNotes((l) => l.map((x) => {
       if (x.id !== id) return x
       const q = typeof patch === 'function' ? patch(x) : patch
-      return { ...x, ...q, updatedAt: Date.now() }
+      const keys = Object.keys(q)
+      // 空补丁/等值补丁不 bump updatedAt：否则点开再保存、任务锚点失效都会把便签顶到“最近更新”最前
+      if (!keys.length) return x
+      const changed = keys.some((k) => {
+        const before = (x as unknown as Record<string, unknown>)[k]
+        const after = (q as unknown as Record<string, unknown>)[k]
+        return Array.isArray(before) || Array.isArray(after) ? JSON.stringify(before) !== JSON.stringify(after) : before !== after
+      })
+      return changed ? { ...x, ...q, updatedAt: Date.now() } : x
     }))
   }, [])
   // 钉屏浮贴跟随便签状态同步：主进程对不存在的窗口是 no-op，因此推全部便签；
@@ -2972,7 +2982,7 @@ export function App(): React.JSX.Element {
   const noteTogglePin = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, pinned: !x.pinned } : x))), [])
   const noteStar = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, starred: !x.starred } : x))), [])
   const noteRestore = useCallback((id: number): void => setNotes((l) => l.map((x) => (x.id === id ? { ...x, trashed: false, trashedAt: undefined } : x))), [])
-  const notePurge = useCallback((id: number): void => setNotes((l) => l.filter((x) => x.id !== id || x.locked)), [])
+  const notePurge = useCallback((id: number): void => setNotes((l) => l.filter((x) => x.id !== id || x.locked || !x.trashed)), []) // 只允许物理删除回收站里的便签：普通便签即使被误传 id 也不会丢
   const noteBatchColor = useCallback((ids: number[], color: string): void => setNotes((l) => l.map((x) => (ids.includes(x.id) && !x.locked ? { ...x, color, updatedAt: Date.now() } : x))), [])
   const noteBatchTrash = useCallback((ids: number[]): void => setNotes((l) => l.map((x) => (ids.includes(x.id) && !x.locked ? { ...x, trashed: true, trashedAt: Date.now() } : x))), [])
   // AI 生成：文本直接整理；URL 先抓正文再整理
@@ -4160,6 +4170,7 @@ export function App(): React.JSX.Element {
                 onAI={(system, user) => island.llmComplete({ baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model }, system, user, false, undefined, true)}
                 onOverlayChange={setNotesOverlay}
                 onQuickTodo={(text) => todoQuickAdd(text, 'todo')}
+                llmReady={llmReady}
               />
             )}
             {tab === 'news' && (

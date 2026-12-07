@@ -98,29 +98,121 @@ export function anchorHit(blocks: DocBlock[], text: string): boolean {
   // 少于 6 个字符的「要点」没有语义（模型偶尔返回「的」），逐字红线的意义也在于整句
   if (na.length < 6) return false
   if (!/[一-鿿A-Za-z0-9]/.test(na)) return false
-  for (const b of proseOf(blocks)) if (squash(blockText(b)).includes(na)) return true
+  // 只在 blockText 的单行内匹配：跨列表项/引用行/表格单元格拼出来的句子原文里并不存在
+  for (const b of proseOf(blocks)) {
+    if (b.k === 'table') {
+      // 表格按单元格匹配：把「高收益」「低风险」拼成「高收益低风险」不算逐字原文
+      for (const row of [b.head, ...b.rows]) for (const cell of row) if (squash(cell).includes(na)) return true
+      continue
+    }
+    for (const line of blockText(b).split(String.fromCharCode(10))) {
+      if (squash(line).includes(na)) return true
+    }
+  }
   return false
+}
+
+/** 从模型输出里取出 JSON：容忍 ```json 围栏、前后解释文字、尾随逗号等常见偏差 */
+function jsonPayload(raw: string): string {
+  let t = raw.replace(/^\uFEFF/, '').trim()
+  // 推理型模型常见「先输出 ```text 思考块，再输出 ```json」：优先取 JSON 围栏，其次才取第一个围栏
+  const fences = Array.from(t.matchAll(/```([a-zA-Z]*)\s*([\s\S]*?)```/g))
+  const jsonFence = fences.find((f) => /^json$/i.test(f[1]))
+  // 没有 json 围栏时只接受“内容本身就是 JSON”的围栏；纯 thinking/text 围栏不能当答案
+  const dataFence = jsonFence || fences.find((f) => /^\s*[{[]/.test(f[2]))
+  if (dataFence) t = dataFence[2].trim()
+  const firstBrace = t.indexOf('{')
+  const firstBracket = t.indexOf('[')
+  const arr = firstBracket >= 0 && (firstBrace < 0 || firstBracket < firstBrace)
+  const first = arr ? firstBracket : firstBrace
+  if (first >= 0) {
+    const last = arr ? t.lastIndexOf(']') : t.lastIndexOf('}')
+    t = t.slice(first, last > first ? last + 1 : undefined)
+  }
+  return t
+}
+
+/** 输出被 max_tokens 截断时，保留最后一个完整 page 对象并补齐括号（不静默丢整份脚本） */
+function repairTruncatedJson(text: string): string | null {
+  const arrStart = text.trimStart().startsWith('[')
+  const first = arrStart ? text.indexOf('[') : text.indexOf('{')
+  if (first < 0) return null
+  // 根数组 [{...},{...}] 包一层 pages，后面就能按同一套“保留最后一个完整 page”逻辑修复
+  const src = (arrStart ? '{"pages":' : '') + text.slice(first)
+  const stack: string[] = []
+  let inStr = false
+  let esc = false
+  let lastCompletePage = -1
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') { inStr = true; continue }
+    if (ch === '{' || ch === '[') stack.push(ch)
+    else if (ch === '}' || ch === ']') {
+      stack.pop()
+      // pages 数组里的一个 page 对象完整闭合：记下位置，截断发生在它之后就能救回
+      if (ch === '}' && stack.length === 2 && stack[0] === '{' && stack[1] === '[') lastCompletePage = i + 1
+    }
+  }
+  if (lastCompletePage < 0) return null
+  const head = src.slice(0, lastCompletePage)
+  const open: string[] = []
+  inStr = false
+  esc = false
+  for (const ch of head) {
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') inStr = true
+    else if (ch === '{' || ch === '[') open.push(ch)
+    else if (ch === '}' || ch === ']') open.pop()
+  }
+  let out = head
+  for (let i = open.length - 1; i >= 0; i--) out += open[i] === '[' ? ']' : '}'
+  return out
 }
 
 /** 模型输出 JSON → CardScript + 拒绝清单。任何偏差走「丢弃该条 + 记录原因」，不抛错 */
 export function parseCardScript(raw: string, blocks: DocBlock[], opts: { requireCover?: boolean; maxPoints?: number } = {}): CardScriptResult {
   const requireCover = opts.requireCover !== false
-  const maxPoints = Math.max(1, Math.min(16, opts.maxPoints ?? 7))
+  const maxPoints = Math.max(1, Math.min(16, opts.maxPoints ?? 12))
   let obj: Record<string, unknown>
-  try { obj = JSON.parse(raw) as Record<string, unknown> } catch { return { script: null, rejected: [], error: '模型输出不是合法 JSON（可能被截断）' } }
+  let repaired = false
+  try {
+    const parsed = JSON.parse(jsonPayload(raw)) as unknown
+    obj = Array.isArray(parsed) ? { pages: parsed } : (parsed as Record<string, unknown>)
+  } catch {
+    const fixed = repairTruncatedJson(jsonPayload(raw))
+    if (!fixed) return { script: null, rejected: [], error: '模型输出不是合法 JSON（可能被截断）' }
+    try {
+      const parsed = JSON.parse(fixed) as unknown
+      obj = Array.isArray(parsed) ? { pages: parsed } : (parsed as Record<string, unknown>)
+      repaired = true
+    } catch { return { script: null, rejected: [], error: '模型输出不是合法 JSON（可能被截断）' } }
+  }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { script: null, rejected: [], error: '模型输出不是对象' }
   const rejected: string[] = []
+  if (repaired) rejected.push('输出达到长度上限：已保留截断前完整的卡片；建议缩短本段或重试')
   const series = s(obj.series, 12)
   if (!series) { rejected.push('系列名：缺'); }
   const pagesIn = Array.isArray(obj.pages) ? obj.pages : []
-  if (pagesIn.length > 10) rejected.push(`卡片：模型给了 ${pagesIn.length} 页，超过 10 页上限，只保留前 10 页`)
+  // 先解析全部页再按 kind 重排：封面可能出现在第 15 页，不能被“前 14 页”先丢掉
+  if (pagesIn.length > 40) rejected.push(`卡片：模型给了 ${pagesIn.length} 页，超过 40 页上限，只保留前 40 页`)
   const pages: CardPage[] = []
-  for (const p of pagesIn.slice(0, 10)) {
+  for (const p of pagesIn.slice(0, 40)) {
     if (!p || typeof p !== 'object') { rejected.push('卡片：条目不是对象'); continue }
     const o = p as Record<string, unknown>
     const kind = o.k === 'cover' || o.k === 'point' || o.k === 'end' ? o.k : null
     if (!kind) { rejected.push('卡片：缺类型 k'); continue }
-    if (kind === 'cover' && pages.length > 0) { rejected.push('封面：只能有一张且在最前'); continue }
+    if (kind === 'cover' && pages.some((x) => x.k === 'cover')) { rejected.push('封面：只能有一张'); continue }
     if (pages.some((x) => x.k === 'end')) { rejected.push('结尾页之后的卡片已忽略'); break }
     const title = s(o.title, kind === 'cover' ? 24 : kind === 'point' ? 18 : 14)
     const minTitle = kind === 'cover' ? 4 : 2
@@ -133,20 +225,27 @@ export function parseCardScript(raw: string, blocks: DocBlock[], opts: { require
     if (kind === 'point' || kind === 'end') {
       const bodyIn = Array.isArray(o.body) ? o.body : []
       // 每页「2 条观点 + 1 句金句」（有金句时）——3 条 64 字 + 90 字金句会挤成 10 行
-      const bodyCap = s(o.quote, 90) ? 3 : 4
+      const quoteSource = typeof o.quote === 'string' ? o.quote.trim() : ''
+      if ([...quoteSource].length > 90) rejected.push(`金句超过 90 字，已截断（${[...quoteSource].length} 字）`)
+      const quoteRaw = s(o.quote, 90)
+      const quoteOk = !!quoteRaw && anchorHit(blocks, quoteRaw)
+      const bodyCap = quoteOk ? 3 : 4
+      if (bodyIn.length > bodyCap) rejected.push(`要点：单页给了 ${bodyIn.length} 条，超过 ${bodyCap} 条上限，多余已丢弃`)
       const body: string[] = []
       for (const it of bodyIn.slice(0, bodyCap)) {
+        const rawItem = typeof it === 'string' ? it.trim() : ''
+        if ([...rawItem].length > 64) rejected.push(`要点超过 64 字，已截断（${[...rawItem].length} 字）`)
         const v = s(it, 64)
         if (!v) continue
         if (!anchorHit(blocks, v)) { rejected.push(`要点「${v.slice(0, 10)}…」：原文中没有这个句子`); continue }
         body.push(v)
       }
       if (body.length) page.body = body
-    }
-    const quote = s(o.quote, 90)
-    if (quote) {
-      if (!anchorHit(blocks, quote)) rejected.push(`金句「${quote.slice(0, 10)}…」：原文中没有这个句子`)
-      else page.quote = quote
+      // 幻觉金句不能让整页只剩 3 条要点：只有通过逐字校验的金句才占名额
+      if (quoteRaw) {
+        if (!quoteOk) rejected.push(`金句「${quoteRaw.slice(0, 10)}…」：原文中没有这个句子`)
+        else page.quote = quoteRaw
+      }
     }
     // 要点页至少要有内容（只有标题的空页没有存在价值）
     if (kind === 'point' && !page.body?.length && !page.quote) { rejected.push(`卡片「${title.slice(0, 10)}」：没有要点或金句，已丢弃`); continue }
@@ -158,12 +257,14 @@ export function parseCardScript(raw: string, blocks: DocBlock[], opts: { require
   const cover = pages.find((p) => p.k === 'cover')
   const mid = pages.filter((p) => p.k === 'point')
   const endIn = pages.filter((p) => p.k === 'end').pop()
-  if (!cover && requireCover) return { script: null, rejected, error: '缺少封面卡片（模型输出里没有 cover）' }
-  const finalPages: CardPage[] = cover ? [cover] : []
+  const finalPages: CardPage[] = []
+  if (cover) finalPages.push(cover)
+  else if (requireCover) finalPages.push({ k: 'cover', title: series || '知识卡片', sub: '全文精读' })
+  if (mid.length > maxPoints) rejected.push(`要点：模型给了 ${mid.length} 张，超过 ${maxPoints} 张上限，丢弃 ${mid.length - maxPoints} 张`)
   if (mid.length) finalPages.push(...mid.slice(0, maxPoints))
   if (endIn) finalPages.push(endIn)
-  if (!endIn) {
-    // 没有结尾页就补一张以系列名/标题收尾的极简结尾，保证组图完整
+  if (!endIn && requireCover) {
+    // 单次编排没有结尾页时补一张极简结尾；分块解析（requireCover=false）不合成，避免覆盖模型真正的结尾
     finalPages.push({ k: 'end', title: '收藏这篇，随时回来重读', sub: series || undefined })
   }
   return { script: { series: series || '读书笔记', pages: finalPages }, rejected }
@@ -172,19 +273,20 @@ export function parseCardScript(raw: string, blocks: DocBlock[], opts: { require
 /* ---------------- 提示词 ---------------- */
 
 /** 卡片脚本提示词：封面钩子 / 每页一个知识点 / 逐字红线 */
-export function buildCardPrompt(blocks: DocBlock[], title: string, opts: { pointsOnly?: boolean; part?: { index: number; total: number } } = {}): { system: string; user: string } {
+export function buildCardPrompt(blocks: DocBlock[], title: string, opts: { pointsOnly?: boolean; cover?: boolean; part?: { index: number; total: number } } = {}): { system: string; user: string } {
   const partNote = opts.part && opts.part.total > 1 ? `（全文第 ${opts.part.index}/${opts.part.total} 部分）` : ''
   const system = opts.pointsOnly
     ? [
-        `你是小红书顶级知识博主的卡片编排师。现在只处理文章的一个部分${partNote}，把这一部分编成 2-4 张要点卡。`,
+        `你是小红书顶级知识博主的卡片编排师。现在只处理文章的一个部分${partNote}，${opts.cover ? '先输出 1 张封面，再编 2-4 张要点卡' : '把这一部分编成 2-4 张要点卡'}。`,
         '输出一个 JSON 对象（不要代码围栏、不要解释文字）：',
         '{ "series": "系列名，沿用封面系列（4-12字）", "pages": [',
+        ...(opts.cover ? ['  { "k": "cover", "title": "封面钩子标题，8-18字", "sub": "副题，≤24字" },'] : []),
         '  { "k": "point", "title": "小标题≤16字", "body": ["要点，必须逐字摘自本部分原文≤64字", "要点2", "要点3", "要点4"], "quote": "可选：本部分原文金句≤90字" }',
         '] }',
         '规则：',
         '- 覆盖本部分的**所有小节**，不要只写开头；每页 3-4 条要点，一条一个信息点。',
         '- body 与 quote 必须逐字摘自本部分原文（可跨标点截取连续片段，一个字都不能改）。',
-        '- 不要输出 cover / end；本部分内容少时给 2 张即可，但不要漏掉主要论点。',
+        opts.cover ? '- 不要输出 end（结尾由全文末段统一生成）；本部分内容少时给 2 张即可。' : '- 不要输出 cover / end；本部分内容少时给 2 张即可，但不要漏掉主要论点。',
         `- 本部分正文共 ${proseOf(blocks).length} 块：`
       ].join(String.fromCharCode(10))
     : [
@@ -219,10 +321,12 @@ function buildEditorialInputShared(blocks: DocBlock[], maxChars = 9000): string 
     const b = prose[i]
     const text = blockText(b)
     const head = `[${i}] ${b.k === 'h' ? '标题：' : ''}`
-    const body = text.slice(0, Math.min(400, maxChars - used - head.length))
+    const remain = Math.max(0, maxChars - used - head.length)
+    const body = remain > 0 ? text.slice(0, remain) : ''
     lines.push(head + body)
     used += head.length + body.length + 1
   }
+  if (lines.length < prose.length) lines.push('[注意：正文超过本次输入预算，剩余内容未发送给模型]')
   return lines.join('\n')
 }
 
@@ -232,7 +336,13 @@ export function chunkProse(blocks: DocBlock[], maxChars = 8000): DocBlock[][] {
   let cur: DocBlock[] = []
   let used = 0
   const flush = (): void => { if (cur.length) { chunks.push(cur); cur = []; used = 0 } }
-  for (const b of proseOf(blocks)) {
+  // 代码/表格/列表块也可能超过单次输入预算：先用 splitBlock 切成小片，避免提示词侧静默截断
+  const flat = proseOf(blocks).flatMap((b) => {
+    if (b.k === 'p' || blockText(b).length <= maxChars) return [b]
+    if (b.k === 'code' || b.k === 'table' || b.k === 'list' || b.k === 'quote') return splitBlock(b, Math.max(400, Math.floor(maxChars / 4)), true)
+    return [b]
+  })
+  for (const b of flat) {
     const len = blockText(b).length
     if (len > maxChars && b.k === 'p') {
       for (const piece of splitParagraph(b.text, Math.max(200, Math.floor(maxChars / 8)))) {
@@ -341,7 +451,11 @@ function estBlock(b: DocBlock): number {
   if (b.k === 'list') return b.items.reduce((sum, it) => sum + visualLines(inlineSrcText(it.text), 30) * 48 + 14, 20)
   if (b.k === 'quote') return b.lines.reduce((sum, l) => sum + visualLines(inlineSrcText(l), 28) * 47, 20)
   if (b.k === 'code') return b.code.split('\n').length * 42 + 52
-  if (b.k === 'table') return ((b.rows?.length || 0) + 1) * 52 + 60
+  if (b.k === 'table') {
+    const cols = Math.max(b.head.length, ...(b.rows || []).map((r) => r.length), 1)
+    const c = Math.max(1, Math.floor((872 - cols * 16) / (cols * 24)))
+    return (b.rows || []).reduce((sum, r) => sum + Math.max(...Array.from({ length: cols }, (_, i) => visualLines(r[i] || '', c))) * 36 + 18, 0) + 60
+  }
   if (b.k === 'math') return 90
   return visualLines(body, 31) * 50 + 20
 }
@@ -361,7 +475,7 @@ function splitParagraph(text: string, max = 280): string[] {
   for (const sen of text.split(/(?<=[。！？；.!?;])/)) {
     if (!sen.trim()) continue
     if ((cur + sen).length > max) { push(cur); cur = '' }
-    if (sen.length > max * 1.5) { push(cur); cur = ''; hardCut(sen); continue }
+    if (sen.length > max) { push(cur); cur = ''; hardCut(sen); continue }
     cur += sen
   }
   push(cur)
@@ -370,8 +484,8 @@ function splitParagraph(text: string, max = 280): string[] {
 
 /** 把一个块切成多个不超高的块（段落按句、代码按行、表格按行、列表按项、引用按行）。
  *  limit 由调用方决定：实测模式下只有「单块高于整页容量」才切，避免无谓碎片。 */
-function splitBlock(b: DocBlock, limit = 560): DocBlock[] {
-  if (!tooTall(b, limit)) return [b]
+function splitBlock(b: DocBlock, limit = 560, force = false): DocBlock[] {
+  if (!force && !tooTall(b, limit)) return [b]
   if (b.k === 'p') return splitParagraph(b.text).map((text) => ({ ...b, text }))
   if (b.k === 'code') {
     // 超长单行（压缩后的 JSON/JS）先按可视宽度折断：卡片是展示层，字符一个不丢；
@@ -391,16 +505,21 @@ function splitBlock(b: DocBlock, limit = 560): DocBlock[] {
   if (b.k === 'table') {
     const rows = b.rows || []
     const cols = Math.max(b.head.length, ...rows.map((r) => r.length), 1)
-    // 粗估每列一行能放多少字（内容宽约 900px、表格字号 24px）
-    const charsPerCol = Math.max(8, Math.floor(900 / (cols * 24)))
+    // 每列一行能放多少字：内容宽约 872px，还要扣每格 8px×2 padding（多列时每列只剩 2-3 字）
+    const charsPerCol = Math.max(1, Math.floor((872 - cols * 16) / (cols * 24)))
     const rowH = (r: string[]): number => Math.max(...Array.from({ length: cols }, (_, c) => visualLines(r[c] || '', charsPerCol))) * 36 + 18
     const out: DocBlock[] = []
     let chunk: string[][] = []
-    const flush = (): void => { if (chunk.length) { out.push({ ...b, rows: chunk }); chunk = [] } }
+    let used = 0
+    const capRows = Math.max(240, limit - 80) // 给表头（约 56px）和 wrapper 下边距留空间
+    const flush = (): void => { if (chunk.length) { out.push({ ...b, rows: chunk }); chunk = []; used = 0 } }
     for (const r of rows) {
-      if (rowH(r) <= 620) {
+      const h = rowH(r)
+      if (h <= capRows) {
+        // 按累计高度装页，不再固定 8 行（5 列多行单元格 8 行必然超页）
+        if (chunk.length && used + h > capRows) flush()
         chunk.push(r)
-        if (chunk.length >= 8) flush()
+        used += h
         continue
       }
       // 单行本身高过一页：没有任何「拆行」能不重复/不丢失其它列，
@@ -420,20 +539,52 @@ function splitBlock(b: DocBlock, limit = 560): DocBlock[] {
     // 单条超长列表项按句切分；任务项只有第一片保留勾选框，后续片按普通条目续写（不制造多个勾选框）
     const items = b.items.flatMap((it) => {
       if ([...it.text].length <= 220) return [it]
-      return splitParagraph(it.text, 180).map((text, idx) => ({ ...it, text, task: idx === 0 ? it.task : false, done: idx === 0 ? it.done : false }))
+      return splitParagraph(it.text, 180).map((text, idx) => ({ ...it, text, task: idx === 0 ? it.task : false, done: idx === 0 ? it.done : false, cont: idx > 0 ? true : it.cont }))
     })
-    const per = 6
     const out: DocBlock[] = []
-    for (let i = 0; i < items.length; i += per) out.push({ ...b, items: items.slice(i, i + per), start: b.start + i })
-    return out
+    const capItems = Math.max(280, limit)
+    let chunk: typeof items = []
+    let used = 0
+    let offset = 0
+    const flush = (): void => {
+      if (!chunk.length) return
+      out.push({ ...b, items: chunk, start: b.start + offset })
+      offset += chunk.filter((it) => !it.cont).length
+      chunk = []
+      used = 0
+    }
+    for (const it of items) {
+      const h = visualLines(inlineSrcText(it.text), 30) * 48 + 14
+      if (chunk.length && used + h > capItems) flush()
+      chunk.push(it)
+      used += h
+    }
+    flush()
+    return out.length ? out : [b]
+  }
+  if (b.k === 'math') {
+    const lines = b.tex.split(String.fromCharCode(10))
+    const per = Math.max(4, Math.floor(Math.max(240, limit) / 90))
+    const out: DocBlock[] = []
+    for (let i = 0; i < lines.length; i += per) out.push({ ...b, tex: lines.slice(i, i + per).join(String.fromCharCode(10)) })
+    return out.length ? out : [b]
   }
   if (b.k === 'quote') {
     // 单行超长引用按句切分，避免"一行引用占满三页"
     const lines = b.lines.flatMap((line) => ([...line].length <= 220 ? [line] : splitParagraph(line, 180)))
-    const per = 6
     const out: DocBlock[] = []
-    for (let i = 0; i < lines.length; i += per) out.push({ ...b, lines: lines.slice(i, i + per) })
-    return out
+    const capLines = Math.max(220, limit)
+    let chunk: string[] = []
+    let used = 0
+    const flush = (): void => { if (chunk.length) { out.push({ ...b, lines: chunk }); chunk = []; used = 0 } }
+    for (const line of lines) {
+      const h = visualLines(inlineSrcText(line), 28) * 47
+      if (chunk.length && used + h > capLines) flush()
+      chunk.push(line)
+      used += h
+    }
+    flush()
+    return out.length ? out : [b]
   }
   return [b]
 }
@@ -457,6 +608,7 @@ export interface CardMeasure {
  *  只有「标题 + 两行正文」都放不下才另起一页。单块只有高于整页容量才切分——
  *  不再按固定 560px 把正常段落切碎，避免出现「一页只有三句话」的空页。 */
 export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?: number; measure?: CardMeasure } = {}): FullScript {
+  title = (title || '').trim()
   // 无实测时的兜底容量：1440 - 上下内边距 - 眉标 - 页脚 - 标题 - 间距，宽 1080 版式约 1040px
   const budget = opts.budget ?? 1040
   const capNo = Math.max(260, opts.measure?.capNoTitle || budget)
@@ -470,7 +622,7 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     .map((b) => blockText(b).trim())
     .filter((t2) => t2 && squash(t2) !== squash(title))
     .slice(0, 3)
-    .map((t2) => cut(t2, 16))
+    .map((t2) => cut(t2, 24))
   const coverLead = (() => {
     const first = prose.find((b) => b.k === 'p' && blockText(b).trim().length >= 20)
     return first ? cut(blockText(first).trim(), 86) : ''
@@ -504,7 +656,7 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     }
     firstBlockSeen = true
     if (raw.k === 'h' && raw.level <= 2) {
-      const t2 = blockText(raw)
+      const t2 = blockText(raw).trim()
       const inPageH = hOf(raw)
       // 留在当前页至少要有「标题 + 两行正文」的空间；否则另起一页当页标题
       if (curH > 0 && curH + inPageH + 140 > cap()) flush()
@@ -521,10 +673,10 @@ export function paginateFull(blocks: DocBlock[], title: string, opts: { budget?:
     }
     const rawH = hOf(raw)
     // 只有一块单独都装不下一页时才切分；切出的碎片按估值比例分摊实测高度
-    const pieces = rawH > capNo - 16 ? splitBlock(raw, 0) : [raw]
-    const estRaw = Math.max(1, estBlock(raw))
+    const pieces = rawH > capNo - 16 ? splitBlock(raw, capNo - 16, true) : [raw]
     for (const b of pieces) {
-      const h = pieces.length === 1 ? rawH : Math.max(40, Math.round(rawH * (estBlock(b) / estRaw)))
+      // 切块后的高度直接按碎片自身估算：用「父块实测高 × 估值比例」在表格展开成段落时会放大 10 倍
+      const h = pieces.length === 1 ? rawH : Math.max(40, Math.min(rawH, estBlock(b)))
       // 页首标题 + 首块放不下时，不要把标题单独留成一页：能降级为页内标题就降级
       if (!cur.length && curTitle && curTitleBlock && h > cap()) {
         const th = hOf(curTitleBlock)

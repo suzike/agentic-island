@@ -705,12 +705,12 @@
           pointer-events: auto;
         }
       }
-      /* 卡片悬停填充微亮（Apple 式：只变填充，不动描边） */
+      /* 卡片悬停填充微亮（Apple 式：只叠加内阴影，不覆盖卡片左侧色条） */
       .ai-card {
-        transition: background 0.18s ease;
+        transition: box-shadow 0.18s ease;
       }
       .ai-card:hover {
-        background: oklch(var(--fill-l) 0.006 var(--th) / calc(0.07 * var(--fill-k))) !important;
+        box-shadow: inset 0 0 0 999px oklch(var(--fill-l) 0.006 var(--th) / calc(0.05 * var(--fill-k)));
       }
       /* 悬停显隐的行内操作（待办行等）：平时隐藏，悬停浮现 */
       .row-acts {
@@ -763,22 +763,22 @@
       .notes-shell .row-acts {
         position: static;
         display: flex;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         justify-content: safe flex-end;
         gap: 8px;
-        height: 24px;
+        row-gap: 2px;
+        min-height: 24px;
         margin-top: 4px;
         padding-top: 3px;
-        border-top: 0.5px solid oklch(var(--panel-hi-l) var(--surface-c) var(--ths) / .14);
+        border-top: 0.5px solid oklch(var(--line-l, 0.96) var(--surface-c) var(--ths) / .16);
         opacity: 0;
         pointer-events: none;
-        overflow-x: auto;
-        overflow-y: hidden;
+        overflow: visible;
         scrollbar-width: none;
       }
       .notes-shell .row-acts::-webkit-scrollbar { display: none; }
       .notes-shell .ai-card:focus-visible {
-        outline: 1.5px solid oklch(0.78 0.13 var(--th) / .8);
+        outline: 1.5px solid oklch(var(--ink-l, 0.96) 0.03 var(--th) / .9);
         outline-offset: 2px;
       }
       .notes-shell .ai-card:hover .row-acts,
@@ -812,10 +812,7 @@
       }
       /* ---- 设计系统全局件（ui/ 组件库配套） ---- */
       /* 文本选区：主题色浅底 */
-      ::selection {
-        background: oklch(0.7 var(--accent-c) var(--th) / 0.32);
-        color: oklch(0.98 0.004 var(--th));
-      }
+      ::selection { background: oklch(0.62 calc(0.16 * var(--cs, 1)) var(--th) / .34); color: oklch(var(--ink-l, 0.98) 0.01 var(--th)); }
       /* 输入框焦点环（ui Input 容器） */
       .ui-input:focus-within {
         border-color: oklch(0.7 var(--accent-c) var(--th) / 0.45) !important;
@@ -959,6 +956,41 @@
         60% { opacity: 0.9; transform: scale(2.6); }
         100% { opacity: 0; transform: scale(4.2); }
       }
+      /* —— 海报工坊：左编辑 / 中预览 / 右版式，窄宽自动降为两栏 —— */
+      .poster-studio-sheet {
+        display: grid;
+        grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) 236px;
+        grid-template-rows: minmax(0, 1fr);
+        gap: 14px;
+        padding: 14px;
+        box-sizing: border-box;
+      }
+      .poster-studio-left { display: flex; flex-direction: column; gap: 8px; min-height: 0; height: 100%; }
+      .poster-studio-stage {
+        display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; padding: 10px; overflow: hidden;
+        border-radius: 16px; border: 0.5px solid oklch(var(--line-l, 0.96) 0.01 var(--th) / .1);
+        background: oklch(var(--fill-l, 0.96) 0.01 var(--th) / calc(.035 * var(--fill-k, 1)));
+      }
+      .poster-studio-side {
+        display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto;
+        padding-left: 12px; border-left: 0.5px solid oklch(var(--line-l, 0.96) 0.01 var(--th) / .12);
+      }
+      .poster-style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+      .poster-actions { display: flex; flex-direction: column; gap: 7px; margin-top: 12px; }
+      .poster-actions > * { width: 100%; justify-content: center; }
+      @media (max-width: 1000px) {
+        .poster-studio-sheet { grid-template-columns: minmax(210px, 300px) minmax(0, 1fr); }
+        .poster-check { display: none !important; }
+        .poster-studio-side {
+          grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: center;
+          gap: 10px; border-left: none; border-top: 0.5px solid oklch(var(--line-l, 0.96) 0.01 var(--th) / .12);
+          padding-left: 0; padding-top: 10px; max-height: 210px;
+        }
+        .poster-style-grid { display: flex; flex-wrap: wrap; }
+        .poster-actions { flex-direction: row; flex-wrap: wrap; margin-top: 0; }
+        .poster-actions > * { width: auto; }
+      }
+
       @keyframes ambient-celebrate-pulse {
         0% { opacity: 1; transform: scale(1); }
         50% { opacity: 0.85; transform: scale(1.6); }

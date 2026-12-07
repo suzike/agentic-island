@@ -107,12 +107,12 @@ export function downscaleDataUrl(dataUrl: string, maxW = 1280, q = 0.85): Promis
   })
 }
 
-/** 便签插图：读图并降采样（最宽 720px、JPEG 0.82），控制持久化体积（典型 30-90KB） */
-export async function imageToCompactDataUrl(f: File): Promise<string | null> {
+/** 便签插图：读图并降采样（默认最宽 720px、JPEG 0.82），控制持久化体积；工作台传 1600 保留截图小字 */
+export async function imageToCompactDataUrl(f: File, maxWidth = 720): Promise<string | null> {
   try {
     if (!f.type.startsWith('image/')) return null
     const bmp = await createImageBitmap(f)
-    const scale = Math.min(1, 720 / bmp.width)
+    const scale = Math.min(1, maxWidth / bmp.width)
     const w = Math.round(bmp.width * scale)
     const h = Math.round(bmp.height * scale)
     const canvas = document.createElement('canvas')

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, ClipboardItem as ElectronClipboardItem, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, safeStorage, screen, shell, Tray, type IpcMainInvokeEvent } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
-import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rm, stat, writeFile } from 'fs/promises'
+import { copyFile, mkdir, mkdtemp, open, readFile, readdir as readdirP, rename, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'path'
 import { pathToFileURL } from 'url'
@@ -2160,19 +2160,31 @@ function wireIpc(): void {
   // Markdown 本地文件：打开 / 另存为
   // 直写白名单：existingPath 只允许回写本次会话内经对话框打开/保存过的路径，渲染层不可任意指定写入位置
   const mdWritablePaths = new Set<string>()
+  /** BOM / GBK 兜底解码：记事本保存的 UTF-8 BOM 与中文 Windows ANSI 文件都能正常打开 */
+  const decodeMdBuffer = (buf: Buffer): string => {
+    const body = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? buf.subarray(3) : buf
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(body) } catch {
+      try { return new TextDecoder('gbk').decode(body) } catch { return new TextDecoder('utf-8').decode(body) }
+    }
+  }
   ipcMain.handle('open-md-file', async () => {
     try {
+      const readMd = async (p: string): Promise<string> => {
+        const s = await stat(p)
+        if (s.size > 20_000_000) throw new Error(`文件过大（${(s.size / 1048576).toFixed(1)} MB，上限 20 MB）`)
+        return decodeMdBuffer(await readFile(p))
+      }
       // 审计实例可用环境变量指定文件（原生打开框无法在自动化里关闭）
       const auditMd = isAuditInstance() ? (process.env['AIISLAND_AUDIT_OPEN_MD'] || '').trim() : ''
       if (auditMd) {
-        const content = await readFile(auditMd, 'utf8')
+        const content = await readMd(auditMd)
         mdWritablePaths.add(auditMd)
         return { ok: true, path: auditMd, name: basename(auditMd), content }
       }
       const r = await showOwnedOpenDialog({ title: '打开 Markdown 文件', properties: ['openFile'], filters: [{ name: 'Markdown / 文本', extensions: ['md', 'markdown', 'txt', 'mdx'] }] })
       if (r.canceled || !r.filePaths[0]) return { ok: false }
       const path = r.filePaths[0]
-      const content = await readFile(path, 'utf8')
+      const content = await readMd(path)
       mdWritablePaths.add(path)
       return { ok: true, path, name: basename(path), content }
     } catch (e) {
@@ -2188,7 +2200,15 @@ function wireIpc(): void {
         if (r.canceled || !r.filePath) return { ok: false }
         path = r.filePath
       }
-      await writeFile(path, content, 'utf8')
+      // 先写临时文件再原子替换：写一半崩溃不会把用户原稿截断；rename 失败（文件被占用）再退回直写
+      const tmp = `${path}.aiisland.tmp`
+      try {
+        await writeFile(tmp, content, 'utf8')
+        await rename(tmp, path)
+      } catch {
+        await writeFile(path, content, 'utf8')
+        await rm(tmp, { force: true }).catch(() => { /* 忽略清理失败 */ })
+      }
       mdWritablePaths.add(path)
       return { ok: true, path, name: basename(path) }
     } catch (e) {
@@ -3122,7 +3142,7 @@ const verifyRecordingOutput = async (ffmpegPath: string, outputPath: string, req
     if (!validImageData(url)) return { ok: false, error: '图片数据无效或超过 160MB' }
     try {
       const written = await writeClipboardImageDataUrl(url)
-      if (!written) return { ok: false, error: '图片解码失败' }
+      if (!written) return { ok: false, error: '剪贴板写入失败或读回校验未通过' }
       return { ok: true }
     } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) } }
   })

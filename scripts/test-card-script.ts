@@ -40,6 +40,13 @@ const bad = parseCardScript(JSON.stringify({
 ok(bad.script && bad.script.pages.length === 3 && bad.script.pages[bad.script.pages.length - 1].k === 'end', `幻觉要点被拒、干净卡片保留且自动补结尾（${bad.script?.pages.length} 页）`)
 ok(bad.rejected.some((r) => r.includes('原文中没有这个句子')), '拒绝原因记录')
 ok(!bad.script?.pages.some((p) => p.quote === '被改过的金句子'), '改字金句被剥')
+// 幻觉金句不能挤占要点名额：4 条有效要点必须全部保留
+const fourBody = parseCardScript(JSON.stringify({
+  series: '数量',
+  pages: [{ k: 'point', title: '四条要点', body: ['它能让你学得更快、想得更深', '真正的价值创造者，会主动为自己的人生选定一条向上的轨道', '这件事的代价高得吓人', '如果你之前从没动过笔，那就从今天开始写'], quote: '被改过的金句子' }]
+}), doc)
+const fourPoint = fourBody.script?.pages.find((p) => p.k === 'point')
+ok(fourPoint?.body?.length === 4 && fourPoint.quote === undefined, `幻觉金句不影响要点数量（${fourPoint?.body?.length} 条）`)
 
 console.log('[结构重组]')
 const messy = parseCardScript(JSON.stringify({
@@ -60,6 +67,18 @@ ok(!!messy.script?.series, '空系列名有兜底')
 console.log('[防御式解析]')
 ok(parseCardScript('not json', doc).error?.includes('不是合法 JSON'), '非 JSON 报错')
 ok(parseCardScript('{"series":"x"}', doc).error?.includes('没有产出卡片'), '无卡片报错')
+// 代码围栏 / 前后解释文字：模型最常见的长尾偏差，不能整份丢弃
+const fenced = parseCardScript('好的，下面是卡片：\n```json\n' + JSON.stringify({
+  series: '围栏',
+  pages: [{ k: 'point', title: '围栏页', body: ['它能让你学得更快、想得更深'] }]
+}) + '\n```\n希望你喜欢。', doc)
+ok(!!fenced.script && fenced.script.pages.some((p) => p.title === '围栏页'), '围栏与前后解释被剥离后正常解析')
+// 输出被 max_tokens 截断：保留截断前完整的 page，并如实记录
+const truncated = '{"series":"截断","pages":[{"k":"point","title":"完整页","body":["它能让你学得更快、想得更深"]},{"k":"point","title":"半页","body":["真正的价值'
+const salvaged = parseCardScript(truncated, doc)
+ok(!!salvaged.script && salvaged.script.pages.some((p) => p.title === '完整页'), '截断 JSON 救回完整卡片')
+ok(salvaged.rejected.some((r) => r.includes('长度上限')), '截断被如实记录（不静默）')
+ok(!salvaged.script?.pages.some((p) => p.title === '半页'), '截断处的半页不进入结果')
 const empty = parseCardScript(JSON.stringify({ series: 'x', pages: [{ k: 'point', title: '只有标题的空页' }] }), doc)
 ok(empty.script === null || empty.script.pages.length === 0, '空要点页全灭')
 ok(parseCardScript(JSON.stringify({ series: 'x', pages: [{ k: 'cover', title: '四字标题' }] }), doc).script?.pages[0].k === 'cover', '缺结尾自动补齐')
@@ -85,8 +104,7 @@ ok(accentOf(CARD_THEMES[0], 'auto') === CARD_THEMES[0].accent, '随主题 = 主�
 ok(accentOf(CARD_THEMES.find((t) => t.mode === 'dark')!, 'indigo') !== accentOf(CARD_THEMES[0], 'indigo'), '深色主题用亮变体')
 ok(CARD_THEMES.every((t) => t.bg.toLowerCase() !== '#ffffff' && t.ink.toLowerCase() !== '#000000'), '不用纯白纯黑')
 
-console.log(failed ? `\n${failed} 项失败` : '\n全部通过')
-if (failed) process.exit(1)
+console.log(failed ? `\n[主题] 已有 ${failed} 项失败（继续跑完整套）` : '\n[主题] 全部通过')
 
 /* ---------------- 全文分页（默认卡片模式） ---------------- */
 

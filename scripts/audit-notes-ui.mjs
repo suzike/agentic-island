@@ -229,7 +229,9 @@ try {
   console.log(`图片便签阅读：900ms 内列表 DOM 变更 ${flicker} 次`)
   await closeOverlay()
 
-  // 4) 闪卡：长文翻面后从顶部开始、可滚动
+  // 4) 闪卡：长文翻面后从顶部开始、可滚动（工具面板默认收起）
+  await clickText('工具')
+  await sleep(200)
   await clickText('闪卡')
   await until(`[...document.body.children].some((el) => el.hasAttribute('data-solid'))`, '闪卡浮层未打开')
   await evaluate(`(() => { const overlay = [...document.body.children].find((el) => el.hasAttribute('data-solid')); overlay.querySelector('.ai-scroll')?.click(); return true })()`)
@@ -272,9 +274,11 @@ try {
   await until(`document.body.innerText.includes('AI 搜索不可用')`, 'AI 搜索不可用时应提示已回退关键词匹配')
   await closeOverlay()
 
-  // 7) 筛选空态 + 清空筛选
+  // 7) 筛选空态 + 清空筛选（筛选收在「筛选」面板里，默认不占行）
   await evaluate(`(() => { const input = [...document.querySelectorAll('input')].find((i) => i.placeholder?.includes('搜索便签')); const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(input, ''); input.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
   await sleep(150)
+  await clickText('筛选')
+  await sleep(160)
   await clickText('星标')
   await until(`document.querySelector('.notes-shell')?.innerText.includes('没有匹配的便签')`, '无结果时应显示空态')
   assert.ok(await clickText('清空筛选'), '空态应提供"清空筛选"')

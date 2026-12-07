@@ -31,6 +31,14 @@ const asStrList = (v: unknown, max: number, cap: number): string[] => {
   const out = v.map((x) => (typeof x === 'string' ? cut(x.trim(), max) : '')).filter(Boolean).slice(0, max)
   return out.slice(0, cap)
 }
+/** 超长时只在句末截断：宁可短一句，也不要把半句话发布到杂志版面 */
+const sentenceCut = (v: string, max: number): { text: string; cut: boolean } => {
+  const chars = [...v]
+  if (chars.length <= max) return { text: v, cut: false }
+  const head = chars.slice(0, max).join('')
+  const at = Math.max(head.lastIndexOf('。'), head.lastIndexOf('！'), head.lastIndexOf('？'), head.lastIndexOf('；'), head.lastIndexOf('.'))
+  return at >= Math.floor(max * 0.5) ? { text: head.slice(0, at + 1), cut: true } : { text: '', cut: true }
+}
 
 /** 指令锚点是否逐字命中正文（去空白比较）；命中时返回命中的块下标（prose 序列） */
 function locateAnchor(blocks: DocBlock[], text: string): number {
@@ -111,7 +119,11 @@ export function parsePlan(raw: string, blocks: DocBlock[]): PlanResult {
   const pulls: NonNullable<LayoutPlan['pulls']> = []
   for (const p of pullsRaw.slice(0, 3)) {
     const o = (p && typeof p === 'object' ? p : {}) as Json
-    const text = asStr(o.text, 120)
+    const rawText = typeof o.text === 'string' ? o.text.trim() : ''
+    const sc = sentenceCut(rawText, 120)
+    if (!sc.text) { rejected.push(`引文：超过 120 字且找不到句末，已拒绝（${rawText.slice(0, 10)}…）`); continue }
+    if (sc.cut) rejected.push('引文：超过 120 字，已在句末截断')
+    const text = sc.text
     if (!text) { rejected.push('引文：缺文本'); continue }
     const hit = locateAnchor(blocks, text)
     if (hit < 0) { rejected.push(`引文「${text.slice(0, 10)}…」：原文中没有这个句子`); continue }
@@ -156,8 +168,15 @@ export function parsePlan(raw: string, blocks: DocBlock[]): PlanResult {
   }
   if (viz.length) plan.viz = viz
 
-  // takeaways：每条必须逐字命中原文（保真红线）
-  const takeawaysRaw = asStrList(obj.takeaways, 60, 6)
+  // takeaways：每条必须逐字命中原文（保真红线）；超长只在句末截断
+  const takeawaysRaw: string[] = []
+  for (const v of (Array.isArray(obj.takeaways) ? obj.takeaways.slice(0, 6) : [])) {
+    if (typeof v !== 'string') continue
+    const sc = sentenceCut(v.trim(), 60)
+    if (!sc.text) { rejected.push(`划重点「${v.slice(0, 10)}…」：超过 60 字且找不到句末，已拒绝`); continue }
+    if (sc.cut) rejected.push('划重点：超过 60 字，已在句末截断')
+    takeawaysRaw.push(sc.text)
+  }
   if (Array.isArray(obj.takeaways) && obj.takeaways.length > 5) rejected.push('划重点：超过 5 条上限，只保留前 5 条')
   const takeaways: string[] = []
   for (const t of takeawaysRaw.slice(0, 5)) {
@@ -223,8 +242,8 @@ export function buildEditorialPrompt(blocks: DocBlock[]): { system: string; user
 /** 关键判断句的信号词：出现这些词的句子更适合做成「核心判断」卡 */
 const KEY_HINT = /(必须|只有|本质|核心|关键|唯一|最重要|说到底|归根结底|真正|反而|恰恰)/
 /** 数字 + 单位的组合（用于数据卡，值全部来自原文，不推算、不编造） */
-// 单位按长度降序（倍速在倍之前、个月在月之前），允许负号（下降/退款不能被取成正数）
-const NUM_UNIT = /(-?\d+(?:\.\d+)?)\s*(%|％|倍速|小时|分钟|个月|万人|万元|亿|万|倍|次|个(?!小时|分钟|月|天|周|年)|天|周|月|年|条|页|岁)/g
+// 单位按长度降序（倍速在倍之前、个月在月之前），允许负号；「3 个小时」的「个」是可选中缀
+const NUM_UNIT = /(-?\d+(?:\.\d+)?)\s*(个\s*)?(%|％|倍速|小时|分钟|个月|万人|万元|亿|万|倍|次|天|周|月|年|条|页|岁)/g
 
 /** 一句话里抽出「数字 + 单位」及其前面的名词短语（最多 8 字），给数据卡当 label */
 function numStats(text: string): Array<{ label: string; value: string; unit: string }> {
@@ -232,7 +251,7 @@ function numStats(text: string): Array<{ label: string; value: string; unit: str
   for (const m of text.matchAll(NUM_UNIT)) {
     const at = m.index ?? 0
     let raw = m[1]
-    const unit = m[2] === '％' ? '%' : m[2]
+    const unit = m[3] === '％' ? '%' : m[3]
     // 区间连字符不是负号：「20-30 小时」应取 30，不是 -30
     if (raw.startsWith('-')) {
       const prev = text[at - 1] || ''

@@ -160,6 +160,23 @@ try {
   console.log('CTX_MENU', JSON.stringify(ctx))
   await shot('light-ctx-menu.png')
 
+  // 卡片工坊在亮色编辑模式下：侧栏标签/输入必须恢复深底浅字
+  await ev("window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true")
+  await sleep(300)
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.title||'').includes('生成知识卡片')); if(!b) return false; const pk=Object.keys(b).find((k)=>k.startsWith('__reactProps$')); if(pk) b[pk].onClick(new MouseEvent('click',{bubbles:true})); else b.click(); return true })()`)
+  await until(`!!document.querySelector('[data-card-studio]')`, '卡片工坊未打开', 60)
+  await sleep(800)
+  const cardUi = await ev(`(() => {
+    const { toRgba, over, ratio } = ${contrast}
+    const st=document.querySelector('[data-card-studio]')
+    const label=[...st.querySelectorAll('div')].find((d)=>(d.textContent||'').trim()==='卡片模式')
+    const input=st.querySelector('input')
+    const panelBg=toRgba(getComputedStyle(st).backgroundColor)
+    return { label: label?getComputedStyle(label).color:'none', contrast: label?ratio(toRgba(getComputedStyle(label).color), panelBg):0, input: input?getComputedStyle(input).color:'none', bg: getComputedStyle(st).backgroundColor }
+  })()`)
+  console.log('CARD_STUDIO_LIGHT', JSON.stringify(cardUi))
+  await shot('light-card-studio.png')
+
   const errs = await ev('window.__auditErrors || []')
   console.log('ERRORS', JSON.stringify(errs))
 } catch (e) {

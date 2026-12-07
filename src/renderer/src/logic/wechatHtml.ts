@@ -138,7 +138,7 @@ const voidTag = (tag: string, style: Style, attrs: Record<string, string> = {}):
   const a = Object.entries(attrs).map(([k, v]) => (v ? ` ${k}="${esc(v)}"` : '')).join('')
   return `<${tag}${a} style="${st(style)}">`
 }
-const safeUrl = (u: string): string | null => (/^https:\/\/[^\s"'<>\\]+$/i.test(u.trim()) ? u.trim() : null)
+const safeUrl = (u: string): string | null => (/^https?:\/\/[^\s"'<>\\]+$/i.test(u.trim()) ? u.trim() : null)
 const safeImage = (u: string): string | null => {
   const v = u.trim()
   if (/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=]+$/i.test(v)) return v
@@ -182,9 +182,10 @@ function inline(ctx: Ctx, tokens: InlineToken[]): string {
     else if (t.t === 'em') s += el('em', { 'font-style': 'normal', 'font-weight': 600, 'border-bottom': `1px dotted ${ctx.t.rule}` }, inline(ctx, t.inner))
     else if (t.t === 'del') s += el('span', { 'text-decoration': 'line-through', opacity: 0.6 }, inline(ctx, t.inner))
     else if (t.t === 'mark') {
-      if (ctx.o.marks === false) s += inline(ctx, t.inner)
+      const planEmph = t.color === 'e'
+      if (ctx.o.marks === false && !planEmph) s += inline(ctx, t.inner)
       // e = 精排强调句：下划线式，不像荧光笔；其余颜色 = 读者的划线
-      else if (t.color === 'e') s += el('span', { 'border-bottom': `2px solid ${ctx.t.accent}`, 'font-weight': 600 }, inline(ctx, t.inner))
+      else if (planEmph) s += el('span', { 'border-bottom': `2px solid ${ctx.t.accent}`, 'font-weight': 600 }, inline(ctx, t.inner))
       // 划线是浅色底：文字必须固定深色，否则 noiro 等深色主题会出现「浅底浅字」看不见
       else s += el('span', { 'background-color': WX_MARK_BG[t.color], color: '#2b2b2b', padding: '0 3px', 'border-radius': 3 }, inline(ctx, t.inner))
     } else if (t.t === 'code') {
@@ -192,7 +193,7 @@ function inline(ctx: Ctx, tokens: InlineToken[]): string {
     } else if (t.t === 'link') {
       const label = inline(ctx, t.inner)
       const url = safeUrl(t.href)
-      if (url && wxLink(url)) s += el('a', { color: ctx.t.accent, 'text-decoration': 'none' }, label, t.title ? { title: t.title } : {})
+      if (url && wxLink(url)) s += el('a', { color: ctx.t.accent, 'text-decoration': 'none' }, label, { href: url, ...(t.title ? { title: t.title } : {}) })
       else if (url && ctx.o.cite !== false) s += el('span', { 'border-bottom': `1px solid ${ctx.t.rule}` }, label) + footnote(ctx, inlineText(t.inner), url)
       else s += el('span', { color: ctx.t.accent }, label)
     } else if (t.t === 'url') {
@@ -401,7 +402,7 @@ function vizModule(ctx: Ctx, blocks: Block[]): string {
         el('td', { width: '46%', padding: '11px 12px', 'vertical-align': 'top', border: `1px solid ${ctx.t.rule}`, background: hi ? ctx.t.soft : 'transparent' },
           (s.title ? el('section', { 'font-size': 15, 'font-weight': 700, color: hi ? ctx.t.accent : ctx.t.ink, 'line-height': 1.6, margin: '0 0 5px' }, escLine(s.title || '')) : '')
           + (s.items || []).map((it) => el('section', { 'font-size': 14.5, 'line-height': 1.75, color: ctx.t.ink }, el('span', { color: ctx.t.accent, 'margin-right': '0.35em' }, '·') + inline(ctx, parseInline(it)))).join(''))
-      const verdict = b.verdict ? el('tr', {}, el('td', { colspan: 2, padding: '6px 4px 0', 'font-size': 14, 'line-height': 1.7, color: ctx.t.mute }, esc(b.verdict))) : ''
+      const verdict = b.verdict ? el('tr', {}, el('td', { padding: '6px 4px 0', 'font-size': 14, 'line-height': 1.7, color: ctx.t.mute }, escLine(b.verdict), { colspan: '3' })) : ''
       const vs = el('td', { width: '8%', 'text-align': 'center', 'vertical-align': 'middle', 'font-size': 12, 'letter-spacing': 2, 'font-weight': 700, color: ctx.t.mute }, 'VS')
       out.push(el('section', CARD, title + `<table style="${st({ width: '100%', 'border-collapse': 'separate', 'border-spacing': 0, 'table-layout': 'fixed' })}"><tbody>${el('tr', {}, side(b.left, true) + vs + side(b.right, false))}${verdict}</tbody></table>`))
     } else if (b.t === 'timeline' && b.timeline?.length) {
@@ -466,7 +467,7 @@ function vizPlainText(blocks: Block[]): string {
 /** 剪贴板的纯文本兜底（text/plain）：公众号只认到纯文本时也不丢内容 */
 export function docPlain(blocks: DocBlock[], title: string, annotations: AnnoKind[] | false): string {
   const parts: string[] = []
-  const first = blocks.find((b) => b.k !== 'plan')
+  const first = blocks.find((b) => b.k !== 'plan' && b.k !== 'anno' && b.k !== 'viz')
   if (title) parts.push(title)
   for (const b of blocks) {
     if (b.k === 'plan') continue
@@ -484,7 +485,7 @@ export function docPlain(blocks: DocBlock[], title: string, annotations: AnnoKin
     if (b.k === 'list') { parts.push(b.items.map((it, n) => `${b.ordered ? `${b.start + n}.` : '-'} ${it.task ? `[${it.done ? 'x' : ' '}] ` : ''}${it.text}`).join('\n')); continue }
     if (b.k === 'quote') { parts.push(b.lines.map((l) => `> ${l}`).join('\n')); continue }
     if (b.k === 'code') { parts.push('```' + (b.lang || '') + '\n' + b.code + '\n' + '```'); continue }
-    if (b.k === 'img') { parts.push(`![${b.alt}](${b.src})`); continue }
+    if (b.k === 'img') { parts.push(/^data:/i.test(b.src) ? `[图片：${b.alt || '内嵌图片'}]` : `![${b.alt}](${b.src})`); continue }
     if (b.k === 'math') { parts.push(`$$${b.tex}$$`); continue }
     if (b.k === 'table') { parts.push([b.head.join(' | '), ...b.rows.map((r) => r.join(' | '))].join('\n')); continue }
     const text = blockText(b)
@@ -501,10 +502,16 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
   const out: string[] = []
   const notes: string[] = []
 
-  // 正文自己的一级标题就是题目：不再在正文里重复一遍
+  // 正文自己的一级标题就是题目：跳过位置在前的图层/分隔线/小节标题（TOC、frontmatter 可能插在 H1 前）
   let title = (o.title || '').trim()
-  let start = 0
-  if (blocks[0]?.k === 'h' && blocks[0].level === 1) { title = blockText(blocks[0]) || title; start = 1 }
+  const start = 0
+  let titleIndex = -1
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
+    if (b.k === 'plan' || b.k === 'anno' || b.k === 'viz' || b.k === 'hr') continue
+    if (b.k === 'h') { if (b.level === 1) { titleIndex = i; title = blockText(b) || title } continue }
+    break
+  }
   const words = countWords(blocks)
 
   if (o.magazine) {
@@ -526,10 +533,10 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
     if (s.blockIndex < start) { droppedOpeners++; continue }
     openers.set(s.blockIndex, s.title)
   }
-  if (o.magazine) for (let i = start; i < blocks.length; i++) { const hb = blocks[i]; if (hb.k === 'h' && hb.level <= 2) openers.set(i, blockText(hb)) }
+  if (o.magazine) for (let i = start; i < blocks.length; i++) { if (i === titleIndex) continue; const hb = blocks[i]; if (hb.k === 'h' && hb.level <= 2) openers.set(i, blockText(hb)) }
   const secNo = new Map([...openers.keys()].sort((a, b) => a - b).map((i, n) => [i, n + 1]))
   // 同一块可以有多条引文：数组按序渲染（Map 会让后者覆盖前者）
-  const pullsAt = (i: number): NonNullable<LayoutPlan['pulls']> => (plan?.pulls || []).filter((p) => p.blockIndex === i)
+  const pullsAt = (i: number): NonNullable<LayoutPlan['pulls']> => (o.magazine ? (plan?.pulls || []) : []).filter((p) => p.blockIndex === i)
   // 同一块可以有多组可视化：数组按序渲染（Map 会让后者覆盖前者）
   const vizAt = (i: number): NonNullable<LayoutPlan['viz']> => (plan?.viz || []).filter((v) => v.blockIndex === i)
   for (const e of plan?.emph || []) {
@@ -537,10 +544,12 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
     ctx.emph.get(e.blockIndex)!.push(e.anchor)
   }
 
-  let lastPull = -9
+  // 同一块可以有多条引文：按「块号+文本」去重，不能只保留每块第一条
+  const pulled = new Set<string>()
   // 杂志模式下，封面后的第一段正文是导语段：享有首字下沉
   let afterOpener = o.magazine === true
   for (let i = start; i < blocks.length; i++) {
+    if (i === titleIndex) continue
     const b = blocks[i]
     if (b.k === 'plan') continue
     if (b.k === 'anno') { if (annos && annos.includes(b.anno.k)) out.push(annoCard(ctx, b.anno)); continue }
@@ -566,7 +575,7 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
       case 'img': out.push(figure(ctx, b.src, b.alt)); afterOpener = false; break
       case 'hr': out.push(divider(ctx)); break
       case 'math':
-        out.push(el('section', { margin: '1.4em 0', padding: '10px 12px', background: t.codeBg, 'border-radius': t.radius, 'font-size': 14, 'line-height': 1.6, color: t.accent, 'font-family': MONO, 'overflow-x': 'auto' }, esc(b.tex)))
+        out.push(el('section', { margin: '1.4em 0', padding: '10px 12px', background: t.codeBg, 'border-radius': t.radius, 'font-size': 14, 'line-height': 1.6, color: t.accent, 'font-family': MONO, 'overflow-x': 'auto' }, escLine(b.tex)))
         ctx.stats.math++
         afterOpener = false
         break
@@ -574,11 +583,12 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
 
     for (const v of vizAt(i)) if (v.blocks.length) out.push(vizModule(ctx, v.blocks))
     for (const pull of pullsAt(i)) {
-      if (o.magazine && i !== lastPull) { out.push(pullQuote(ctx, pull.text)); lastPull = i }
+      const key = `${i}|${pull.text}`
+      if (o.magazine && !pulled.has(key)) { out.push(pullQuote(ctx, pull.text)); pulled.add(key) }
     }
   }
 
-  if (plan?.takeaways?.length) {
+  if (o.magazine && plan?.takeaways?.length) {
     const items = plan.takeaways.map((s, n) => el('section', { 'font-size': 15.5, 'line-height': 1.8, color: t.ink, margin: '0 0 10px' },
       el('span', { color: t.accent, 'margin-right': '0.5em', 'font-weight': 700, 'font-variant-numeric': 'tabular-nums' }, String(n + 1).padStart(2, '0')) + inline(ctx, parseInline(s)))).join('')
     out.push(el('section', { margin: '2.6em 0 .4em', padding: '18px 20px 20px', background: t.soft, 'border-radius': t.radius + 2, 'border-top': `3px solid ${t.accent}` },
@@ -586,7 +596,7 @@ export function buildWechat(blocks: DocBlock[], o: WxOptions): WxOutput {
       + items
       + el('section', { 'font-size': 13, 'line-height': 1.6, color: t.mute, margin: '4px 0 0' }, '收藏这篇，下次直接照着做')))
   }
-  if (plan?.editorNote) {
+  if (o.magazine && plan?.editorNote) {
     out.push(el('section', { margin: '2em 0 .4em', 'padding-top': '1.2em', 'border-top': `1px solid ${t.rule}` },
       labelRow(ctx, '编者按', { margin: '0 0 6px' })
       + el('section', { 'font-size': 15, 'line-height': 1.85, color: t.mute, 'text-align': 'justify' }, inline(ctx, parseInline(plan.editorNote)))))

@@ -10,6 +10,7 @@
 // 行内解析保留「纯文本下标 → 源文下标」的映射，批注划线与 AI 逐字锚点都靠它落回原文。
 
 import type { Block } from '../types.ts'
+import { parseImageTarget } from './mdHtml.ts'
 import { parseBlocks } from './chat.ts'
 
 /* ---------------- 批注 ---------------- */
@@ -158,6 +159,27 @@ function pairClose(src: string, from: number, close: string): number {
   return -1
 }
 
+/** 扫描 [label](target) / ![alt](target)：target 支持成对括号、<url> 与 title */
+function scanMedia(src: string, start: number, image: boolean): { label: string; target: string; end: number } | null {
+  let i = start + (image ? 2 : 1)
+  const labelStart = i
+  while (i < src.length && src[i] !== ']' && src[i] !== '\n') i++
+  if (src[i] !== ']' || src[i + 1] !== '(') return null
+  const label = src.slice(labelStart, i)
+  i += 2
+  let depth = 0
+  const targetStart = i
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\n') return null
+    if (ch === '(') depth++
+    else if (ch === ')') { if (depth === 0) break; depth-- }
+    i++
+  }
+  if (src[i] !== ')') return null
+  return { label, target: src.slice(targetStart, i), end: i + 1 }
+}
+
 /** 行内解析：每个 token 带源文区间 [s, e)；嵌套强调递归解析，偏移始终是绝对下标 */
 export function parseInline(src: string, base = 0, depth = 0): InlineToken[] {
   const out: InlineToken[] = []
@@ -246,24 +268,23 @@ export function parseInline(src: string, base = 0, depth = 0): InlineToken[] {
         continue
       }
     }
-    const media = literal ? null : (c === '!' && src[i + 1] === '[' ? /^!\[([^\]\n]*)\]\(([^)\n]*)\)/ : c === '[' ? /^\[([^\]\n]*)\]\(([^)\n]*)\)/ : null)
-    if (media) {
-      const m = media.exec(src.slice(i))
-      if (m && (c === '!' || m[2].trim())) {
-        flush(i)
-        if (c === '!') {
-          out.push({ t: 'img', alt: m[1], src: m[2].trim().replace(/^<|>$/g, ''), s: base + i, e: base + i + m[0].length })
-        } else {
-          const target = m[2].trim()
-          const title = /^(.*?)\s+("[^"]*"|'[^']*')$/.exec(target)
+    const media = literal ? null : (c === '!' && src[i + 1] === '[' ? scanMedia(src, i, true) : c === '[' ? scanMedia(src, i, false) : null)
+    if (media && (c === '!' || media.target.trim())) {
+      flush(i)
+      if (c === '!') {
+        const target = parseImageTarget(media.target)
+        if (target) out.push({ t: 'img', alt: media.label, src: target, s: base + i, e: base + media.end })
+      } else {
+        const href = parseImageTarget(media.target) || ''
+        if (href) {
           out.push({
-            t: 'link', href: (title ? title[1] : target).replace(/^<|>$/g, ''), title: title ? title[2].slice(1, -1) : undefined,
-            inner: parseInline(m[1], base + i + 1, depth + 1), s: base + i, e: base + i + m[0].length
+            t: 'link', href, title: undefined,
+            inner: parseInline(media.label, base + i + 1, depth + 1), s: base + i, e: base + media.end
           })
         }
-        cursor = i + m[0].length
-        continue
       }
+      cursor = media.end
+      continue
     }
     if (c === '$' && src[i + 1] && src[i + 1] !== '$' && !/\s/.test(src[i + 1])) {
       const j = src.indexOf('$', i + 2)
@@ -337,7 +358,7 @@ export function flattenInline(src: string): { plain: string; map: number[] } {
 
 /* ---------------- 文档块 ---------------- */
 
-export interface ListItem { text: string; indent: number; task?: boolean; done?: boolean }
+export interface ListItem { text: string; indent: number; task?: boolean; done?: boolean; /** 超长条目切分出的续片：不占新编号 */ cont?: boolean }
 
 interface Base {
   /** 源文起始行（0 基） */
@@ -366,11 +387,15 @@ export type ProseBlock = Extract<DocBlock, { k: 'h' | 'p' | 'list' | 'quote' | '
 const LIST_RE = /^(\s*)([-*+]|\d{1,3}[.)])\s+(.*)$/
 const TASK_RE = /^\[([ xX])\]\s+(.*)/
 const TABLE_ROW_RE = /^\s*\|.*\|\s*$/
+const TABLE_LOOSE_ROW_RE = /^\s*[^|]*(?<!\\)\|.*$/
 const TABLE_SEP_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
+/** 表格起始判定：首尾竖线可省略，省略时要求分隔行带竖线（否则会把「a | b」后的 hr 误判成表格） */
+const isTableStart = (head: string, sep: string): boolean =>
+  TABLE_SEP_RE.test(sep) && (TABLE_ROW_RE.test(head) || (TABLE_LOOSE_ROW_RE.test(head) && sep.includes('|')))
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
 /** 段落遇到这些开头就结束 */
 const BLOCK_START_RE = /^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d{1,3}[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$|\s*\$\$)/
-const splitCells = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+const splitCells = (row: string): string[] => row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
 
 /** 软换行拼接：两侧都是中文/全角时不插空格（否则硬折行的中文文章会多出一串空格） */
 export function softJoin(lines: string[]): string {
@@ -378,8 +403,12 @@ export function softJoin(lines: string[]): string {
   for (const l of lines) {
     const piece = l.trim()
     if (!piece) continue
-    // 只在两侧都是拉丁/数字时补空格；任一侧贴着中文就硬接（硬折行的中文文章在数字↔汉字之间本来就没有空格）
-    if (out) out += /[A-Za-z0-9)\]】」”]$/.test(out) && /^[A-Za-z0-9(\[【“]/.test(piece) ? ' ' : ''
+    // 只在两侧都是拉丁/数字时补空格；末字符是 Markdown 标记时按解析后的纯文本判断
+    if (out) {
+      const left = /[*`_\]]$/.test(out) ? inlineSrcText(out) : out
+      const right = /^[*`_\[]/.test(piece) ? inlineSrcText(piece) : piece
+      out += /[A-Za-z0-9)\]】」”]$/.test(left) && /^[A-Za-z0-9(\[【“]/.test(right) ? ' ' : ''
+    }
     out += piece
   }
   return out
@@ -402,6 +431,17 @@ export function parseDoc(md: string): DocBlock[] {
   const lines = (md || '').replace(/\r\n?/g, '\n').split('\n')
   const out: DocBlock[] = []
   let i = 0
+  // YAML frontmatter：允许前导空行、最长 80 行，闭合 --- 或 ...，且中间确实有 key: value；普通分隔线不吞正文
+  const fmStart = lines.findIndex((l) => l.trim())
+  if (fmStart >= 0 && lines[fmStart].trim() === '---') {
+    let close = -1
+    for (let j = fmStart + 1; j < Math.min(lines.length, fmStart + 80); j++) {
+      if (lines[j].trim() === '---' || lines[j].trim() === '...') { close = j; break }
+    }
+    const fm = lines.slice(fmStart + 1, close).filter((l) => l.trim())
+    const fmOk = fm.length > 0 && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
+    if (close > fmStart + 1 && fmOk) i = close + 1
+  }
   let guard = 0
   const max = lines.length * 4 + 16
   while (i < lines.length && guard++ <= max) {
@@ -421,19 +461,34 @@ export function parseDoc(md: string): DocBlock[] {
 
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) { out.push({ k: 'hr', line: start, lineCount: 1 }); i++; continue }
 
-    if (TABLE_ROW_RE.test(line) && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+    if (i + 1 < lines.length && isTableStart(line, lines[i + 1])) {
       const head = splitCells(line)
       const align = splitCells(lines[i + 1]).map((c): 'l' | 'c' | 'r' => (/^:-+:$/.test(c) ? 'c' : /-+:$/.test(c) ? 'r' : 'l'))
       i += 2
       const rows: string[][] = []
-      while (i < lines.length && TABLE_ROW_RE.test(lines[i])) rows.push(splitCells(lines[i++]))
+      while (i < lines.length && (TABLE_ROW_RE.test(lines[i]) || TABLE_LOOSE_ROW_RE.test(lines[i]))) rows.push(splitCells(lines[i++]))
       out.push({ k: 'table', head, rows, align, line: start, lineCount: i - start })
       continue
     }
 
-    const img = /^!\[([^\]]*)\]\(([^)\n]+)\)\s*$/.exec(line)
+    const img = /^!\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)\s*$/.exec(line)
     if (img) {
-      out.push({ k: 'img', alt: img[1], src: img[2].trim().replace(/^<|>$/g, ''), line: start, lineCount: 1 })
+      out.push({ k: 'img', alt: img[1], src: parseImageTarget(img[2]) || img[2].trim(), line: start, lineCount: 1 })
+      i++
+      continue
+    }
+    // 链接包裹的图片（X/剪藏常见）：渲染与导出都应取图片，而不是把整段 Markdown 当正文
+    const linkedImg = /^\[!\[([^\]]*)\]\(((?:[^()\n]|\([^()\n]*\))+)\)\]\(((?:[^()\n]|\([^()\n]*\))+)\)\s*$/.exec(line)
+    if (linkedImg) {
+      out.push({ k: 'img', alt: linkedImg[1], src: parseImageTarget(linkedImg[2]) || linkedImg[2].trim(), line: start, lineCount: 1 })
+      i++
+      continue
+    }
+    // HTML 图片块（部分网页剪藏只留 <img>）
+    const htmlImg = /^\s*<img\s[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*$/i.exec(line)
+    if (htmlImg) {
+      const alt = /\balt=["']([^"']*)["']/i.exec(line)
+      out.push({ k: 'img', alt: alt ? alt[1] : '', src: htmlImg[1], line: start, lineCount: 1 })
       i++
       continue
     }
@@ -442,6 +497,14 @@ export function parseDoc(md: string): DocBlock[] {
       const buf: string[] = []
       while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ''))
       out.push({ k: 'quote', lines: buf, line: start, lineCount: i - start })
+      continue
+    }
+
+    // Setext 标题：普通段落行 + ===/--- 下划线
+    if (line.trim() && i + 1 < lines.length && /^(=+|-+)\s*$/.test(lines[i + 1].trim())
+      && !/^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|!\[| {0,3}(`{3,}|~{3,})|[-*_]{3,}\s*$)/.test(line.trim())) {
+      out.push({ k: 'h', level: lines[i + 1].trim()[0] === '=' ? 1 : 2, text: line.trim(), line: start, lineCount: 2 })
+      i += 2
       continue
     }
 
@@ -472,20 +535,33 @@ export function parseDoc(md: string): DocBlock[] {
 
     if (line.trim().startsWith('$$')) {
       const head = line.trim().slice(2)
-      let tex = head.includes('$$') ? head.split('$$')[0] : head
+      let rest = ''
+      let tex = head
+      if (head.includes('$$')) {
+        const parts = head.split('$$')
+        tex = parts[0]
+        // 闭合 $$ 同一行后面的文字不能丢：重新作为普通段落入队
+        rest = parts.slice(1).join('$$').trim()
+      }
       i++
       if (!head.includes('$$')) {
         while (i < lines.length && !lines[i].includes('$$')) tex += '\n' + lines[i++]
-        if (i < lines.length) tex += '\n' + lines[i++].split('$$')[0]
+        if (i < lines.length) {
+          const closeLine = lines[i++]
+          const parts = closeLine.split('$$')
+          tex += '\n' + (parts[0] || '')
+          rest = parts.slice(1).join('$$').trim()
+        }
       }
       out.push({ k: 'math', tex: tex.trim(), line: start, lineCount: i - start })
+      if (rest) out.push({ k: 'p', text: rest, line: start, lineCount: 1 })
       continue
     }
 
     // 段落：先消费首行再判断续行（"![ 单独出现"这类残缺语法不能让 i 原地不动）
     const buf: string[] = [line.trim()]
     i++
-    while (i < lines.length && lines[i].trim() && !BLOCK_START_RE.test(lines[i])) buf.push(lines[i++].trim())
+    while (i < lines.length && lines[i].trim() && !BLOCK_START_RE.test(lines[i]) && !isTableStart(lines[i], lines[i + 1] || '')) buf.push(lines[i++].trim())
     out.push({ k: 'p', text: softJoin(buf), line: start, lineCount: i - start })
   }
   // 复制粘贴整段批注围栏会得到重复 id：同一次解析内重新分配，保证编辑/删除只作用于目标卡片

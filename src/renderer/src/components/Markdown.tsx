@@ -21,8 +21,8 @@ import cpp from 'highlight.js/lib/languages/cpp'
 import matlab from 'highlight.js/lib/languages/matlab'
 import powershell from 'highlight.js/lib/languages/powershell'
 import { island } from '../bridge'
-import { ANNO_KIND_LABEL, isAnnoFence, parseAnno } from '../logic/docModel'
-import { safeUrl } from '../logic/mdHtml'
+import { ANNO_KIND_LABEL, isAnnoFence, parseAnno, softJoin } from '../logic/docModel'
+import { parseImageTarget, safeUrl } from '../logic/mdHtml'
 import { blockToText, isRichBlock, parseBlocks } from '../logic/chat'
 import type { Block } from '../types'
 import { accent, accentText, fill, hairline, ink, R, semBg, surface, text as typeStyle } from '../ui/tokens'
@@ -41,6 +41,8 @@ const HL_ALIAS: Record<string, string> = {
 const WikiCtx = createContext<((title: string) => void) | null>(null)
 // 明暗：light=true 时改用深色文字（配浅色背景，Markdown 工作台明色主题用）
 const LightCtx = createContext(false)
+/** 阅读纸张/资讯等场景禁止远程图片自动加载（防信标）；便签正文不设限，图片必须显示 */
+const NoRemoteImgCtx = createContext(false)
 
 /** 富视觉块渲染器：由问答气泡注入，让本机 Agent（Claude Code / Codex）的 Markdown 回答
  *  也能用 ```island:viz 围栏画图表/卡片。不注入的场景（笔记、资讯、复盘）里围栏按普通代码显示。 */
@@ -65,21 +67,40 @@ export function AnswerProse({ children }: { children: React.ReactNode }): React.
 }
 
 // 不设置外部 href/src，只有明确点击（或键盘 Enter）才把 http(s) 交给主进程。
-function ExternalLink({ url, label }: { url: string; label: string }): React.JSX.Element {
-  return <a role="link" tabIndex={0} title="在浏览器打开" onClick={() => void island.openExternal(url)} onKeyDown={(event) => {
+function ExternalLink({ url, label }: { url: string; label: React.ReactNode }): React.JSX.Element {
+  return <a role="link" tabIndex={0} title="在浏览器打开" onClick={(event) => { event.stopPropagation(); void island.openExternal(url) }} onKeyDown={(event) => {
     if (event.key === 'Enter') { event.preventDefault(); void island.openExternal(url) }
   }} style={{ color: accentText(.78), textDecoration: 'underline', textUnderlineOffset: '0.16em', cursor: 'pointer', overflowWrap: 'anywhere' }}>{label}</a>
 }
 
 /* ---------- 行内：`code`、**bold**、可点击链接、[[双链]] ---------- */
+/** 行内 token：转义符优先；链接/图片 URL 允许一层成对括号（Wikipedia 式 `a_(b).png`） */
+const INLINE_RE = /(\\[\\`*_{}\[\]()#+.!~|>-]|`[^`\n]+`|\[!\[[^\]]*\]\((?:[^()\n]|\([^()\n]*\))+\)\]\((?:[^()\n]|\([^()\n]*\))+\)|!\[[^\]]*\]\((?:[^()\n]|\([^()\n]*\))+\)|==[a-z]?:(?:[^=\n]|\n(?!\n))+==|==(?:[^=\n]|\n(?!\n))+==|\*\*\*[^*]+\*\*\*|___[^_\n]*\s[^_\n]*___|\*\*[^*]+\*\*|__[^_\n]*\s[^_\n]*__|~~[^~]+~~|\*[^*\n]+\*|(?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_])|\[[^\]]+\]\((?:[^()\n]|\([^()\n]*\))+\)|\[[^\]]+\]\[[^\]]*\]|\[\[[^\]]+\]\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s)]+|\$[^$\n]+\$)/g
 export function Inline({ text }: { text: string }): React.JSX.Element {
   const onWiki = useContext(WikiCtx)
   const lt = useContext(LightCtx)
   const answer = useContext(AnswerCtx)
-  const parts = text.split(/(`[^`\n]+`|==[a-z]?:(?:[^=\n]|\n(?!\n))+==|==(?:[^=\n]|\n(?!\n))+==|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\[\[[^\]]+\]\]|https?:\/\/[^\s)]+|\$[^$\n]+\$)/g).filter(Boolean)
+  const noRemoteImg = useContext(NoRemoteImgCtx)
+  const remoteBlocked = (src: string): boolean => (answer || noRemoteImg) && /^https?:/i.test(src)
+  const parts = text.split(INLINE_RE).filter(Boolean)
   return (
     <>
       {parts.map((p, i) => {
+        // 反斜杠转义：先消费，避免 \* 被后面的强调规则吃掉
+        if (p.length === 2 && p[0] === '\\' && /^[\\`*_{}\[\]()#+.!~|>-]$/.test(p[1])) return <span key={i}>{p[1]}</span>
+        // 行内图片：剪藏/X 文章常见「文字 ![](url) 文字」或「[![](url)](链接)」
+        const wrappedImg = p.match(/^\[!\[([^\]]*)\]\((.*)\)\]\((.*)\)$/)
+        if (wrappedImg) {
+          const src = safeUrl(parseImageTarget(wrappedImg[2]) || '', true)
+          if (src && !remoteBlocked(src)) return <span key={i} style={{ display: 'inline-block', maxWidth: '100%' }}><MdImage src={src} alt={wrappedImg[1]} /></span>
+          return <span key={i} style={{ color: 'inherit', opacity: 0.75 }}>[图片：{wrappedImg[1] || '无法显示'}]</span>
+        }
+        const inlineImg = p.match(/^!\[([^\]]*)\]\((.*)\)$/)
+        if (inlineImg) {
+          const src = safeUrl(parseImageTarget(inlineImg[2]) || '', true)
+          if (src && !remoteBlocked(src)) return <span key={i} style={{ display: 'inline-block', maxWidth: '100%' }}><MdImage src={src} alt={inlineImg[1]} /></span>
+          return <span key={i} style={{ color: 'inherit', opacity: 0.75 }}>[图片：{inlineImg[1] || '无法显示'}]</span>
+        }
         // 精读划线 ==文字== / ==g:文字==（五色荧光底，与公众号导出同色系）
         const mark = p.match(/^==(?:([a-z]):)?([^=][\s\S]*)==$/)
         if (mark && (!mark[1] || 'ygbpre'.includes(mark[1]))) {
@@ -97,15 +118,34 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
         }
         if (p.startsWith('~~') && p.endsWith('~~'))
           return <s key={i} style={{ opacity: 0.65 }}>{p.slice(2, -2)}</s>
+        if (p.startsWith('***') && p.endsWith('***') && p.length > 6)
+          return <strong key={i}><i><Inline text={p.slice(3, -3)} /></i></strong>
+        if (p.startsWith('___') && p.endsWith('___') && p.length > 6)
+          return <strong key={i}><i><Inline text={p.slice(3, -3)} /></i></strong>
+        if (/^\[[^\]]+\]\[[^\]]*\]$/.test(p)) return <span key={i}>{p.replace(/^\[([^\]]+)\].*$/, '$1')}</span>
+        if (p.startsWith('__') && p.endsWith('__') && p.length > 4)
+          return <strong key={i}><Inline text={p.slice(2, -2)} /></strong>
         if (p.startsWith('*') && p.endsWith('*') && !p.startsWith('**'))
           return <i key={i}><Inline text={p.slice(1, -1)} /></i>
-        const md = p.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/)
-        const url = safeUrl(md ? md[2] : p)
-        if (url) return <ExternalLink key={i} url={url} label={md ? md[1] : p} />
+        if (p.startsWith('_') && p.endsWith('_') && !p.startsWith('__') && p.length > 2)
+          return <i key={i}><Inline text={p.slice(1, -1)} /></i>
+        if (p.startsWith('<') && p.endsWith('>') && /^https?:\/\//i.test(p.slice(1, -1)))
+          return <ExternalLink key={i} url={p.slice(1, -1)} label={p.slice(1, -1)} />
+        const linkMd = p.match(/^\[([^\]]+)\]\((.*)\)$/)
+        let linkHref = linkMd ? linkMd[2].trim() : p
+        // 支持 [文字](url "title") 与 <url> 形式：标题只作为提示，不进 href
+        if (linkMd) {
+          linkHref = linkHref.replace(/\s+(?:"[^"]*"|'[^']*'|\([^)]*\))\s*$/, '')
+          if (linkHref.startsWith('<') && linkHref.endsWith('>')) linkHref = linkHref.slice(1, -1)
+        }
+        const rawUrl = linkHref.replace(/[.,;:!?，。；：！？、）】》]+$/, '')
+        const url = safeUrl(rawUrl)
+        if (url) return <ExternalLink key={i} url={url} label={linkMd ? <Inline text={linkMd[1]} /> : rawUrl} />
+        if (linkMd) return <span key={i} style={{ color: 'inherit' }}><Inline text={linkMd[1]} /></span>
         if (onWiki && p.startsWith('[[') && p.endsWith(']]')) {
           const title = p.slice(2, -2).trim()
           return (
-            <span key={i} onClick={() => onWiki(title)} title="跳到该便签" style={{ color: accentText(.76), background: fill(3), padding: '0 5px', borderRadius: 5, cursor: 'pointer', fontWeight: 600, fontSize: '0.94em' }}>
+            <span key={i} onClick={(event) => { event.stopPropagation(); onWiki(title) }} title="跳到该便签" style={{ color: accentText(.76), background: fill(3), padding: '0 5px', borderRadius: 5, cursor: 'pointer', fontWeight: 600, fontSize: '0.94em' }}>
               🔗 {title}
             </span>
           )
@@ -122,10 +162,21 @@ export function Inline({ text }: { text: string }): React.JSX.Element {
               <Inline text={p.slice(2, -2)} />
             </strong>
           )
-        return <span key={i}>{p}</span>
+        // 反斜杠转义：读者不该看到 \* \_ \[ 这类源码
+        return <span key={i}>{p.replace(/\\([\\`*_{}\[\]()#+.!~-])/g, '$1')}</span>
       })}
     </>
   )
+}
+
+/** 正文图片：加载失败时留下可点击的占位，绝不静默消失（用户会以为内容丢了） */
+function MdImage({ src, alt, reader }: { src: string; alt: string; reader?: boolean }): React.JSX.Element {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [src])
+  if (failed) {
+    return <p style={{ margin: reader ? '12px 0' : '4px 0' }}><ExternalLink url={src} label={alt ? `图片加载失败：${alt}（点击打开原图）` : '图片加载失败（点击打开原图）'} /></p>
+  }
+  return <img src={src} alt={alt} loading="lazy" style={{ maxWidth: '100%', borderRadius: R.md, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={() => setFailed(true)} />
 }
 
 /* ---------- 围栏代码块：带一键复制 ---------- */
@@ -140,11 +191,12 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
     return () => clearTimeout(timer)
   }, [status])
   const copy = async (): Promise<void> => {
-    try { await navigator.clipboard.writeText(code); setStatus('已复制') }
-    catch { setStatus('复制失败') }
+    // 主进程剪贴板：透明置顶窗失焦时渲染层 writeText 会被拒
+    island.clipWriteText(code)
+    setStatus('已复制')
   }
   const Icon = status === '已复制' ? Check : Copy
-  const button = <button type="button" className={answer ? 'ask-code-copy' : 'code-copy'} aria-label="复制代码" title={status || '复制这段代码'} onClick={copy}
+  const button = <button type="button" className={answer ? 'ask-code-copy' : 'code-copy'} aria-label="复制代码" title={status || '复制这段代码'} onClick={(event) => { event.stopPropagation(); void copy() }}
     style={answer ? undefined : { position: 'absolute', top: 5, right: 6, display: 'grid', placeItems: 'center', width: 20, height: 20, padding: 0, border: 'none', borderRadius: 6, background: lt ? 'rgba(0,0,0,.06)' : fill(3), color: lt ? '#2f3b47' : ink(2), cursor: 'pointer' }}>
     <Icon size={12} aria-hidden />{answer && <span aria-live="polite">{status || '复制'}</span>}
   </button>
@@ -165,8 +217,18 @@ export function CodeBlock({ code, language }: { code: string; language?: string 
   )
 }
 
+/** 单元格切分：`\|` 是字面竖线（GFM），首尾竖线只在未转义时剥掉 */
 const splitRow = (line: string): string[] =>
-  line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim())
+  line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+const TABLE_ROW_RE = /^\s*\|.*\|\s*$/
+const TABLE_LOOSE_ROW_RE = /^\s*[^|]*(?<!\\)\|.*$/
+const TABLE_SEP_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
+/** 表格起始判定：首尾竖线可省略，但省略时要求分隔行带竖线——
+ *  否则「…… | ……」后面跟一条 hr 会被误判成表格。 */
+const isTableStart = (head: string, sep: string): boolean =>
+  TABLE_SEP_RE.test(sep) &&
+  (TABLE_ROW_RE.test(head) || (TABLE_LOOSE_ROW_RE.test(head) && sep.includes('|')))
+const isTableRow = (line: string): boolean => TABLE_ROW_RE.test(line) || TABLE_LOOSE_ROW_RE.test(line)
 
 /** 批注围栏的只读渲染：便签阅读、资讯、复盘等没有工作台注入器的场景，
  *  把 ```island:anno 的 JSON 画成批注卡——此前这些场景直接显示整块 JSON 代码。
@@ -232,6 +294,17 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
   const lines = (text || '').replace(/\r\n?/g, '\n').split('\n')
   const out: React.JSX.Element[] = []
   let i = 0
+  // YAML frontmatter（剪藏 X/网页常见）不当作正文渲染：否则卡片里会看到 title/source/author 源码
+  const fmStart = lines.findIndex((l) => l.trim())
+  if (fmStart >= 0 && lines[fmStart].trim() === '---') {
+    let close = -1
+    for (let j = fmStart + 1; j < Math.min(lines.length, fmStart + 80); j++) {
+      if (lines[j].trim() === '---' || lines[j].trim() === '...') { close = j; break }
+    }
+    const fm = lines.slice(fmStart + 1, close).filter((l) => l.trim())
+    const fmOk = fm.length > 0 && fm.every((l) => /^[A-Za-z_][\w-]*\s*:(?!\/\/)/.test(l.trim()) || /^\s+/.test(l) || /^[-*]\s+/.test(l.trim()) || l.trim().startsWith('#'))
+    if (close > fmStart + 1 && fmOk) i = close + 1
+  }
   let key = 0
   let hIdx = 0 // 标题序号（供工作台 TOC 定位滚动）
   // 阅读版排版（v1.5.1 用户反馈「问答字体比其它模块大，没有统一」）：正文对齐设计系统 FS.body(13)，
@@ -249,6 +322,8 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
   const cQuote = light ? '#555' : ink(2)
   const cTh = light ? '#111' : ink(1)
   const cTd = light ? '#333' : ink(2)
+  // 与 parseDoc 同序去重批注 id：复制整段围栏后，第二张卡的操作必须命中自己（不能回到第一张）
+  const annoSeen = new Set<string>()
 
   while (i < lines.length) {
     const line = lines[i]
@@ -268,9 +343,19 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
       // JSON 坏了仍按代码块显示（用户能看到并修好，绝不静默丢失）
       if (isAnnoFence(lang)) {
         // 无注入器时只有 JSON 真正解析成功才画只读卡；否则落到 CodeBlock（坏 JSON 绝不静默消失）
+        const parsedAnno = parseAnno(code)
+        let cardCode = code
+        if (parsedAnno) {
+          const baseId = parsedAnno.id
+          let id = baseId
+          let n = 1
+          while (annoSeen.has(id)) id = `${baseId}-${++n}`
+          annoSeen.add(id)
+          if (id !== baseId) cardCode = JSON.stringify({ ...parsedAnno, id })
+        }
         const card = renderAnno
-          ? renderAnno(code)
-          : (parseAnno(code) ? <AnnoReadOnly raw={code} reader={reader} light={light} noRemoteImages={noRemoteImages} /> : null)
+          ? renderAnno(cardCode)
+          : (parsedAnno ? <AnnoReadOnly raw={cardCode} reader={reader} light={light} noRemoteImages={noRemoteImages} /> : null)
         if (card !== null && card !== undefined) { out.push(<div key={key++}>{card}</div>); continue }
       }
       // 问答气泡里的 ```island:viz：围栏内是富块 JSON，交给注入的渲染器；
@@ -300,6 +385,15 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
       continue
     }
 
+    // Setext 标题（标题下方 === / ---）：只对普通段落行生效，不能把 ATX/列表/引用/图片/hr 吞成 H2
+    const setextPlain = (v: string): boolean => !/^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|!\[| {0,3}(`{3,}|~{3,})|[-*_]{3,}\s*$)/.test(v.trim())
+    if (line.trim() && setextPlain(line) && i + 1 < lines.length && /^(=+|-+)\s*$/.test(lines[i + 1].trim()) && !/^\s*\|/.test(line)) {
+      const lv = lines[i + 1].trim()[0] === '=' ? 1 : 2
+      const Heading = `h${lv}` as 'h1' | 'h2'
+      out.push(<Heading key={key++} data-mdh={hIdx++} style={answer ? undefined : { color: cHead, fontWeight: 800, fontSize: hFz(lv), lineHeight: 1.3, margin: hMargin }}><Inline text={softJoin([line.trim()])} /></Heading>)
+      i += 2
+      continue
+    }
     // 分割线
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
       out.push(<hr key={key++} style={answer ? undefined : { border: 'none', borderTop: `1px solid ${hairline(.18)}`, margin: reader ? '20px 0' : '8px 0' }} />)
@@ -308,11 +402,11 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
     }
 
     // 表格：表头行 + 分隔行(---) + 数据行
-    if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(lines[i + 1])) {
+    if (i + 1 < lines.length && isTableStart(line, lines[i + 1])) {
       const header = splitRow(line)
       i += 2
       const rows: string[][] = []
-      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { rows.push(splitRow(lines[i])); i++ }
+      while (i < lines.length && isTableRow(lines[i])) { rows.push(splitRow(lines[i])); i++ }
       out.push(
         <div key={key++} className="ai-scroll" style={{ overflowX: 'auto', margin: reader ? '12px 0' : '5px 0' }}>
           <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: reader ? 13.5 : 12 }}>
@@ -333,14 +427,25 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
     }
 
     // 图片（src 走协议白名单：LLM/RSS 内容里的远程信标与 javascript: 等一律不渲染）
-    const img = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/)
+    const img = line.match(/^!\[([^\]]*)\]\((.*)\)\s*$/)
     if (img) {
-      const src = safeUrl(img[2], true)
+      const src = safeUrl(parseImageTarget(img[2]) || '', true)
       if (src && /^https?:/i.test(src) && (answer || noRemoteImages)) {
         out.push(<p key={key++}><ExternalLink url={src} label={img[1] || '查看图片'} /></p>)
       } else if (src) {
-        out.push(<img key={key++} src={src} alt={img[1]} loading="lazy" style={{ maxWidth: '100%', borderRadius: R.md, margin: reader ? '12px auto' : '4px 0', display: 'block' }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />)
-      } else if (answer) out.push(<p key={key++}>{line}</p>)
+        out.push(<MdImage key={key++} src={src} alt={img[1]} reader={reader} />)
+      } else out.push(<p key={key++} style={{ color: cQuote, fontSize: bodyFz }}>{img[1] ? `[图片：${img[1]}]` : line}</p>)
+      i++
+      continue
+    }
+
+    // 剪藏正文偶尔保留 HTML <img>：同样走图片渲染，不把标签源码露出来
+    const htmlImg = line.match(/^\s*<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*$/i)
+    if (htmlImg) {
+      const alt = /(?:^|\s)alt=["']([^"']*)["']/i.exec(line)?.[1] || ''
+      const src = safeUrl(htmlImg[1], true)
+      if (src) out.push(<MdImage key={key++} src={src} alt={alt} reader={reader} />)
+      else out.push(<p key={key++} style={{ color: cQuote, fontSize: bodyFz }}>[图片：{alt || '无法显示的图片'}]</p>)
       i++
       continue
     }
@@ -358,7 +463,7 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
     }
 
     // 标题 1-6
-    const h = line.match(/^(#{1,6})\s+(.*)/)
+    const h = line.match(/^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/)
     if (h) {
       const lv = h[1].length
       const Heading = `h${lv}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
@@ -398,36 +503,60 @@ function MarkdownImpl({ text, onWikiLink, reader, light, noRemoteImages, sizeBas
     // 块公式：$$...$$（可跨行）
     if (line.trim().startsWith('$$')) {
       const start = line.trim().slice(2)
-      let expr = start.includes('$$') ? start.split('$$')[0] : start
+      let rest = ''
+      let expr = start
+      if (start.includes('$$')) {
+        const parts = start.split('$$')
+        expr = parts[0]
+        rest = parts.slice(1).join('$$').trim()
+      }
       i++
       if (!start.includes('$$')) {
         while (i < lines.length && !lines[i].includes('$$')) { expr += '\n' + lines[i]; i++ }
-        if (i < lines.length) { expr += '\n' + lines[i].split('$$')[0]; i++ }
+        if (i < lines.length) {
+          const parts = lines[i].split('$$')
+          expr += '\n' + (parts[0] || '')
+          rest = parts.slice(1).join('$$').trim()
+          i++
+        }
       }
       try {
         out.push(<div key={key++} className="ask-math-block" dangerouslySetInnerHTML={{ __html: katex.renderToString(expr.trim(), { displayMode: true, throwOnError: false, maxExpand: 1000 }) }} />)
       } catch {
         out.push(<p key={key++}>{line}</p>)
       }
+      if (rest) out.push(<p key={key++} style={{ color: cBody, fontSize: bodyFz, lineHeight: lh }}>{rest}</p>)
       continue
     }
 
     // 首行必须消费：单独的 | A | 或残缺 ![ 并非表格/图片，仍是普通段落。
     const buf = [lines[i++].trim()]
-    while (i < lines.length && lines[i].trim() && !/^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$|\s*\$\$)/.test(lines[i])) {
-      buf.push(lines[i++].trim())
+    let setextLevel = 0
+    while (i < lines.length && lines[i].trim()) {
+      const next = lines[i].trim()
+      if (/^(=+|-+)$/.test(next)) { setextLevel = next[0] === '=' ? 1 : 2; i++; break }
+      if (isTableStart(lines[i], lines[i + 1] || '')) break
+      if (/^(?:#{1,6}\s| {0,3}(?:`{3,}|~{3,})|>|!\[|\s*(?:[-*+]|\d+[.)])\s|\s*([-*_])\1{2,}\s*$|\s*\|.*\|\s*$|\s*\$\$)/.test(lines[i])) break
+      buf.push(next); i++
     }
-    out.push(<p key={key++} style={answer ? undefined : { lineHeight: lh, margin: reader ? '9px 0' : '2px 0', fontSize: bodyFz, color: cPara }}>
-      <Inline text={buf.join(' ')} />
-    </p>)
+    if (setextLevel) {
+      const Heading = `h${setextLevel}` as 'h1' | 'h2'
+      out.push(<Heading key={key++} data-mdh={hIdx++} style={answer ? undefined : { color: cHead, fontWeight: 800, fontSize: hFz(setextLevel), lineHeight: 1.3, margin: hMargin }}><Inline text={softJoin(buf)} /></Heading>)
+    } else {
+      out.push(<p key={key++} style={answer ? undefined : { lineHeight: lh, margin: reader ? '9px 0' : '2px 0', fontSize: bodyFz, color: cPara }}>
+        <Inline text={softJoin(buf)} />
+      </p>)
+    }
   }
 
   return (
-    <LightCtx.Provider value={!!light}>
-      <WikiCtx.Provider value={onWikiLink || null}>
-        {answer ? <>{out}</> : <div style={{ color: cBody, fontSize: bodyFz, userSelect: 'text', WebkitUserSelect: 'text' }}>{out}</div>}
-      </WikiCtx.Provider>
-    </LightCtx.Provider>
+    <NoRemoteImgCtx.Provider value={!!noRemoteImages}>
+      <LightCtx.Provider value={!!light}>
+        <WikiCtx.Provider value={onWikiLink || null}>
+          {answer ? <>{out}</> : <div style={{ color: cBody, fontSize: bodyFz, userSelect: 'text', WebkitUserSelect: 'text' }}>{out}</div>}
+        </WikiCtx.Provider>
+      </LightCtx.Provider>
+    </NoRemoteImgCtx.Provider>
   )
 }
 
@@ -438,8 +567,16 @@ export function Collapsible({ children, collapsedHeight = 120 }: { children: Rea
   const [open, setOpen] = useState(false)
 
   useLayoutEffect(() => {
-    if (ref.current) setOverflowing(ref.current.scrollHeight > collapsedHeight + 24)
-  })
+    const el = ref.current
+    if (!el) return
+    const check = (): void => { setOverflowing(el.scrollHeight > collapsedHeight + 24) }
+    check()
+    // 图片/公式是异步长高的：只量一次会把「图片加载后才超高」的卡片判成无需展开
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    for (const child of Array.from(el.children)) ro.observe(child)
+    return () => ro.disconnect()
+  }, [collapsedHeight])
 
   return (
     <div>
@@ -461,13 +598,14 @@ export function Collapsible({ children, collapsedHeight = 120 }: { children: Rea
         )}
       </div>
       {overflowing && (
-        <div
+        <button
+          type="button"
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => { event.stopPropagation(); setOpen((v) => !v) }}
-          style={{ textAlign: 'center', padding: '4px 0 1px', color: 'oklch(0.8 calc(0.08 * var(--cs, 1)) var(--th))', fontSize: 10.5, fontWeight: 600, cursor: 'pointer', userSelect: 'none' }}
+          style={{ display: 'block', width: '100%', textAlign: 'center', padding: '4px 0 1px', border: 'none', background: 'transparent', color: accentText(0.85), fontFamily: 'inherit', fontSize: 10.5, fontWeight: 600, cursor: 'pointer', userSelect: 'none' }}
         >
           {open ? '收起 ▴' : '展开全部 ▾'}
-        </div>
+        </button>
       )}
     </div>
   )

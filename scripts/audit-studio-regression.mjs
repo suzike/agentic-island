@@ -153,12 +153,12 @@ try {
   await ev(`(() => {
     const ta=document.querySelector('textarea[placeholder*="粘贴或手写文字"]')
     const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set
-    setter.call(ta,'第一段：真正的自由，是有能力选择自己要走的路，并且为这个选择承担全部代价。' + String.fromCharCode(10,10) + '第二段：不要等待别人给你许可，先做出来，再让结果替你说话。')
+    setter.call(ta,'软件工程里面有两句名言：' + String.fromCharCode(10) + '1. "Premature optimization is the root of all evil." -- Donald Knuth' + String.fromCharCode(10) + '“过早优化是万恶之源”' + String.fromCharCode(10) + '2. "Make it work, make it right, make it fast." -- Kent Beck' + String.fromCharCode(10) + '“先跑起来，然后让它跑对，再跑快”' + String.fromCharCode(10) + 'AI 时代也适用的。')
     ta.dispatchEvent(new Event('input',{bubbles:true}))
     return true
   })()`)
   await sleep(300)
-  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').includes('生成 / 更新分页')); if(b) b.click(); return !!b })()`)
+  await ev(`(() => { const b=[...document.querySelectorAll('button')].find((x)=>(x.textContent||'').includes('仅分页')); if(b) b.click(); return !!b })()`)
   await sleep(700)
   const free = await ev(`(() => { const chips=[...document.querySelectorAll('button')].filter((b)=>/^[0-9]{2} · /.test((b.textContent||'').trim())); const img=document.querySelector('img[alt="金句海报"]'); return { chips: chips.length, hasImg: !!img } })()`)
   console.log('FREE_POSTER', JSON.stringify(free))

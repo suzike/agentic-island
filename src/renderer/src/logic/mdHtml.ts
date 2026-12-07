@@ -34,15 +34,21 @@ function inline(text: string): string {
   return t
 }
 
+/** 从图片语法括号内取 URL：支持 "title"、<url> 与成对括号，导出/预览共用 */
+export function parseImageTarget(raw: string): string | null {
+  let s = raw.trim()
+  const titled = /^(.*?)\s+("[^"]*"|'[^']*'|\([^)]*\))\s*$/.exec(s)
+  if (titled) s = titled[1].trim()
+  if (s.startsWith('<') && s.endsWith('>')) s = s.slice(1, -1).trim()
+  return s || null
+}
+
 /** 图片行：支持可选 title 与 URL 内括号；失败返回 null（按普通文本渲染，绝不卡循环） */
 function parseImageLine(line: string): { alt: string; src: string } | null {
   const m = /^!\[([^\]]*)\]\((.*)\)\s*$/.exec(line)
   if (!m) return null
-  let rest = m[2].trim()
-  const titled = /^(.*?)\s+("[^"]*"|'[^']*'|\([^)]*\))\s*$/.exec(rest)
-  if (titled) rest = titled[1].trim()
-  if (rest.startsWith('<') && rest.endsWith('>')) rest = rest.slice(1, -1).trim()
-  return rest ? { alt: m[1], src: rest } : null
+  const src = parseImageTarget(m[2])
+  return src ? { alt: m[1], src } : null
 }
 
 /** Markdown → HTML 字符串 */

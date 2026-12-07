@@ -7,6 +7,7 @@
 // 机器门禁：文字越界 / 内部溢出 / 页脚碰撞 / 底部留白塌陷（>14%）逐页检测，有问题如实报出。
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { toPng } from 'html-to-image'
 import { motion } from 'framer-motion'
 import { Check, Copy, Download, FolderOpen, Loader2, Sparkles, Wand2, X } from 'lucide-react'
@@ -40,6 +41,13 @@ const BrandCtx = createContext('AGENTIC ISLAND')
 
 const ROMAN: Array<[number, string]> = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]
 const toRoman = (n: number): string => { let v = n; let out = ''; for (const [k, s2] of ROMAN) { while (v >= k) { out += s2; v -= k } } return out }
+/** 汉字页码：>9 不能全部显示“九”（brief 合并最多 26 页） */
+const hanNo = (n: number): string => {
+  const d = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+  if (n < 10) return d[n] || String(n)
+  if (n < 20) return '十' + (n % 10 ? d[n % 10] : '')
+  return d[Math.floor(n / 10)] + '十' + (n % 10 ? d[n % 10] : '')
+}
 
 const fontOf = (t: CardTheme): string =>
   t.serif
@@ -48,13 +56,17 @@ const fontOf = (t: CardTheme): string =>
 
 /** 页脚：页码 + 品牌 */
 function Footer({ t, n, total }: { t: CardTheme; n: number; total: number }): React.JSX.Element {
-  const brand = useContext(BrandCtx)
+  const brand = useContext(BrandCtx) || 'AGENTIC ISLAND'
   return (
     <div data-card-footer style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderTop: `1px solid ${t.rule}`, paddingTop: 18, flex: 'none' }}>
       <span style={{ fontSize: 30, fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: t.accent, letterSpacing: 1 }}>{String(n).padStart(2, '0')} / {String(total).padStart(2, '0')}</span>
       <span style={{ fontSize: 24, letterSpacing: 2, color: t.sub, fontWeight: 600 }}>{brand}</span>
     </div>
   )
+}
+
+function EdgeBar({ t }: { t: CardTheme }): React.JSX.Element {
+  return <div aria-hidden data-spacer style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 7, background: t.accent, opacity: 0.9, zIndex: 2 }} />
 }
 
 /** 单页画布：四套版式语言共用骨架（眉标 / 标题块 / 正文 / 金句 / 页脚），气质随主题换 */
@@ -69,16 +81,40 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
   const cover = page.k === 'cover'
   const end = page.k === 'end'
   const t = theme
-  const brand = useContext(BrandCtx)
+  const brand = useContext(BrandCtx) || 'AGENTIC ISLAND'
   const padX = t.padX
   const padY = t.padY
   const ghost = !cover && !end ? String(n).padStart(2, '0') : ''
+  /** 要点页实测兜底：模型偶尔给 5-6 条或超长条目，按真实高度等比缩小，绝不压到金句/页脚上 */
+  const bodyBoxRef = useRef<HTMLDivElement>(null)
+  const bodyInnerRef = useRef<HTMLDivElement>(null)
+  const [bodyFit, setBodyFit] = useState(1)
+  useLayoutEffect(() => {
+    const box = bodyBoxRef.current
+    const inner = bodyInnerRef.current
+    if (!box || !inner) return
+    const measure = (): void => {
+      const room = box.clientHeight
+      const need = inner.scrollHeight
+      // 留 16px 给页脚：缩放到恰好贴底会触发“正文与页脚碰撞”门禁
+      const next = room > 0 && need > room + 2 ? Math.max(0.62, (room - 16) / need) : 1
+      setBodyFit((prev) => (Math.abs(prev - next) < 0.001 ? prev : next))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(box)
+    ro.observe(inner)
+    return () => ro.disconnect()
+  }, [page, t])
+  const coverTitleLen = [...page.title].length
   return (
     <div ref={nodeRef} style={{
-      width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative',
+      width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate',
       background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`,
       display: 'flex', flexDirection: 'column'
     }}>
+      <EdgeBar t={t} />
+      <div aria-hidden data-spacer style={{ position: 'absolute', right: 16, top: '50%', transform: 'translateY(-50%) rotate(90deg)', transformOrigin: 'center', fontSize: 17, letterSpacing: 5, color: t.sub, opacity: 0.5, whiteSpace: 'nowrap', fontWeight: 600 }}>{script.series}</div>
       {/* 眉标 */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flex: 'none', gap: 18 }}>
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '78%' }}>{script.series}</span>
@@ -87,17 +123,17 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
       <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
       {/* 巨大幽灵编号（要点页） */}
       {ghost && (
-        <div aria-hidden style={{ position: 'absolute', right: t.padX, top: t.padY + 70, fontSize: t.numeral === 'roman' ? 220 : 300, lineHeight: 0.78, fontWeight: 900, color: t.ink, opacity: 0.05, letterSpacing: '-0.04em', zIndex: 0, pointerEvents: 'none', fontFamily: t.numeral === 'han' ? fontOf({ ...t, serif: true }) : undefined }}>{t.numeral === 'han' ? ['零','一','二','三','四','五','六','七','八','九'][Math.min(9, n)] : t.numeral === 'roman' ? toRoman(n) : ghost}</div>
+        <div aria-hidden style={{ position: 'absolute', right: t.padX, top: t.padY + 70, fontSize: t.numeral === 'roman' ? 220 : 300, lineHeight: 0.78, fontWeight: 900, color: t.ink, opacity: 0.05, letterSpacing: '-0.04em', zIndex: -1, pointerEvents: 'none', fontFamily: t.numeral === 'han' ? fontOf({ ...t, serif: true }) : undefined }}>{t.numeral === 'han' ? hanNo(n) : t.numeral === 'roman' ? toRoman(n) : ghost}</div>
       )}
       {/* 标题块 */}
       <h1 style={{
-        // 杂志比例：标题 ≈ 正文 2.2–2.8×；按标题字数分档（≤12/18/>18），长标题不硬撑
-        fontSize: cover ? ([...page.title].length <= 8 ? 108 : [...page.title].length <= 12 ? 94 : [...page.title].length <= 18 ? 84 : 74) : end ? 64 : ([...page.title].length <= 16 ? 68 : 60),
-        lineHeight: cover ? 1.14 : 1.2, fontWeight: 900, letterSpacing: '-0.025em', margin: cover ? '92px 0 0' : '30px 0 0',
-        color: t.ink, flex: 'none', textWrap: 'balance', position: 'relative', zIndex: 1
+        // 杂志比例：标题 ≈ 正文 2.2–2.8×；按标题字数分档（≤12/18/26/36/>36），长标题不硬撑
+        fontSize: cover ? (coverTitleLen <= 8 ? 108 : coverTitleLen <= 12 ? 94 : coverTitleLen <= 18 ? 84 : coverTitleLen <= 26 ? 72 : coverTitleLen <= 36 ? 62 : 54) : end ? 64 : ([...page.title].length <= 16 ? 68 : 60),
+        lineHeight: cover ? 1.14 : 1.2, fontWeight: 900, letterSpacing: '-0.025em', margin: cover ? (coverTitleLen > 26 ? '64px 0 0' : '92px 0 0') : '30px 0 0',
+        color: t.ink, flex: 'none', textWrap: 'balance', position: 'relative', zIndex: 1, overflowWrap: 'anywhere'
       }}>{page.title}</h1>
       {page.sub && (
-        <p style={{ fontSize: 28, lineHeight: 1.66, color: t.sub, margin: '20px 0 0', flex: 'none' }}>{page.sub}</p>
+        <p style={{ fontSize: 28, lineHeight: 1.66, color: t.sub, margin: '20px 0 0', flex: 'none', overflowWrap: 'anywhere' }}>{page.sub}</p>
       )}
       {/* 标题下的短色条：与全文卡片同一套视觉语言 */}
       <div style={{ width: 52, height: 4, background: t.accent, margin: cover ? '34px 0 0' : '22px 0 0', flex: 'none' }} />
@@ -107,13 +143,15 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
         const itemFs = count >= 4 ? 29 : count === 3 ? 32 : 35
         const gap = count >= 4 ? 24 : 32
         return (
-          <div style={{ marginTop: end ? 40 : 44, display: 'flex', flexDirection: 'column', gap, flex: cover ? 'none' : 1, justifyContent: page.quote ? 'flex-start' : 'center' }}>
-            {page.body!.map((item, i) => (
-              <div key={i} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-                <span style={{ flex: 'none', width: 44, fontSize: 26, fontWeight: 800, color: t.accent, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 }}>{String(i + 1).padStart(2, '0')}</span>
-                <span style={{ fontSize: itemFs, lineHeight: 1.6, letterSpacing: '0.3px', color: t.ink }}>{item}</span>
-              </div>
-            ))}
+          <div ref={bodyBoxRef} {...(bodyFit === 1 && !page.quote ? { 'data-card-centered': 'true' } : {})} data-card-content style={{ marginTop: end ? 40 : 44, flex: cover ? 'none' : 1, display: 'flex', flexDirection: 'column', justifyContent: page.quote || bodyFit < 1 ? 'flex-start' : 'center', minHeight: 0, overflow: 'hidden' }}>
+            <div ref={bodyInnerRef} style={{ display: 'flex', flexDirection: 'column', gap, width: '100%', transform: bodyFit < 1 ? `scale(${bodyFit})` : undefined, transformOrigin: 'center top' }}>
+              {page.body!.map((item, i) => (
+                <div key={i} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+                  <span style={{ flex: 'none', width: 44, fontSize: 26, fontWeight: 800, color: t.accent, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 }}>{String(i + 1).padStart(2, '0')}</span>
+                  <span style={{ fontSize: itemFs, lineHeight: 1.6, letterSpacing: '0.3px', color: t.ink, minWidth: 0, overflowWrap: 'anywhere' }}>{item}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )
       })()}
@@ -121,11 +159,11 @@ function PageArt({ page, theme, script, n, total, nodeRef }: {
       {page.quote && (
         <div style={{ marginTop: 'auto', flex: 'none', borderLeft: `4px solid ${t.accent}`, paddingLeft: 22, paddingTop: 4, paddingBottom: 4, marginBottom: 34 }}>
           <div style={{ fontSize: 46, lineHeight: 1, color: t.accent, fontWeight: 700, marginBottom: 2 }}>“</div>
-          <div style={{ fontSize: 27, lineHeight: 1.55, color: t.ink, fontWeight: 700 }}>{page.quote}</div>
+          <div style={{ fontSize: 27, lineHeight: 1.55, color: t.ink, fontWeight: 700, overflowWrap: 'anywhere' }}>{page.quote}</div>
         </div>
       )}
       {/* 没有金句时用弹性空隙把页脚压到底部 */}
-      {!page.quote && <div data-spacer aria-hidden style={{ marginTop: 'auto', flex: 1 }} />}
+      {!page.quote && !page.body?.length && <div data-spacer aria-hidden style={{ marginTop: 'auto', flex: 1 }} />}
       <Footer t={t} n={n} total={total} />
     </div>
   )
@@ -143,7 +181,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
   nodeRef?: (node: HTMLDivElement | null) => void
 }): React.JSX.Element {
   const t = theme
-  const brand = useContext(BrandCtx)
+  const brand = useContext(BrandCtx) || 'AGENTIC ISLAND'
   const padX = t.padX
   const padY = t.padY
   // 内容溢出时等比缩放（下限 0.78）：宁可字小一点，也绝不丢原文
@@ -157,7 +195,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
     const measure = (): void => {
       const room = box.clientHeight
       const need = inner.scrollHeight
-      setFit(room > 0 && need > room + 2 ? Math.max(0.6, room / need) : 1)
+      setFit(room > 0 && need > room + 2 ? Math.max(0.6, (room - 16) / need) : 1)
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -169,16 +207,18 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
   // 封面：只在第一页。上下都有落点、巨型字水印填版面，避免「标题之外一片空」
   if (n === 1) {
     const eyebrow = squash(series) === squash(page.title || '') ? '精读笔记 · READING' : series
-    const ghost = [...(page.title || series)][0] || '读'
+    const ghost = [...(page.title || series)].find((ch) => /[\p{L}\p{N}]/u.test(ch)) || ''
+    const coverLen = [...(page.title || '')].length
     const stats: Array<[string, string]> = []
     if (page.chars) stats.push([String(page.chars), '字'])
     stats.push([String(total), '页'])
     if (page.minutes) stats.push([String(page.minutes), '分钟读完'])
     return (
       <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+      <EdgeBar t={t} />
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{eyebrow}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
-        <h1 style={{ fontSize: t.serif ? 92 : 82, lineHeight: 1.2, fontWeight: 900, letterSpacing: '-0.02em', margin: '100px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h1>
+        <h1 style={{ fontSize: coverLen <= 10 ? (t.serif ? 92 : 82) : coverLen <= 16 ? (t.serif ? 82 : 74) : coverLen <= 20 ? (t.serif ? 72 : 66) : (t.serif ? 64 : 60), lineHeight: 1.2, fontWeight: 900, letterSpacing: '-0.02em', margin: coverLen > 16 ? '70px 0 0' : '100px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h1>
         <div style={{ width: 64, height: 5, background: t.accent, margin: '38px 0 0', flex: 'none' }} />
         {page.lead ? <div style={{ fontSize: 30, lineHeight: 1.68, color: t.sub, margin: '34px 0 0', maxWidth: '88%', flex: 'none', overflowWrap: 'anywhere' }}>{page.lead}</div> : null}
         {page.lines?.length ? (
@@ -192,7 +232,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
             ))}
           </div>
         ) : null}
-        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 40, bottom: 128, fontSize: 400, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.08 : 0.04, letterSpacing: '-0.05em', pointerEvents: 'none', zIndex: -1 }}>{ghost}</div>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 40, bottom: 190, fontSize: 400, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.08 : 0.04, letterSpacing: '-0.05em', pointerEvents: 'none', zIndex: -1 }}>{ghost}</div>
         <div style={{ marginTop: 'auto', flex: 'none', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 24, position: 'relative', zIndex: 1 }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', gap: 38 }}>
@@ -208,7 +248,7 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
               <span style={{ fontSize: 23, letterSpacing: 2, color: t.accent, border: `1px solid ${t.accent}`, borderRadius: 999, padding: '8px 17px', fontWeight: 600 }}>收藏 · 重读</span>
             </div>
           </div>
-          <span style={{ writingMode: 'vertical-rl', fontSize: 19, letterSpacing: 6, color: t.sub, flex: 'none', paddingBottom: 4 }}>AGENTIC ISLAND · 精读</span>
+          <span style={{ writingMode: 'vertical-rl', fontSize: 15, letterSpacing: 2, color: t.sub, flex: 'none', paddingBottom: 4 }}>{brand || 'AGENTIC ISLAND'}</span>
         </div>
         <div style={{ flex: 'none', marginTop: 34 }}><Footer t={t} n={n} total={total} /></div>
       </div>
@@ -223,20 +263,21 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
     if (page.minutes) stats.push([String(page.minutes), '分钟读完全文'])
     return (
       <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+      <EdgeBar t={t} />
         <span style={{ fontSize: 28, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none' }}>{series}</span>
         <div style={{ height: 2, background: t.rule, margin: '22px 0 0', flex: 'none' }} />
         {/* 巨型「完」字水印：填满版面的编辑设计，不是空白 */}
-        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX - 26, bottom: 150, fontSize: 460, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.1 : 0.055, letterSpacing: '-0.04em', pointerEvents: 'none', zIndex: -1 }}>完</div>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX - 26, bottom: 210, fontSize: 460, lineHeight: 0.8, fontWeight: 900, color: t.accent, opacity: t.mode === 'dark' ? 0.1 : 0.055, letterSpacing: '-0.04em', pointerEvents: 'none', zIndex: -1 }}>完</div>
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', paddingTop: 56, position: 'relative', zIndex: 1 }}>
           {page.quote ? (
             <div style={{ position: 'relative', paddingLeft: 30, borderLeft: `4px solid ${t.accent}`, maxWidth: '92%' }}>
-              <div style={{ fontSize: t.serif ? 44 : 40, lineHeight: 1.62, fontWeight: 600, color: t.ink, letterSpacing: '0.005em', textWrap: 'pretty' }}>{page.quote}</div>
+              <div style={{ fontSize: t.serif ? 44 : 40, lineHeight: 1.62, fontWeight: 600, color: t.ink, letterSpacing: '0.005em', textWrap: 'pretty', overflowWrap: 'anywhere' }}>{page.quote}</div>
               <div style={{ fontSize: 23, letterSpacing: 4, color: t.sub, marginTop: 18 }}>文末 · 原文最后一句</div>
             </div>
           ) : <div />}
           <div>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 20 }}>
-              <h2 style={{ fontSize: t.serif ? 78 : 68, lineHeight: 1.18, fontWeight: 900, letterSpacing: '-0.02em', margin: 0, color: t.ink }}>{page.title || '读完了'}</h2>
+              <h2 style={{ fontSize: ([...(page.title || '')].length > 16 ? 52 : t.serif ? 78 : 68), lineHeight: 1.18, fontWeight: 900, letterSpacing: '-0.02em', margin: 0, color: t.ink, overflowWrap: 'anywhere', minWidth: 0 }}>{page.title || '读完了'}</h2>
               <span style={{ fontSize: 24, letterSpacing: 4, color: t.sub }}>全文完</span>
             </div>
             <div style={{ display: 'flex', gap: 44, marginTop: 34 }}>
@@ -260,14 +301,17 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
   }
 
   // 内容页
+  const centered = page.blocks.length <= 2 && !page.title && fit === 1
   return (
     <div ref={nodeRef} style={{ width: W, height: H, boxSizing: 'border-box', overflow: 'hidden', position: 'relative', isolation: 'isolate', background: t.bg, color: t.ink, fontFamily: fontOf(t), padding: `${padY}px ${padX}px`, display: 'flex', flexDirection: 'column' }}>
+      <EdgeBar t={t} />
+      <div aria-hidden data-spacer style={{ position: 'absolute', right: 16, top: '50%', transform: 'translateY(-50%) rotate(90deg)', transformOrigin: 'center', fontSize: 17, letterSpacing: 5, color: t.sub, opacity: 0.5, whiteSpace: 'nowrap', fontWeight: 600 }}>{series}</div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flex: 'none', gap: 16 }}>
         <span style={{ fontSize: 26, letterSpacing: 4, fontWeight: 700, color: t.accent, flex: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '76%' }}>{series}</span>
         <span style={{ fontSize: 22, letterSpacing: 3, color: t.sub, fontWeight: 600, flex: 'none', whiteSpace: 'nowrap' }}>{t.id === 'paper' ? 'READING' : t.id === 'signal' ? 'BRIEF' : t.id === 'ink' ? 'NOTE' : 'ESSAY'}</span>
       </div>
       {t.ornament === 'ticks' && (
-        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX, top: padY + 6, display: 'flex', gap: 6 }}>
+        <div aria-hidden data-spacer style={{ position: 'absolute', right: padX + 86, top: padY + 6, display: 'flex', gap: 6 }}>
           {[0, 1, 2].map((i) => <span key={i} style={{ width: 2, height: 14, background: t.accent, opacity: 0.9 }} />)}
         </div>
       )}
@@ -281,8 +325,8 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
       )}
       <div style={{ height: t.ornament === 'rule' ? 2 : 1, background: t.rule, margin: '18px 0 0', flex: 'none' }} />
       {page.title ? <h2 style={{ fontSize: t.serif ? 48 : 44, lineHeight: 1.28, fontWeight: 900, letterSpacing: '-0.015em', margin: '28px 0 0', color: t.ink, flex: 'none', textWrap: 'balance', overflowWrap: 'anywhere' }}>{page.title}</h2> : null}
-      <div data-card-content {...(page.blocks.length <= 3 && fit === 1 ? { 'data-card-centered': 'true' } : {})} className="ai-scroll" style={{ flex: 1, minHeight: 0, overflow: 'hidden', marginTop: page.title ? 22 : 26 }} ref={contentBoxRef}>
-        <div ref={contentInnerRef} style={{ display: 'flex', flexDirection: 'column', justifyContent: page.blocks.length <= 3 && fit === 1 ? 'center' : 'flex-start', minHeight: page.blocks.length <= 3 && fit === 1 ? '100%' : undefined, width: '100%', transform: fit < 1 ? `scale(${fit})` : undefined, transformOrigin: 'top left' }}>
+      <div data-card-content {...(centered ? { 'data-card-centered': 'true' } : {})} className="ai-scroll" style={{ flex: 1, minHeight: 0, overflow: 'hidden', marginTop: page.title ? 22 : 26 }} ref={contentBoxRef}>
+        <div ref={contentInnerRef} style={{ display: 'flex', flexDirection: 'column', justifyContent: centered ? 'center' : 'flex-start', minHeight: centered ? '100%' : undefined, width: '100%', transform: fit < 1 ? `scale(${fit})` : undefined, transformOrigin: 'center top' }}>
           {page.blocks.map((b, i) => <CardBlockView key={i} b={b} t={t} fs={fs} />)}
         </div>
       </div>
@@ -294,6 +338,8 @@ function ContentArt({ page, theme, series, n, total, nodeRef }: {
 /** 图片：加载失败时显示 alt 占位（直接消失会让用户以为图片"没被导出"） */
 function CardImg({ src, alt, t, maxH, block }: { src: string; alt: string; t: CardTheme; maxH: number; block?: boolean }): React.JSX.Element {
   const [failed, setFailed] = useState(false)
+  // 同一位置换图后要重新尝试加载（否则一张坏图会让后续所有图都显示失败）
+  useEffect(() => { setFailed(false) }, [src])
   if (failed) {
     return (
       <div style={{ margin: block ? '0 0 20px' : '8px 0', padding: '14px 16px', border: `1px dashed ${t.rule}`, borderRadius: 8, background: t.soft, color: t.sub, fontSize: 22, lineHeight: 1.5 }}>
@@ -330,26 +376,39 @@ function CardInline({ text, t }: { text: string; t: CardTheme }): React.JSX.Elem
 function CardBlockView({ b, t, fs }: { b: DocBlock; t: CardTheme; fs: number }): React.JSX.Element | null {
   if (b.k === 'h') return <div style={{ fontSize: t.serif ? 40 : 37, lineHeight: 1.36, fontWeight: 800, color: t.ink, margin: '26px 0 12px', overflowWrap: 'anywhere' }}><CardInline text={b.text} t={t} /></div>
   if (b.k === 'p') return <p style={{ fontSize: fs, lineHeight: 1.66, letterSpacing: '0.3px', margin: '0 0 20px', color: t.ink, overflowWrap: 'anywhere' }}><CardInline text={b.text} t={t} /></p>
-  if (b.k === 'list') return (
-    <div style={{ margin: '0 0 20px' }}>
-      {b.items.map((it, j) => (
-        <div key={j} style={{ display: 'flex', gap: 10, fontSize: fs, lineHeight: 1.64, marginBottom: 14, paddingLeft: it.indent * 18, overflowWrap: 'anywhere' }}>
-          <span style={{ color: t.accent, fontWeight: 700, flex: 'none', minWidth: 18 }}>{it.task ? (it.done ? '☑' : '☐') : b.ordered ? `${b.start + j}.` : '·'}</span>
-          <span><CardInline text={it.text} t={t} /></span>
-        </div>
-      ))}
-    </div>
-  )
+  if (b.k === 'list') {
+    // 超长条目切分出的续片不占编号：按实际条目推进，而不是按数组下标
+    let n = b.start
+    const labels = b.items.map((it) => {
+      if (it.task) return it.done ? '☑' : '☐'
+      if (it.cont) return ''
+      return b.ordered ? `${n++}.` : '·'
+    })
+    return (
+      <div style={{ margin: '0 0 20px' }}>
+        {b.items.map((it, j) => (
+          <div key={j} style={{ display: 'flex', gap: 10, fontSize: fs, lineHeight: 1.64, marginBottom: 14, paddingLeft: it.indent * 18, overflowWrap: 'anywhere' }}>
+            <span style={{ color: t.accent, fontWeight: 700, flex: 'none', minWidth: 18 }}>{labels[j]}</span>
+            <span><CardInline text={it.text} t={t} /></span>
+          </div>
+        ))}
+      </div>
+    )
+  }
   if (b.k === 'quote') return <div style={{ borderLeft: `4px solid ${t.accent}`, paddingLeft: 18, margin: '0 0 20px', fontSize: fs - 1, lineHeight: 1.66, color: t.sub, overflowWrap: 'anywhere' }}>{b.lines.map((l, j) => <div key={j}><CardInline text={l} t={t} /></div>)}</div>
   if (b.k === 'code') return <pre style={{ margin: '0 0 20px', padding: '16px 18px', background: t.soft, borderRadius: 10, border: `1px solid ${t.rule}`, fontSize: 26, lineHeight: 1.6, fontFamily: 'Menlo,Consolas,monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: t.ink }}>{b.code}</pre>
-  if (b.k === 'table') return (
-    <div style={{ margin: '0 0 20px', overflow: 'hidden' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 24, lineHeight: 1.5, color: t.ink, tableLayout: 'fixed' }}>
-        <thead><tr>{b.head.map((c, j) => <th key={j} style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 700, background: t.soft, borderBottom: `2px solid ${t.accent}`, overflowWrap: 'anywhere' }}><CardInline text={c} t={t} /></th>)}</tr></thead>
-        <tbody>{b.rows.map((r, ri) => <tr key={ri}>{b.head.map((_h, j) => <td key={j} style={{ padding: '9px 8px', borderBottom: `1px solid ${t.rule}`, verticalAlign: 'top', overflowWrap: 'anywhere' }}><CardInline text={r[j] || ''} t={t} /></td>)}</tr>)}</tbody>
-      </table>
-    </div>
-  )
+  if (b.k === 'table') {
+    // 行里多出的单元格不能丢：按表头/数据行的最大列数渲染
+    const cols = Math.max(b.head.length, ...b.rows.map((r) => r.length), 1)
+    return (
+      <div style={{ margin: '0 0 20px', overflow: 'hidden' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 24, lineHeight: 1.5, color: t.ink, tableLayout: 'fixed' }}>
+          <thead><tr>{Array.from({ length: cols }, (_, j) => <th key={j} style={{ padding: '10px 8px', textAlign: 'left', fontWeight: 700, background: t.soft, borderBottom: `2px solid ${t.accent}`, overflowWrap: 'anywhere' }}><CardInline text={b.head[j] || ''} t={t} /></th>)}</tr></thead>
+          <tbody>{b.rows.map((r, ri) => <tr key={ri}>{Array.from({ length: cols }, (_, j) => <td key={j} style={{ padding: '9px 8px', borderBottom: `1px solid ${t.rule}`, verticalAlign: 'top', overflowWrap: 'anywhere' }}><CardInline text={r[j] || ''} t={t} /></td>)}</tr>)}</tbody>
+        </table>
+      </div>
+    )
+  }
   if (b.k === 'img') return <CardImg src={b.src} alt={b.alt} t={t} maxH={560} block />
   if (b.k === 'math') return <div style={{ margin: '0 0 20px', padding: '12px 14px', background: t.soft, borderRadius: 8, fontFamily: 'Menlo,Consolas,monospace', fontSize: 24, color: t.accent, whiteSpace: 'pre-wrap', wordBreak: 'break-all', overflowWrap: 'anywhere' }}>{b.tex}</div>
   return null
@@ -403,9 +462,11 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
 
   /** 全文分页：打开即生成、随主题/文稿即时更新（完整原文，不提炼——默认模式） */
   const fullPages = useMemo(() => {
+    // 要点卡模式不渲染全文页：不在每次主题/文稿变化时白算一遍 O(n) 分页
+    if (mode !== 'full') return { series: '', pages: [] }
     const m = measured && measured.themeId === themeId ? measured.m : undefined
     return paginateFull(doc, title, m ? { measure: m } : {})
-  }, [doc, title, measured, themeId])
+  }, [doc, title, measured, themeId, mode])
 
   /** 全文模式下实际要渲染的页（引一次，避免下面多处重复计算） */
   const usingFull = mode === 'full'
@@ -413,6 +474,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
 
   /** 示例脚本：无模型也能预览/导出（要点与金句全部逐字取自原文） */
   const loadDemo = (): void => {
+    setGate({}); setExportMsg(''); setPaths([])
     const s = demoCardScript(doc, title)
     setScript(s)
     setRejected([])
@@ -421,19 +483,37 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
 
   const generate = async (): Promise<void> => {
     if (!llmReady) { setError('请先在设置里配置问答模型，或先点「示例脚本」预览效果'); return }
+    if (!proseOf(doc).length) { setError('正文为空：先写点内容再编排卡片'); return }
     setBusy(true)
     setError('')
+    setGate({}); setExportMsg(''); setPaths([])
     setGenStep('')
+    // 生成失败时不能继续展示/导出上一次的旧脚本（会与当前文章不对应）
+    setScript(null)
+    setRejected([])
     try {
+      /** 输出撞上 max_tokens 时自动压缩重试一次：结构化 JSON 续写容易把括号/字符串接坏，重写更稳 */
+      const ask = async (system: string, user: string, multi: boolean): Promise<Awaited<ReturnType<typeof onAI>>> => {
+        let r = await onAI(system, user)
+        if (r.ok && r.truncated) {
+          const hint = multi
+            ? '上一次输出因长度上限被截断。请只输出 2 张要点页、每条要点 ≤36 字，不要解释文字，仍输出合法 JSON。'
+            : '上一次输出因长度上限被截断。请压缩重写：封面 + 最多 4 张要点 + 结尾，每条要点 ≤36 字，不要解释文字，仍输出合法 JSON。'
+          const retry = await onAI(system + String.fromCharCode(10) + hint, user)
+          if (retry.ok && retry.text) r = retry
+        }
+        return r
+      }
       const chunks = chunkProse(doc, 8000)
       if (chunks.length <= 1) {
         const { system, user } = buildCardPrompt(doc, title)
-        const r = await onAI(system, user)
+        const r = await ask(system, user, false)
         if (!r.ok || !r.text) { setError(r.error || '生成失败'); return }
         const out = parseCardScript(r.text, doc)
         setScript(out.script)
         setRejected(out.rejected)
-        if (out.error) setError(out.error)
+        const notes = [out.error, r.truncated ? '输出达到模型长度上限，卡片可能不完整；建议重试或缩短文章' : ''].filter(Boolean)
+        if (notes.length) setError(notes.join('；'))
         return
       }
       // 长文分部分编排：每部分只出 2-4 张要点页，最后合并封面 + 全部要点 + 结尾。
@@ -443,35 +523,38 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       const errors: string[] = []
       let series = ''
       let cover: CardPage | null = null
-      let end: CardPage | null = null
       for (let i = 0; i < chunks.length; i++) {
         setGenStep(`编排第 ${i + 1}/${chunks.length} 部分…`)
-        const { system, user } = buildCardPrompt(chunks[i], title, i === 0
-          ? { part: { index: i + 1, total: chunks.length } }
-          : { pointsOnly: true, part: { index: i + 1, total: chunks.length } })
-        const r = await onAI(system, user)
+        const { system, user } = buildCardPrompt(chunks[i], title, { pointsOnly: true, cover: i === 0, part: { index: i + 1, total: chunks.length } })
+        const r = await ask(system, user, true)
         if (!r.ok || !r.text) { errors.push(`第 ${i + 1} 部分：${r.error || '失败'}`); continue }
-        const out = parseCardScript(r.text, chunks[i], { requireCover: i === 0, maxPoints: 4 })
+        if (r.truncated) errors.push(`第 ${i + 1} 部分输出达上限，卡片可能不完整`)
+        const out = parseCardScript(r.text, chunks[i], { requireCover: false, maxPoints: 4 })
         rejectedAll.push(...out.rejected)
         if (!out.script) { errors.push(`第 ${i + 1} 部分：${out.error || '没有可用卡片'}`); continue }
         series = series || out.script.series
         if (i === 0) cover = out.script.pages.find((p) => p.k === 'cover') || null
-        const e = out.script.pages.find((p) => p.k === 'end')
-        if (e) end = e
         points.push(...out.script.pages.filter((p) => p.k === 'point'))
       }
       const seen = new Set<string>()
+      let dup = 0
       const uniq = points.filter((p) => {
-        const k = (p.title + '|' + (p.body || []).join('|')).slice(0, 100)
-        if (seen.has(k)) return false
+        // 用完整标题+全部要点+金句做键：截断到 100 字会把不同页误判成重复
+        const k = JSON.stringify([p.title, p.body || [], p.quote || ''])
+        if (seen.has(k)) { dup++; return false }
         seen.add(k)
         return true
       })
+      if (dup) rejectedAll.push(`重复页：${dup} 张与前面完全相同，已去掉`)
       if (!cover && !uniq.length) { setError(errors[0] || '模型没有产出可用卡片'); return }
+      const MAX_POINTS = 24
+      if (uniq.length > MAX_POINTS) errors.push(`要点共 ${uniq.length} 页，超过 ${MAX_POINTS} 页上限，已保留前 ${MAX_POINTS} 页`)
+      // 结尾统一取全文最后一页的金句，不能沿用第 1 块的结尾（那只对应文章前 1/N）
+      const tail = paginateFull(doc, title).pages.at(-1)
       const pages: CardPage[] = [
         cover || { k: 'cover', title: (title || '知识卡片').slice(0, 18), sub: `${chunks.length} 个部分 · 全文精读` },
-        ...uniq.slice(0, 16),
-        end || { k: 'end', title: '读完了', sub: '收藏这篇，随时重读' }
+        ...uniq.slice(0, MAX_POINTS),
+        { k: 'end', title: '读完了', sub: '收藏这篇，随时重读', quote: tail?.k === 'end' ? tail.quote : undefined }
       ]
       setScript({ series: series || '知识卡片', pages })
       setRejected(rejectedAll)
@@ -484,6 +567,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   /** 编辑卡片文字 */
   const editPage = (idx: number, patch: Partial<CardPage>): void => {
     if (!script) return
+    setExportMsg(''); setPaths([])
     const pages = script.pages.map((p, i) => (i === idx ? { ...p, ...patch } : p))
     setScript({ ...script, pages })
   }
@@ -507,8 +591,16 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       if (content && inner && innerH > content.clientHeight + 4) {
         errors.push(`本页内容超出 ${Math.round(innerH - content.clientHeight)}px（需分页或缩短）`)
       }
-      if (content && inner && innerW > content.clientWidth + 4) {
-        errors.push(`本页内容横向溢出 ${Math.round(innerW - content.clientWidth)}px（超长单词/表格过宽）`)
+      if (content && (content.scrollWidth > content.clientWidth + 4 || (inner && innerW > content.clientWidth + 4))) {
+        errors.push(`本页内容横向溢出 ${Math.round(Math.max(content.scrollWidth - content.clientWidth, innerW - content.clientWidth))}px（超长单词/表格过宽）`)
+      }
+      // 缩放原点在左上：若内层顶部被推到内容区上方，说明居中 + overflow 正在裁掉第一段
+      if (content && inner && inner.getBoundingClientRect().top < content.getBoundingClientRect().top - 4) {
+        errors.push('本页顶部内容被裁切（缩放/居中溢出）')
+      }
+      // 封面/结尾没有内容区，长标题会把整页撑出画布；根节点 scrollHeight 是最后一道兜底
+      if (node.scrollHeight > node.clientHeight + 4) {
+        errors.push(`本页内容超出画布 ${Math.round(node.scrollHeight - node.clientHeight)}px（标题或版式过长）`)
       }
       const rect = node.getBoundingClientRect()
       for (const child of Array.from(node.children)) {
@@ -559,7 +651,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     const waitImages = async (): Promise<void> => {
       await document.fonts.ready
       // 等所有图片 decode（6s 上限），否则「图未加载→高度 0」的门禁结果不可信
-      const imgs = Array.from(document.querySelectorAll('[data-card-studio] img')) as HTMLImageElement[]
+      const imgs = Array.from(document.querySelectorAll('[data-card-export] img')) as HTMLImageElement[]
       await Promise.race([
         Promise.all(imgs.map((img) => (img.complete ? Promise.resolve() : new Promise<void>((res) => {
           img.addEventListener('load', () => res(), { once: true })
@@ -571,7 +663,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     }
     void waitImages().then(() => { if (alive) runGate() })
     return () => { alive = false }
-  }, [script, themeId, mode, fullPages])
+  }, [script, themeId, mode, fullPages, theme, brand])
 
   /** 实测块高与页面容量：字体就绪后重测（回退字体会把高度量错），图片加载后再测一次 */
   useLayoutEffect(() => {
@@ -599,7 +691,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       if (capNo < 240) return
       const one = titleHeights.get('量') || 0
       // 图片加载/重渲染会重复触发测量：几何没变时不要 setState（否则会重新分页 + 全量门禁）
-      const sig = JSON.stringify([Array.from(heights.values()), capNo, capWith, Array.from(titleHeights.entries()), one])
+      const sig = JSON.stringify([md, themeId, Array.from(heights.values()), capNo, capWith, Array.from(titleHeights.entries()), one])
       if (sig === lastMeasureSig.current) return
       lastMeasureSig.current = sig
       setMeasured({ themeId, m: { blockH: (b) => heights.get(b), capNoTitle: capNo, capWithTitle: capWith || capNo, titleH: (t2) => titleHeights.get(t2), oneLineTitle: one } })
@@ -619,21 +711,24 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
     }
   }, [open, mode, themeId, measureBlocks, measureTitles])
   // 换模式/主题/文稿后旧的导出结果与门禁结果失效，清掉避免误导（旧 gate 还会让导出误跳页）
-  useEffect(() => { setGate({}); setExportMsg(''); setPaths([]) }, [mode, themeId, title])
+  useEffect(() => { setGate({}); setExportMsg(''); setPaths([]); setError(''); setRejected([]); setGenStep('') }, [mode, themeId, title, accentId, brand, md])
 
   useEffect(() => { onBlockingChange?.(busy || exporting) }, [busy, exporting, onBlockingChange])
+  // 卸载时解除父层“进行中”锁：否则异步任务结束后 cardBlockingRef 永远停在 true
+  useEffect(() => () => { onBlockingChange?.(false) }, [onBlockingChange])
   // 所有 hooks 之后才允许早退（否则 open 变化时 hook 数量变化会崩）
   if (!open) return null
 
   /** 导出：逐页 toPng（2x → 2160×2880），门禁有错的页跳过并如实报出 */
   const exportPng = async (): Promise<void> => {
-    if (exporting || activeCount === 0) return
+    if (exporting || busy || activeCount === 0) return
     setExporting(true)
     setExportMsg('')
+    setPaths([])
     try {
       await document.fonts.ready
       // 导出前等图片解码完再量门禁：图片未加载时高度为 0，门禁会放行而 toPng 拍到被裁的内容
-      const imgs = Array.from(document.querySelectorAll('[data-card-studio] img')) as HTMLImageElement[]
+      const imgs = Array.from(document.querySelectorAll('[data-card-export] img')) as HTMLImageElement[]
       await Promise.race([
         Promise.all(imgs.map((img) => (img.complete ? Promise.resolve() : new Promise<void>((res) => {
           img.addEventListener('load', () => res(), { once: true })
@@ -645,6 +740,13 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
       // 导出前现场重测：编辑/切换后 state 里的 gate 可能是旧的
       const liveGate = measureGate()
       setGate(liveGate)
+      // 有问题的页不能悄悄跳过：缺页的组图比“导出失败”更难发现（页码/总数仍是整套）
+      const blocked = Object.entries(liveGate).filter(([, g]) => g.errors.length > 0)
+      if (blocked.length) {
+        const detail = blocked.slice(0, 4).map(([i, g]) => `第 ${Number(i) + 1} 页：${g.errors[0]}`).join('；')
+        setExportMsg(`有 ${blocked.length} 页未通过检查，已停止导出（${detail}${blocked.length > 4 ? ' 等' : ''}）`)
+        return
+      }
       const saved: string[] = []
       const failed: string[] = []
       // 字体 CSS 手动内嵌且只算一次（getFontEmbedCSS 会遍历全文档字体、实测挂起）：
@@ -724,11 +826,14 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
   }
 
   const previewScale = 0.27
+  /** 卡片工坊固定深色工作室：与主题明暗无关，保证侧栏/输入/标签始终是浅字深底 */
+  const studioTokens = { '--ink-l': '0.96', '--ink-2-a': '0.78', '--ink-3-a': '0.6', '--ink-4-a': '0.42', '--fill-l': '0.96', '--line-l': '0.96', '--inset-l': '0.1', '--accent-text-max-l': '1', '--sem-text-max-l': '1', '--accent-l-shift': '0', '--accent1-l-shift': '0', '--on-primary-l': '0.14' } as React.CSSProperties
 
-  return (
+  // 必须 portal 到 body：否则会继承 MarkdownStudio 亮色编辑模式注入的墨色令牌，深底深字
+  return createPortal(
     <BrandCtx.Provider value={brand}>
-    <div data-solid onClick={() => { if (!busy && !exporting) onClose() }} style={{ position: 'fixed', inset: 0, zIndex: 270, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
-      <motion.div data-card-studio variants={overlayPop} initial="initial" animate="animate" onClick={(e) => e.stopPropagation()} style={{ width: 'min(1060px, 95vw)', height: 'min(820px, 92vh)', display: 'flex', flexDirection: 'column', ...surface.overlay(), overflow: 'hidden' }}>
+    <div data-solid onClick={() => { if (!busy && !exporting) onClose() }} style={{ position: 'fixed', inset: 0, zIndex: 270, ...studioTokens, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'oklch(var(--overlay-mask-l) 0.02 var(--ths) / .6)', backdropFilter: 'blur(6px)' }}>
+      <motion.div data-card-studio variants={overlayPop} initial="initial" animate="animate" onClick={(e) => e.stopPropagation()} style={{ width: 'min(1060px, 95vw)', height: 'min(820px, 92vh)', display: 'flex', flexDirection: 'column', background: 'oklch(0.19 0.022 var(--ths) / .985)', border: '0.5px solid rgba(255,255,255,.12)', borderRadius: R.overlay, boxShadow: '0 28px 60px -18px rgba(0,0,0,.65)', overflow: 'hidden' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '11px 14px', borderBottom: `0.5px solid ${hairline(0.1)}`, flex: 'none' }}>
           <Wand2 size={14} strokeWidth={2} style={{ color: accentText() }} />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -741,7 +846,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           <div className="ai-scroll" style={{ width: 268, flex: 'none', borderRight: `0.5px solid ${hairline(0.1)}`, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div>
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>卡片模式</div>
-              <Segmented value={mode} onChange={(v) => { if (!exporting && !busy) setMode(v as 'full' | 'brief') }} options={[{ key: 'full', label: '全文分页' }, { key: 'brief', label: '要点卡' }]} style={{ width: '100%', opacity: exporting ? 0.5 : 1, pointerEvents: exporting ? 'none' : undefined }} />
+              <Segmented value={mode} onChange={(v) => { if (!exporting && !busy) setMode(v as 'full' | 'brief') }} options={[{ key: 'full', label: '全文分页' }, { key: 'brief', label: '要点卡' }]} style={{ width: '100%', opacity: busy || exporting ? 0.5 : 1, pointerEvents: busy || exporting ? 'none' : undefined }} />
               <div style={{ ...text.faint(), fontSize: 9, lineHeight: 1.5, marginTop: 4 }}>
                 {mode === 'full' ? `完整原文按章节/篇幅自动分页，一字不删（${fullPages.pages.length} 页）` : 'AI 提炼封面 + 要点 + 结尾（需要模型）'}
               </div>
@@ -749,7 +854,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             <div>
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>版式语言</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                {CARD_THEMES.map((t) => <Chip key={t.id} active={themeId === t.id} onClick={() => { if (!exporting && !busy) setThemeId(t.id) }} title={t.hint} style={{ fontSize: 10, opacity: exporting ? 0.5 : 1, pointerEvents: exporting ? 'none' : undefined }}>{t.label}</Chip>)}
+                {CARD_THEMES.map((t) => <Chip key={t.id} active={themeId === t.id} onClick={() => { if (!exporting && !busy) setThemeId(t.id) }} title={t.hint} style={{ fontSize: 10, opacity: busy || exporting ? 0.5 : 1, pointerEvents: busy || exporting ? 'none' : undefined }}>{t.label}</Chip>)}
               </div>
             </div>
             <div>
@@ -775,21 +880,23 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             </div>
             <div>
               <div style={{ ...text.overline(), fontSize: 9, marginBottom: 5 }}>页脚署名</div>
-              <Input value={brand} onChange={(v) => setBrand(String(v).slice(0, 18))} placeholder="AGENTIC ISLAND" style={{ width: '100%', fontSize: 10 }} />
+              <div style={{ opacity: busy || exporting ? 0.5 : 1, pointerEvents: busy || exporting ? 'none' : undefined }}>
+                <Input value={brand} onChange={(v) => { if (!busy && !exporting) setBrand(String(v).slice(0, 18)) }} placeholder="AGENTIC ISLAND" style={{ width: '100%', fontSize: 10 }} />
+              </div>
             </div>
             {mode === 'brief' ? (
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button sm variant="primary" icon={busy ? Loader2 : Sparkles} onClick={() => void generate()} disabled={busy || exporting}>{busy ? (genStep || '编排中…') : 'AI 编排卡片'}</Button>
-                <Button sm icon={Wand2} onClick={loadDemo} disabled={exporting} title="不调模型，用原文自动拼一套示例">示例</Button>
+                <Button sm icon={Wand2} onClick={loadDemo} disabled={busy || exporting} title="不调模型，用原文自动拼一套示例">示例</Button>
               </div>
             ) : (
               <div style={{ fontSize: 9.5, color: ink(3), lineHeight: 1.55 }}>全文模式无需模型：原始图文按页完整排入，可直接导出发布。</div>
             )}
-            {!llmReady && <div style={{ fontSize: 9.5, color: sem.warn, lineHeight: 1.5 }}>未配置模型：可用「示例」预览版式，配置后可 AI 编排。</div>}
+            {mode === 'brief' && !llmReady && <div style={{ fontSize: 9.5, color: sem.warn, lineHeight: 1.5 }}>未配置模型：可用「示例」预览版式，配置后可 AI 编排。</div>}
             {error && <div style={{ fontSize: 10, color: sem.danger, lineHeight: 1.5, ...surface.inset(), padding: '7px 9px' }}>{error}</div>}
             {rejected.length > 0 && (
               <div style={{ fontSize: 9.5, color: sem.warn, lineHeight: 1.5, ...surface.inset(), padding: '7px 9px' }}>
-                {rejected.length} 条被拒（原文中没有该句，逐字红线）：
+                {rejected.length} 条被拒/调整（逐字红线、长度或页数上限）：
                 <div style={{ color: ink(3), marginTop: 3 }}>{rejected.slice(0, 3).join('；')}</div>
               </div>
             )}
@@ -800,12 +907,12 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
                   {script.pages.map((p, i) => (
                     <div key={i} style={{ ...surface.inset(), padding: 8 }}>
                       <div style={{ fontSize: 9, color: ink(3), marginBottom: 4 }}>{p.k === 'cover' ? '封面' : p.k === 'end' ? '结尾' : `第 ${i + 1} 页`}{gate[i]?.errors.length ? <span style={{ color: sem.danger }}> · {gate[i].errors.length} 个问题</span> : ''}</div>
-                      <textarea disabled={exporting} value={p.title} onChange={(e) => editPage(i, { title: e.target.value })} style={{ width: '100%', fontSize: 11, lineHeight: 1.5, color: ink(1), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', fontWeight: 700 }} rows={p.k === 'cover' ? 2 : 1} />
-                      {p.sub !== undefined && <textarea disabled={exporting} value={p.sub} onChange={(e) => editPage(i, { sub: e.target.value })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(2), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit' }} rows={1} />}
+                      <textarea disabled={busy || exporting} value={p.title} onChange={(e) => editPage(i, { title: e.target.value })} style={{ width: '100%', fontSize: 11, lineHeight: 1.5, color: ink(1), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', fontWeight: 700 }} rows={p.k === 'cover' ? 2 : 1} />
+                      {p.sub !== undefined && <textarea disabled={busy || exporting} value={p.sub} onChange={(e) => editPage(i, { sub: e.target.value })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(2), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit' }} rows={1} />}
                       {p.body?.map((item, bi) => (
-                        <textarea key={bi} disabled={exporting} value={item} onChange={(e) => editPage(i, { body: p.body!.map((x, j) => (j === bi ? e.target.value : x)) })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(2), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', marginTop: 3 }} rows={2} />
+                        <textarea key={bi} disabled={busy || exporting} value={item} onChange={(e) => editPage(i, { body: p.body!.map((x, j) => (j === bi ? e.target.value : x)) })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(2), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', marginTop: 3 }} rows={2} />
                       ))}
-                      {p.quote !== undefined && <textarea disabled={exporting} value={p.quote} onChange={(e) => editPage(i, { quote: e.target.value })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(3), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', marginTop: 3 }} rows={2} />}
+                      {p.quote !== undefined && <textarea disabled={busy || exporting} value={p.quote} onChange={(e) => editPage(i, { quote: e.target.value })} style={{ width: '100%', fontSize: 10, lineHeight: 1.5, color: ink(3), background: 'transparent', border: 'none', outline: 'none', resize: 'none', fontFamily: 'inherit', marginTop: 3 }} rows={2} />}
                     </div>
                   ))}
                 </div>
@@ -822,7 +929,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
                     <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
                       <ContentArt page={p} theme={theme} series={fullPages.series} n={i + 1} total={fullPages.pages.length} />
                     </div>
-                    {badge ? <div style={{ position: 'absolute', right: 4, top: 4, fontSize: 9, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: g!.errors.length ? sem.danger : sem.warn, color: g!.errors.length ? gradient.onPrimary() : ink(1) }}>{badge}</div> : null}
+                    {badge ? <div style={{ position: 'absolute', right: 4, top: 4, fontSize: 9, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: g!.errors.length ? sem.danger : sem.warn, color: gradient.onPrimary() }}>{badge}</div> : null}
                   </div>
                 )
               }) : (script?.pages || []).map((p, i) => {
@@ -833,7 +940,7 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
                     <div style={{ transform: `scale(${previewScale})`, transformOrigin: 'top left' }}>
                       <PageArt page={p} theme={theme} script={script!} n={i + 1} total={script!.pages.length} />
                     </div>
-                    {badge ? <div style={{ position: 'absolute', right: 4, top: 4, fontSize: 9, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: g!.errors.length ? sem.danger : sem.warn, color: g!.errors.length ? gradient.onPrimary() : ink(1) }}>{badge}</div> : null}
+                    {badge ? <div style={{ position: 'absolute', right: 4, top: 4, fontSize: 9, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: g!.errors.length ? sem.danger : sem.warn, color: gradient.onPrimary() }}>{badge}</div> : null}
                   </div>
                 )
               })}
@@ -846,12 +953,12 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
             <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderTop: `0.5px solid ${hairline(0.1)}` }}>
               <span ref={exportMsgRef} className="ai-scroll" style={{ flex: 1, minWidth: 0, fontSize: 10, color: exportMsg.startsWith('✓') && !exportMsg.includes('跳过') ? sem.calm : exportMsg ? sem.warn : ink(3), lineHeight: 1.4, maxHeight: 30, overflowY: 'auto' }}>{exportMsg || (usingFull ? `${fullPages.pages.length} 张 · 全文完整分页 · 导出 2160×2880` : script ? `${script.pages.length} 张 · 导出 2160×2880 高清 PNG` : '尚未生成脚本')}</span>
               {paths.length > 0 && <Button sm icon={FolderOpen} onClick={() => island.shortcutOpen(dirOf(paths[0]))}>打开文件夹</Button>}
-              <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
+              <Button sm variant="primary" icon={exporting ? Loader2 : paths.length ? Check : Download} onClick={() => void exportPng()} disabled={activeCount === 0 || exporting || busy}>{exporting ? '导出中…' : activeCount ? `导出 ${activeCount} 张 PNG` : '导出'}</Button>
             </div>
           </div>
         </div>
       </motion.div>
-      <div aria-hidden style={{ position: 'fixed', left: -99999, top: 0, pointerEvents: 'none' }}>
+      <div aria-hidden data-card-export style={{ position: 'fixed', left: -99999, top: 0, pointerEvents: 'none' }}>
         {/* 实测度量：两种页面骨架量内容区容量，整列块量真实高度（visibility:hidden 仍参与布局） */}
         {usingFull && (
           <div ref={measureHostRef} data-card-measure style={{ width: W, visibility: 'hidden' }}>
@@ -884,6 +991,5 @@ export function CardStudio({ open, title, md, onAI, llmReady, onClose, onBlockin
           ))}
       </div>
     </div>
-    </BrandCtx.Provider>
-  )
+    </BrandCtx.Provider>, document.body)
 }
